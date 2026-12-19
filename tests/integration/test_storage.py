@@ -1,0 +1,547 @@
+import os
+import subprocess
+from uuid import uuid4
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+
+def connect():
+    return psycopg.connect(
+        os.environ["QUEUECUMBER_LISTEN_DSN"],
+        autocommit=True,
+        connect_timeout=3,
+        options="-c search_path=queuecumber,public -c statement_timeout=5000",
+    )
+
+
+@pytest.fixture
+def db():
+    with connect() as c:
+        yield c
+
+
+def call(db, op, **args):
+    return db.execute("select queuecumber.apply(%s,%s)", (op, Jsonb(args))).fetchone()[
+        0
+    ]
+
+
+def session(db):
+    sid = str(uuid4())
+    call(db, "register", session=sid, node="test", build="001")
+    return sid
+
+
+def start(db):
+    return call(
+        db,
+        "start",
+        namespace="cloud",
+        tenant="project-1",
+        workflow="cloud.prepare_snapshot.v1",
+        input={"volume_id": "vol-17"},
+        key=str(uuid4()),
+        run=str(uuid4()),
+    )
+
+
+def test_ac102(db):
+    assert db.info.server_version // 10000 == 15
+    with db.transaction():
+        db.execute("create table sentinel(x int)")
+    subprocess.run(["queuecumber", "db", "migrate"], check=True, timeout=10)
+    db.execute("drop table sentinel")
+    db.execute("update schema_version set version=99")
+    try:
+        assert (
+            subprocess.run(["queuecumber", "worker", "start"], timeout=8).returncode
+            != 0
+        )
+        assert db.execute("select count(*) from worker_sessions").fetchone() == (0,)
+    finally:
+        db.execute("update schema_version set version=1")
+
+
+async def test_ac103(db):
+    from examples.snapshot import (
+        app,
+        prepare_snapshot,
+        create_snapshot,
+        SnapshotRequest,
+    )
+    from queuecumber import Client
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    engine = create_async_engine(
+        os.environ["QUEUECUMBER_LISTEN_DSN"].replace(
+            "postgresql:", "postgresql+psycopg:"
+        )
+    )
+    client = Client(app, "cloud", "project-1", engine)
+    req = SnapshotRequest("vol-17")
+    db.execute("create table public.business(id text primary key)")
+    async with AsyncSession(engine) as s:
+        for commit in (False, True):
+            await s.execute(text("insert into public.business values ('op')"))
+            h = await client.start(
+                prepare_snapshot, req, session=s, idempotency_key="op"
+            )
+            with pytest.raises(TypeError):
+                await client.start(create_snapshot, req, session=s)
+            assert db.execute("select count(*) from commands").fetchone() == (0,)
+            if commit:
+                await s.commit()
+            else:
+                await s.rollback()
+                assert db.execute("select count(*) from runs").fetchone() == (0,)
+                assert db.execute("select count(*) from business").fetchone() == (0,)
+    assert (
+        await client.start(prepare_snapshot, req, idempotency_key="op")
+    ).run_id == h.run_id
+    with pytest.raises(Exception, match="key conflict"):
+        await client.start(
+            prepare_snapshot, SnapshotRequest("other"), idempotency_key="op"
+        )
+    assert db.execute("select count(*) from commands").fetchone() == (1,)
+    assert db.execute("select count(*) from business").fetchone() == (1,)
+    await engine.dispose()
+    call(db, "cancel", run=h.run_id)
+
+
+def race(*ops):
+    barrier = Barrier(len(ops), timeout=5)
+
+    def run(op):
+        with connect() as c:
+            barrier.wait()
+            return op(c)
+
+    with ThreadPoolExecutor(len(ops)) as pool:
+        return list(pool.map(run, ops))
+
+
+def claim(c, s, pool="workflow"):
+    return call(c, "claim", session=s, pool=pool)
+
+
+def finish(c, j, **out):
+    return call(
+        c, "finish", session=j["session"], token=j["token"], base=j["base"], out=out
+    )
+
+
+def test_ac104(db):
+    start(db)
+    a, b = session(db), session(db)
+    jobs = race(lambda c: claim(c, a), lambda c: claim(c, b))
+    (first,) = [j for j in jobs if j]
+    t = first["token"]
+    assert call(db, "renew", session=first["session"], token=t)
+    db.execute(
+        "update attempts set lease_until=clock_timestamp() where attempt_id=%s",
+        (t["attempt_id"],),
+    )
+    assert not call(db, "renew", session=first["session"], token=t)
+    call(db, "tick")
+    second = claim(db, b if first["session"] == a else a)
+    assert second["token"]["epoch"] == 2
+    assert finish(db, first, success="bad")["status"] == "STALE"
+    assert (
+        finish(
+            db,
+            dict(second, token=dict(second["token"], tenant_id="other")),
+            success="bad",
+        )["status"]
+        == "STALE"
+    )
+    assert finish(db, second, success="ok")["status"] == "COMMITTED"
+    assert finish(db, second, success="ok")["status"] == "DUPLICATE"
+    assert finish(db, second, success="other")["status"] == "CONFLICT"
+    assert db.execute(
+        "select count(*) from history where run_id=%s", (t["run_id"],)
+    ).fetchone() == (2,)
+
+
+def activity():
+    return dict(
+        handler="cloud.create_snapshot.v1", input={"volume_id": "vol-17"}, step_id="s1"
+    )
+
+
+def test_ac104_revision(db):
+    start(db)
+    sid = session(db)
+    j = claim(db, sid)
+    db.execute('select emit(%s,\'{"event":"Wake"}\')', (j["token"]["run_id"],))
+    assert finish(db, j, success="wrong")["status"] == "REVISION_CONFLICT"
+    assert claim(db, sid)["base"] == 2
+    call(db, "cancel", run=j["token"]["run_id"])
+
+
+def test_ac109(db):
+    r = start(db)
+    sid = session(db)
+    finish(
+        db, claim(db, sid), command=dict(kind="sleep", duration_ms=60000, step_id="s1")
+    )
+    call(db, "tick")
+    assert not claim(db, sid)
+    db.execute("update timers set due_at=clock_timestamp() where run_id=%s", (r,))
+    race(lambda c: call(c, "tick"), lambda c: call(c, "tick"))
+    assert db.execute(
+        "select count(*) from history where run_id=%s and data->>'event'='TimerFired'",
+        (r,),
+    ).fetchone() == (1,)
+    finish(db, claim(db, sid), success="done")
+
+
+def test_ac110(db):
+    r = start(db)
+    a = session(db)
+    finish(db, claim(db, a), command=activity())
+    job = claim(db, a, "async_io")
+    with db.transaction(force_rollback=True):
+        finish(db, job, success="snap")
+    assert not claim(db, a)
+    finish(db, job, unknown="NETWORK")
+    assert db.execute("select status from runs where run_id=%s", (r,)).fetchone() == (
+        "NEEDS_REVIEW",
+    )
+    decision = dict(
+        run=r,
+        step="s1",
+        decision=str(uuid4()),
+        reason="provider receipt",
+        revision=3,
+        value="snap",
+        namespace="cloud",
+        tenant="project-1",
+    )
+    assert call(db, "resolve", **decision)
+    assert call(db, "resolve", **decision)
+    assert db.execute(
+        "select count(*) from audit where run_id=%s", (r,)
+    ).fetchone() == (1,)
+    finish(db, claim(db, a), success="snap")
+
+
+def schedule(db, name):
+    r = start(db)
+    sid = session(db)
+    finish(db, claim(db, sid), command=dict(activity(), handler=name))
+    return r, sid
+
+
+@pytest.mark.parametrize("final", ["success", "failure"])
+def test_ac110_retry(db, final):
+    r, a = schedule(db, "cloud.safe.v1")
+    first = claim(db, a, "async_io")
+    finish(db, first, failure="TEMPORARY", retryable=True)
+    b = session(db)
+    db.execute("update worker_sessions set active=false where id=%s", (a,))
+    assert not claim(db, b, "async_io")
+    assert db.execute(
+        "select state from steps where run_id=%s and step_id='s1'", (r,)
+    ).fetchone() == ("RETRY_WAIT",)
+    due = db.execute(
+        "select due_at from commands where run_id=%s and state='READY'", (r,)
+    ).fetchone()[0]
+    db.execute(
+        "select pg_sleep(greatest(0,extract(epoch from %s-clock_timestamp())))", (due,)
+    )
+    second = claim(db, b, "async_io")
+    assert first["effect"] == second["effect"]
+    assert second["number"] == 2
+    assert first["token"]["attempt_id"] != second["token"]["attempt_id"]
+    assert (
+        finish(
+            db,
+            second,
+            **(
+                {final: "snap"}
+                if final == "success"
+                else dict(failure="TEMPORARY", retryable=True)
+            ),
+        )["status"]
+        == "COMMITTED"
+    )
+    assert not claim(db, b, "async_io")
+    last = claim(db, b)
+    assert last["history"][-1]["event"] == (
+        "ActivitySucceeded" if final == "success" else "ActivityFailed"
+    )
+    finish(db, last, **{final: "result"})
+
+
+@pytest.mark.parametrize("proof", ["present", "absent", "inconclusive"])
+def test_ac110_reconcile(db, proof):
+    r, a = schedule(db, "cloud.checked.v1")
+    job = claim(db, a, "async_io")
+    finish(db, job, unknown="disconnect")
+    check = claim(db, a, "async_io")
+    assert check["reconcile"] and check["effect"] == job["effect"]
+    assert check["token"]["step_id"] != "s1"
+    if proof == "present":
+        finish(db, check, success="snap")
+    elif proof == "absent":
+        finish(db, check, failure="EFFECT_ABSENT")
+        assert not claim(db, a, "async_io")
+        db.execute(
+            "update commands set due_at=clock_timestamp() where run_id=%s and state='READY'",
+            (r,),
+        )
+        retry = claim(db, a, "async_io")
+        assert retry["effect"] == job["effect"] and not retry["reconcile"]
+        finish(db, retry, success="snap")
+    else:
+        finish(db, check, unknown="NETWORK")
+        db.execute(
+            "update commands set due_at=clock_timestamp() where run_id=%s and state='READY'",
+            (r,),
+        )
+        last = claim(db, a, "async_io")
+        assert last["reconcile"]
+        finish(db, last, failure="timeout")
+        assert not claim(db, a, "async_io")
+        assert db.execute(
+            "select status from runs where run_id=%s", (r,)
+        ).fetchone() == ("NEEDS_REVIEW",)
+        return
+    assert not claim(db, a, "async_io")
+    finish(db, claim(db, a), success="snap")
+
+
+@pytest.mark.parametrize("winner", ["cancel", "claim"])
+def test_ac110_cancel_barrier(db, winner):
+    r, s = schedule(db, "cloud.unsafe.v1")
+    with connect() as other, db.transaction():
+        if winner == "cancel":
+            call(db, "cancel", run=r)
+            assert not claim(other, s, "async_io")
+        else:
+            j = claim(db, s, "async_io")
+            assert not claim(other, s, "async_io")
+    if winner == "claim":
+        call(db, "cancel", run=r)
+        finish(db, j, unknown="disconnect")
+    assert not claim(db, s, "async_io")
+    assert db.execute("select status from runs where run_id=%s", (r,)).fetchone()[
+        0
+    ] == ("CANCELLED" if winner == "cancel" else "NEEDS_REVIEW")
+
+
+def test_ac104_generation(db):
+    start(db)
+    sid = session(db)
+    with db.transaction(force_rollback=True):
+        db.execute("update deployments set generation=generation+1,build='next'")
+        assert claim(db, sid) is None
+    j = claim(db, sid)
+    assert j["token"]["epoch"] == 1
+    with db.transaction(force_rollback=True):
+        db.execute("update deployments set generation=generation+1,build='next'")
+        assert finish(db, j, success="ok")["status"] == "COMMITTED"
+    assert finish(db, j, success="ok")["status"] == "COMMITTED"
+
+
+def wait_for(predicate, seconds=4):
+    import time
+
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if result := predicate():
+            return result
+        time.sleep(0.025)
+    raise TimeoutError("barrier")
+
+
+def test_ac105_reconnect_capacity_earlier_timer(db):
+    from pathlib import Path
+    from examples.fakecloud import FakeCloud
+
+    gate = Path("/tmp/disconnect")
+    cloud = FakeCloud()
+    cloud.request("reset", hold=True)
+    env = dict(
+        os.environ,
+        QC_TEST="1",
+        NODE="listen-test",
+        QUEUECUMBER_LISTEN_DSN=os.environ["QUEUECUMBER_LISTEN_DSN"]
+        + "?application_name=ac105",
+    )
+
+    def listener():
+        return db.execute(
+            "select pid from pg_stat_activity where application_name='ac105' and state='idle'"
+        ).fetchone()
+
+    def state(r, step):
+        return db.execute(
+            "select state from steps where run_id=%s and step_id=%s", (r, step)
+        ).fetchone()
+
+    gate.unlink(missing_ok=True)
+    # Stage a distant timer before starting the background scheduler.
+    sid = session(db)
+    long = start(db)
+    finish(
+        db, claim(db, sid), command=dict(kind="sleep", duration_ms=60000, step_id="s1")
+    )
+    with subprocess.Popen(["queuecumber", "worker", "start"], env=env) as worker:
+        try:
+            wait_for(
+                lambda: db.execute(
+                    "select 1 from worker_sessions where node='listen-test'"
+                ).fetchone()
+            )
+            pid = wait_for(listener)[0]
+            gate.touch()
+            assert db.execute(
+                "select pg_terminate_backend(%s,2000)", (pid,)
+            ).fetchone()[0]
+            wait_for(lambda: not listener())
+            first = start(db)
+            gate.unlink()
+            wait_for(listener)
+            wait_for(lambda: cloud.request("stats")["create_calls"] == 1, 3)
+            second = start(db)
+            wait_for(lambda: state(second, "s1") == ("READY",), 2)
+            assert db.execute(
+                "select count(*) from attempts where run_id=%s and step_id='s1'",
+                (second,),
+            ).fetchone() == (0,)
+            assert state(first, "s1") == ("RUNNING",)
+            # Changing the next wake-up must preempt the five-second safety scan.
+            with db.transaction():
+                early = start(db)
+                finish(
+                    db,
+                    claim(db, sid),
+                    command=dict(kind="sleep", duration_ms=200, step_id="s1"),
+                )
+            wait_for(
+                lambda: (
+                    db.execute(
+                        "select status from runs where run_id=%s", (early,)
+                    ).fetchone()
+                    == ("NON_DETERMINISTIC",)
+                ),
+                2,
+            )
+            assert db.execute(
+                "select data->'details'->>'seq' from history where run_id=%s and data->>'event'='Divergence'",
+                (early,),
+            ).fetchone() == ("2",)
+            wait_for(lambda: state(early, "s1") == ("DONE",), 2)
+            assert state(long, "s1") == ("WAITING",)
+            cloud.request("release")
+            wait_for(lambda: cloud.request("stats")["create_calls"] == 2)
+            wait_for(lambda: state(second, "s1") == ("DONE",))
+            for r in (first, second, long):
+                call(db, "cancel", run=r)
+        finally:
+            gate.unlink(missing_ok=True)
+            cloud.request("release")
+            worker.terminate()
+            worker.wait(timeout=8)
+    assert worker.returncode == 0
+    assert db.execute(
+        "select status from runs where run_id=%s", (early,)
+    ).fetchone() == ("NON_DETERMINISTIC",)
+
+
+def test_ac110_before_send(db):
+    r, a = schedule(db, "cloud.unsafe.v1")
+    j = claim(db, a, "async_io")
+    assert finish(db, j, not_sent=True)["status"] == "COMMITTED"
+    assert finish(db, j, not_sent=True)["status"] == "DUPLICATE"
+    next_job = claim(db, session(db), "async_io")
+    assert next_job["number"] == 1 and next_job["token"]["epoch"] == 2
+    assert next_job["effect"] == j["effect"]
+    finish(db, next_job, success="snap")
+    finish(db, claim(db, a), success="snap")
+    assert db.execute(
+        "select count(*) from history where run_id=%s and data->>'event'='ActivitySucceeded'",
+        (r,),
+    ).fetchone() == (1,)
+
+
+def test_ac104_expiry_vs_finish_and_signal(db):
+    r, a = schedule(db, "cloud.safe.v1")
+    job = claim(db, a, "async_io")
+    with db.transaction():
+        db.execute("select run_id from runs where run_id=%s for update", (r,))
+        db.execute(
+            "update attempts set lease_until=clock_timestamp() where attempt_id=%s",
+            (job["token"]["attempt_id"],),
+        )
+    outcome, _ = race(
+        lambda c: finish(c, job, success="late"), lambda c: call(c, "tick")
+    )
+    assert outcome["status"] == "STALE"
+    # SKIP LOCKED may defer recovery while the stale finisher holds the run.
+    if db.execute(
+        "select state from attempts where attempt_id=%s", (job["token"]["attempt_id"],)
+    ).fetchone() == ("RUNNING",):
+        assert call(db, "delay", session=a, free=[]) == 1
+        call(db, "tick")
+    assert db.execute(
+        "select state from attempts where attempt_id=%s", (job["token"]["attempt_id"],)
+    ).fetchone() == ("LOST",)
+    assert db.execute(
+        "select count(*) from commands where run_id=%s and state='READY'", (r,)
+    ).fetchone() == (1,)
+    db.execute(
+        "update commands set due_at=clock_timestamp() where run_id=%s and state='READY'",
+        (r,),
+    )
+    retry = claim(db, a, "async_io")
+    db.execute('select emit(%s,\'{"event":"Wake"}\')', (r,))
+    assert finish(db, retry, success="good")["status"] == "COMMITTED"
+    finish(db, claim(db, a), success="good")
+
+
+def test_ac110_bad_decision(db):
+    r, a = schedule(db, "cloud.unsafe.v1")
+    finish(db, claim(db, a, "async_io"), unknown="lost")
+    request = dict(
+        run=r,
+        step="s1",
+        decision=str(uuid4()),
+        reason="receipt",
+        revision=3,
+        value="snap",
+        namespace="cloud",
+        tenant="project-1",
+    )
+    for diff in (dict(revision=1), dict(reason=""), dict(tenant="other")):
+        with pytest.raises(psycopg.Error):
+            call(db, "resolve", **(request | diff))
+    assert call(db, "resolve", **request)
+    with pytest.raises(psycopg.Error):
+        call(db, "resolve", **(request | dict(value="other")))
+    assert db.execute(
+        "select count(*) from audit where run_id=%s", (r,)
+    ).fetchone() == (1,)
+    finish(db, claim(db, a), success="snap")
+
+
+async def test_ac110_provider_evidence():
+    from examples.snapshot import check_effect, SnapshotRequest
+    from examples.fakecloud import open_cloud
+    from queuecumber import ActivityContext, EffectAbsent
+
+    async with open_cloud() as cloud:
+        cloud.request("reset")
+        ctx = ActivityContext(cloud, "run", "s1", "attempt", "effect", 0)
+        req = SnapshotRequest("vol-17")
+        with pytest.raises(EffectAbsent):
+            await check_effect(ctx, req)
+        await cloud.create_snapshot(req.volume_id)
+        assert await check_effect(ctx, req) == "snap-42"
+        assert cloud.request("stats")["create_calls"] == 1

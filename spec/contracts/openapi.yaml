@@ -1,0 +1,589 @@
+openapi: 3.1.0
+info:
+  title: Queuecumber Management API
+  version: 1.0.0
+  description: >
+    Целевой контракт ядра v1. Префикс указан в путях. Пробы и метрики обслуживаются
+    на отдельном внутреннем порту. Остальные операции специфицированы в management.md.
+    Любой ответ об успешной записи возвращается только после commit.
+security:
+  - session: []
+paths:
+  /api/v1/clusters/{cluster_id}/workflows:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+    get:
+      operationId: listWorkflows
+      summary: Получить разрешённые определения workflow и схемы ручного запуска
+      x-permission: catalog.read
+      responses:
+        '200':
+          description: Страница каталога
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  next_cursor: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [workflow, version, manual_start, input_schema]
+                      properties:
+                        workflow: { $ref: '#/components/schemas/Name' }
+                        version: { $ref: '#/components/schemas/Name' }
+                        manual_start: { type: boolean }
+                        input_schema: { type: object, description: JSON Schema после удаления закрытых метаданных }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/runs:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: listRuns
+      summary: Показать корневые заявки, плоский список или потомков одного запуска
+      x-permission: runs.read
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - { name: view, in: query, schema: { type: string, enum: [roots, flat, children], default: roots } }
+        - { name: parent_run_id, in: query, schema: { $ref: '#/components/schemas/Uuid' }, description: Обязателен только для view=children }
+        - { name: workflow, in: query, schema: { $ref: '#/components/schemas/Name' } }
+        - { name: state, in: query, schema: { $ref: '#/components/schemas/RunState' } }
+        - { name: has_errors, in: query, schema: { type: boolean } }
+        - { name: since, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
+        - { name: until, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
+      responses:
+        '200':
+          description: Запуски от новых к старым
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, as_of]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Run' } }
+                  next_cursor: { type: string }
+                  as_of: { $ref: '#/components/schemas/Timestamp' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: startWorkflow
+      summary: Создать запуск только для явно объявленного workflow
+      x-permission: runs.start
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [workflow, version, input, reason]
+              properties:
+                workflow: { $ref: '#/components/schemas/Name' }
+                version: { $ref: '#/components/schemas/Name' }
+                input: { description: JSON-значение по зарегистрированной схеме }
+                reason: { $ref: '#/components/schemas/Reason' }
+            example: { workflow: cloud.prepare_snapshot.v1, version: '1', input: { volume_id: vol-17 }, reason: Проверка восстановления }
+      responses:
+        '201': { $ref: '#/components/responses/Start' }
+        '200': { $ref: '#/components/responses/Start' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/runs/{run_id}:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+    get:
+      operationId: getRun
+      summary: Прочитать состояние запуска и агрегаты без прикладных аргументов
+      x-permission: runs.read
+      responses:
+        '200':
+          description: Текущее состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Run' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/history:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+    get:
+      operationId: getHistory
+      summary: Прочитать упорядоченную проекцию истории без сырых payload
+      x-permission: runs.read
+      responses:
+        '200':
+          description: События в порядке seq по возрастанию
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, items]
+                properties:
+                  revision: { $ref: '#/components/schemas/Counter' }
+                  next_cursor: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [seq, kind, occurred_at]
+                      properties:
+                        seq: { $ref: '#/components/schemas/Counter' }
+                        kind: { $ref: '#/components/schemas/Name' }
+                        occurred_at: { $ref: '#/components/schemas/Timestamp' }
+                        step_id: { $ref: '#/components/schemas/Name' }
+                        effect_id: { $ref: '#/components/schemas/Name' }
+                        attempt_id: { $ref: '#/components/schemas/Uuid' }
+                        child_run_id: { $ref: '#/components/schemas/Uuid' }
+                        reason_code: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/graph:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+    get:
+      operationId: getGraph
+      summary: Получить шаги, интервалы и рёбра из зафиксированной истории
+      x-permission: runs.read
+      parameters:
+        - { name: since, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
+        - { name: until, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
+      responses:
+        '200':
+          description: Страница узлов с указателями на предшественников
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, as_of, nodes]
+                properties:
+                  revision: { $ref: '#/components/schemas/Counter' }
+                  as_of: { $ref: '#/components/schemas/Timestamp' }
+                  next_cursor: { type: string }
+                  nodes:
+                    type: array
+                    items:
+                      type: object
+                      required: [step_id, label, predecessors, intervals]
+                      properties:
+                        step_id: { $ref: '#/components/schemas/Name' }
+                        label: { type: string }
+                        child_run_id: { $ref: '#/components/schemas/Uuid' }
+                        predecessors: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Name' } }
+                        intervals: { type: array, items: { $ref: '#/components/schemas/Interval' } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/attempts/{attempt_id}/logs:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+      - { name: attempt_id, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+    get:
+      operationId: getAttemptLogs
+      summary: Получить сохранившиеся последние записи попытки
+      x-permission: logs.read
+      responses:
+        '200':
+          description: Признак неполноты охватывает обрезку и известные пропуски
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, incomplete]
+                properties:
+                  incomplete: { type: boolean }
+                  last_batch_at: { $ref: '#/components/schemas/Timestamp' }
+                  next_cursor: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [entry_id, timestamp, level, message]
+                      properties:
+                        entry_id: { type: string }
+                        timestamp: { $ref: '#/components/schemas/Timestamp' }
+                        level: { type: string }
+                        message: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+    post:
+      operationId: cancelRun
+      summary: Запретить последующие старты без отмены начатых дочерних запусков
+      x-permission: runs.cancel
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Csrf'
+      requestBody: { $ref: '#/components/requestBodies/Reason' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/signals:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+    post:
+      operationId: sendSignal
+      summary: Принять типизированный сигнал с дедупликацией по run_id и signal_id
+      x-permission: runs.signal
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [signal_id, signal_type, payload, reason]
+              properties:
+                signal_id: { $ref: '#/components/schemas/Name' }
+                signal_type: { $ref: '#/components/schemas/Name' }
+                payload: { description: Значение по объявленной схеме сигнала }
+                reason: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/review:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+    post:
+      operationId: resolveReview
+      summary: Зафиксировать подтверждённый оператором исход шага
+      x-permission: review.resolve
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, step_id, attempt_id, effect_id, decision, reason]
+              properties:
+                expected_revision: { $ref: '#/components/schemas/Counter' }
+                step_id: { $ref: '#/components/schemas/Name' }
+                attempt_id: { $ref: '#/components/schemas/Uuid' }
+                effect_id: { $ref: '#/components/schemas/Name' }
+                decision: { type: string, enum: [confirm_success, confirm_failure] }
+                result: { description: Типизированный результат успешного шага }
+                error_code: { $ref: '#/components/schemas/Name' }
+                reason: { $ref: '#/components/schemas/Reason' }
+              oneOf:
+                - properties: { decision: { const: confirm_success } }
+                  required: [result]
+                  not: { required: [error_code] }
+                - properties: { decision: { const: confirm_failure } }
+                  required: [error_code]
+                  not: { required: [result] }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/workers/{worker_session_id}/drain:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - { name: worker_session_id, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    post:
+      operationId: drainWorker
+      summary: Закрыть допуск к новым попыткам для одной сессии воркера
+      x-permission: workers.drain
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_generation, reason]
+              properties:
+                expected_generation: { $ref: '#/components/schemas/Counter' }
+                reason: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/deployments/{group}/activate:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - { name: group, in: path, required: true, schema: { $ref: '#/components/schemas/Segment' } }
+    post:
+      operationId: activateBuild
+      summary: Переключить допуск новых попыток совместимой группы воркеров
+      x-permission: deployments.activate
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [build_id, expected_generation, reason]
+              properties:
+                build_id: { $ref: '#/components/schemas/Name' }
+                expected_generation: { $ref: '#/components/schemas/Counter' }
+                reason: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '200':
+          description: Новая активная сборка после фиксации переключения
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [group, build_id, generation]
+                properties:
+                  group: { $ref: '#/components/schemas/Segment' }
+                  build_id: { $ref: '#/components/schemas/Name' }
+                  generation: { $ref: '#/components/schemas/Counter' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/events:
+    parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: watchEvents
+      summary: Обновления представления через SSE
+      x-permission: runs.read
+      parameters:
+        - { name: run_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
+      responses:
+        '200':
+          description: События snapshot, changed, reset со структурой данных StreamEvent
+          content:
+            text/event-stream:
+              schema: { type: string }
+              example: |
+                event: changed
+                data: {"cluster_id":"prod","namespace":"cloud","tenant_id":"p1","run_id":"11111111-1111-4111-8111-111111111111","revision":8}
+
+              x-data-schema: { $ref: '#/components/schemas/StreamEvent' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /startupz:
+    get:
+      operationId: startup
+      summary: Завершена начальная инициализация процесса
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/Healthy' }
+        '503': { $ref: '#/components/responses/Unhealthy' }
+  /livez:
+    get:
+      operationId: liveness
+      summary: Работает цикл супервизора
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/Healthy' }
+        '503': { $ref: '#/components/responses/Unhealthy' }
+  /readyz:
+    get:
+      operationId: readiness
+      summary: Реплика готова и не выводится из работы
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/Healthy' }
+        '503': { $ref: '#/components/responses/Unhealthy' }
+  /metrics:
+    get:
+      operationId: metrics
+      summary: Метрики на внутреннем порту мониторинга
+      security: []
+      responses:
+        '200':
+          description: Экспозиция Prometheus без высококардинальных идентификаторов
+          content:
+            text/plain:
+              schema: { type: string }
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-qc_session
+  parameters:
+    Cluster: { name: cluster_id, in: path, required: true, schema: { $ref: '#/components/schemas/Segment' } }
+    Namespace: { name: namespace, in: query, required: true, schema: { $ref: '#/components/schemas/Name' } }
+    Tenant: { name: tenant_id, in: query, required: true, schema: { $ref: '#/components/schemas/Name' } }
+    Run: { name: run_id, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
+    Cursor: { name: cursor, in: query, schema: { type: string, minLength: 1, maxLength: 2048 } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+    Key: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
+    Csrf: { name: X-CSRF-Token, in: header, required: true, schema: { type: string, minLength: 1 } }
+  requestBodies:
+    Reason:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [reason]
+            properties:
+              reason: { $ref: '#/components/schemas/Reason' }
+  responses:
+    Healthy:
+      description: Успех без внутренних сведений
+      content:
+        text/plain:
+          schema: { type: string, const: ok }
+    Unhealthy:
+      description: Недоступно без внутренних сведений
+      content:
+        text/plain:
+          schema: { type: string, const: unavailable }
+    Error:
+      description: Код и правила повтора см. в management.md
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Start:
+      description: Идентификатор принятого либо уже существующего запуска
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [run_id, outcome, history_available]
+            properties:
+              run_id: { $ref: '#/components/schemas/Uuid' }
+              outcome: { type: string, enum: [created, reused, joined] }
+              history_available: { type: boolean }
+    Accepted:
+      description: Команда принята и записана. Конечный исход проверяется отдельно.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [receipt_id]
+            properties:
+              receipt_id: { $ref: '#/components/schemas/Uuid' }
+  schemas:
+    Uuid: { type: string, format: uuid }
+    Name: { type: string, minLength: 1, maxLength: 512 }
+    Segment: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' }
+    Timestamp: { type: string, format: date-time }
+    Counter: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    Reason: { type: string, minLength: 1, maxLength: 1024 }
+    RunState:
+      type: string
+      enum: [QUEUED, RUNNING, WAITING, CANCELLING, NEEDS_REVIEW, NON_DETERMINISTIC, SUCCEEDED, FAILED, CANCELLED, TIMED_OUT]
+    Run:
+      type: object
+      required: [cluster_id, namespace, tenant_id, workflow, version, queue, run_id, state, revision, created_at, has_errors, summary]
+      properties:
+        cluster_id: { $ref: '#/components/schemas/Segment' }
+        namespace: { $ref: '#/components/schemas/Name' }
+        tenant_id: { $ref: '#/components/schemas/Name' }
+        workflow: { $ref: '#/components/schemas/Name' }
+        version: { $ref: '#/components/schemas/Name' }
+        run_id: { $ref: '#/components/schemas/Uuid' }
+        state: { $ref: '#/components/schemas/RunState' }
+        revision: { $ref: '#/components/schemas/Counter' }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+        queue: { $ref: '#/components/schemas/Name' }
+        parent_run_id: { $ref: '#/components/schemas/Uuid' }
+        root_run_id: { $ref: '#/components/schemas/Uuid' }
+        eligible_at: { $ref: '#/components/schemas/Timestamp' }
+        started_at: { $ref: '#/components/schemas/Timestamp' }
+        closed_at: { $ref: '#/components/schemas/Timestamp' }
+        next_wake_at: { $ref: '#/components/schemas/Timestamp' }
+        wait_reason: { type: string }
+        has_errors: { type: boolean }
+        summary:
+          type: object
+          description: Взаимоисключающие счётчики позиций группы, нулевые значения можно опустить
+          additionalProperties: { $ref: '#/components/schemas/Counter' }
+    Interval:
+      type: object
+      required: [kind, start_at]
+      properties:
+        kind:
+          type: string
+          enum: [QUEUED, RUNNING, RETRY_WAIT, TIMER, SIGNAL, LIMIT, CHILD, REVIEW]
+        start_at: { $ref: '#/components/schemas/Timestamp' }
+        end_at: { $ref: '#/components/schemas/Timestamp' }
+        attempt_id: { $ref: '#/components/schemas/Uuid' }
+        worker_session_id: { $ref: '#/components/schemas/Uuid' }
+        build_id: { $ref: '#/components/schemas/Name' }
+        trace_id: { type: string }
+        error_code: { type: string }
+        outcome: { type: string }
+    StreamEvent:
+      type: object
+      required: [cluster_id, namespace, tenant_id]
+      properties:
+        cluster_id: { $ref: '#/components/schemas/Segment' }
+        namespace: { $ref: '#/components/schemas/Name' }
+        tenant_id: { $ref: '#/components/schemas/Name' }
+        run_id: { $ref: '#/components/schemas/Uuid' }
+        revision: { $ref: '#/components/schemas/Counter' }
+        items: { type: array, items: { $ref: '#/components/schemas/Run' } }
+    Problem:
+      type: object
+      required: [code, message, request_id, retryable]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        request_id: { $ref: '#/components/schemas/Uuid' }
+        retryable: { type: boolean }
+        current_revision: { $ref: '#/components/schemas/Counter' }

@@ -1,0 +1,47 @@
+x-runtime: &runtime
+  image: ${COMPOSE_PROJECT_NAME}-runtime
+  build: .
+  environment: &env
+    QUEUECUMBER_DSN: postgresql://qc:test@pool:6432/qc
+    QUEUECUMBER_LISTEN_DSN: postgresql://qc:test@db/qc
+    CLOUD_URL: http://cloud:8000
+services:
+  db:
+    image: postgres:15
+    environment: {POSTGRES_USER: qc, POSTGRES_DB: qc, POSTGRES_PASSWORD: test}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "qc"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  pool:
+    image: edoburu/pgbouncer:latest
+    environment:
+      DB_HOST: db
+      DB_USER: qc
+      DB_PASSWORD: test
+      DB_NAME: qc
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      LISTEN_PORT: "6432"
+      MAX_PREPARED_STATEMENTS: "0"
+  cloud:
+    <<: *runtime
+    command: python -m examples.fakecloud
+  a:
+    <<: *runtime
+    environment:
+      <<: *env
+      NODE: a
+      QC_TEST: "1"
+    volumes: ["/local"]
+  b:
+    <<: *runtime
+    environment:
+      <<: *env
+      NODE: b
+      STANDBY: "1"
+    volumes: ["/local"]
+  test:
+    <<: *runtime
+    command: sleep infinity

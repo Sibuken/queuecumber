@@ -1,0 +1,305 @@
+syntax = "proto3";
+
+package queuecumber.executor.v1;
+
+// Локальный протокол. Один кадр содержит один Envelope.
+// Числовые enum с нулевым значением запрещены в прикладном сообщении.
+message Envelope {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  string correlation_id = 3;
+  string worker_session_id = 4;
+  string executor_id = 5;
+  oneof body {
+    RegisterExecutor register_executor = 10;
+    Registered registered = 11;
+    Ready ready = 12;
+    WorkflowActivation workflow_activation = 13;
+    WorkflowCompletion workflow_completion = 14;
+    ActivityTask activity_task = 15;
+    ActivityCompletion activity_completion = 16;
+    CompletionAck completion_ack = 17;
+    Heartbeat heartbeat = 18;
+    Cancellation cancellation = 19;
+    Drain drain = 20;
+    Drained drained = 21;
+    ProtocolError protocol_error = 22;
+    PermitRequest permit_request = 23;
+    PermitReply permit_reply = 24;
+    HistoryPage history_page = 25;
+  }
+}
+
+message Empty {}
+
+message SecretFreeRef {
+  string object_id = 1;
+  uint64 size_bytes = 2;
+  bytes sha256 = 3;
+}
+
+message Payload {
+  string codec = 1;
+  string schema_id = 2;
+  oneof data {
+    bytes inline_data = 3;
+    SecretFreeRef blob = 4;
+  }
+}
+
+message Failure {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+  Payload details = 4;
+  string sanitized_stack = 5;
+}
+
+message SignalDescriptor {
+  string name = 1;
+  string schema_id = 2;
+}
+
+message Definition {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    WORKFLOW = 1;
+    ACTIVITY = 2;
+    RECONCILE = 3;
+  }
+  Kind kind = 1;
+  string name = 2;
+  string input_schema_id = 3;
+  string output_schema_id = 4;
+  repeated SignalDescriptor signals = 5;
+  string registration_id = 6;
+}
+
+message RegisterExecutor {
+  string build_id = 1;
+  string pool = 2;
+  uint32 slots = 3;
+  repeated Definition handlers = 4;
+  repeated string capabilities = 5;
+}
+
+message Registered {
+  uint32 max_frame_bytes = 1;
+  uint32 heartbeat_interval_ms = 2;
+  repeated string capabilities = 3;
+}
+
+message Ready {
+  uint32 slots = 1;
+}
+
+// Пустой step_id допустим только для активации workflow.
+message Token {
+  string namespace = 1;
+  string tenant_id = 2;
+  string run_id = 3;
+  string command_id = 4;
+  string attempt_id = 5;
+  uint64 epoch = 6;
+  string step_id = 7;
+}
+
+message Task {
+  Token token = 1;
+  string handler = 2;
+  Payload input = 3;
+  int64 deadline_unix_ms = 4;
+  string traceparent = 5;
+  string registration_id = 6;
+}
+
+message WorkflowActivation {
+  Task task = 1;
+  uint64 base_revision = 2;
+  repeated HistoryEvent history = 3;
+  bool more_pages = 4;
+}
+
+// Для длинной истории при согласованной возможности history-pages.
+message HistoryPage {
+  Token token = 1;
+  uint64 base_revision = 2;
+  repeated HistoryEvent history = 3;
+  bool more_pages = 4;
+}
+
+message HistoryEvent {
+  uint64 seq = 1;
+  string kind = 2;
+  int64 occurred_at_unix_ms = 3;
+  string step_id = 4;
+  string attempt_id = 5;
+  string child_run_id = 6;
+  string signal_id = 7;
+  oneof body {
+    WorkflowCommand recorded = 10;
+    Payload value = 11;
+    Failure failure = 12;
+    Empty marker = 13;
+  }
+}
+
+// Ссылки на определения разрешаются исключительно по каталогу приложения.
+message Invocation {
+  string handler = 1;
+  string registration_id = 2;
+  Payload input = 3;
+  string queue = 4;
+  string concurrency_key = 5;
+  string fairness_key = 6;
+  string deduplication_key = 7;
+  string lock_key = 8;
+}
+
+message Timer {
+  uint64 delay_ms = 1;
+}
+
+message SignalWait {
+  SignalDescriptor signal = 1;
+  oneof expiration {
+    uint64 timeout_ms = 2;
+    Empty unbounded = 3;
+  }
+}
+
+message ChildWait {
+  string start_step_id = 1;
+}
+
+message Branch {
+  string step_id = 1;
+  oneof call {
+    Invocation activity = 2;
+    Invocation child = 3;
+  }
+}
+
+message Gather {
+  repeated Branch branches = 1;
+  uint32 concurrency = 2;
+}
+
+message Compensation {
+  enum OnFailure {
+    ON_FAILURE_UNSPECIFIED = 0;
+    STOP = 1;
+    CONTINUE = 2;
+  }
+  Invocation activity = 1;
+  OnFailure on_failure = 2;
+}
+
+message WorkflowCommand {
+  string step_id = 1;
+  oneof operation {
+    Invocation schedule_activity = 10;
+    Invocation start_child = 11;
+    Timer sleep = 12;
+    SignalWait wait_signal = 13;
+    ChildWait wait_child = 14;
+    Gather gather = 15;
+    Compensation defer_compensation = 16;
+    Empty compensate = 17;
+    Empty read_clock = 18;
+  }
+}
+
+message Divergence {
+  uint64 seq = 1;
+  string expected = 2;
+  string actual = 3;
+  string location = 4;
+}
+
+message WorkflowCompletion {
+  Token token = 1;
+  uint64 base_revision = 2;
+  repeated WorkflowCommand commands = 3;
+  oneof outcome {
+    Empty waiting = 10;
+    Payload success = 11;
+    Failure failure = 12;
+    Divergence non_deterministic = 13;
+    Payload continue_as_new = 14;
+  }
+}
+
+message ActivityTask {
+  Task task = 1;
+  string effect_id = 2;
+  uint32 attempt_number = 3;
+  uint64 heartbeat_timeout_ms = 4;
+  string cancel_policy = 5;
+  bool reconcile = 6;
+}
+
+// Для сверки success подтверждает результат исходного эффекта.
+// unknown не даёт разрешения на безусловный повтор.
+message ActivityCompletion {
+  Token token = 1;
+  oneof outcome {
+    Payload success = 2;
+    Failure failure = 3;
+    Failure unknown = 4;
+  }
+}
+
+message CompletionAck {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    COMMITTED = 1;
+    DUPLICATE = 2;
+    STALE = 3;
+    CONFLICT = 4;
+    REVISION_CONFLICT = 5;
+  }
+  Token token = 1;
+  Status status = 2;
+  uint64 revision = 3;
+}
+
+message Heartbeat {
+  uint64 sequence = 1;
+  uint32 free_slots = 2;
+  repeated Token active = 3;
+  repeated Token reported_by_handler = 4;
+}
+
+message Cancellation {
+  Token token = 1;
+  string reason = 2;
+  int64 deadline_unix_ms = 3;
+}
+
+message Drain {
+  int64 warn_after_unix_ms = 1;
+}
+
+message Drained {
+  Failure teardown_error = 1;
+}
+
+message PermitRequest {
+  Token token = 1;
+  string policy = 2;
+  string key = 3;
+}
+
+message PermitReply {
+  Token token = 1;
+  oneof result {
+    Empty granted = 2;
+    Failure denied = 3;
+  }
+}
+
+message ProtocolError {
+  string code = 1;
+  string message = 2;
+}

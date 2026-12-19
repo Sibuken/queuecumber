@@ -1,0 +1,40 @@
+{
+  "format_version": 1,
+  "scenario": "AC-111",
+  "start": {
+    "namespace": "cloud",
+    "tenant_id": "project-1",
+    "workflow": "cloud.prepare_snapshot.v1",
+    "version": "1",
+    "input": {"volume_id": "vol-17"},
+    "idempotency_key": "snapshot-request-17"
+  },
+  "expected_projection": [
+    {"event": "WorkflowStarted", "input": {"volume_id": "vol-17"}},
+    {"event": "CommandRecorded", "step_id": "s1", "handler": "cloud.create_snapshot.v1", "input": {"volume_id": "vol-17"}},
+    {"event": "ActivitySucceeded", "step_id": "s1", "value": "snap-42"},
+    {"event": "CommandRecorded", "step_id": "s2", "handler": "cloud.get_snapshot_status.v1", "input": "snap-42"},
+    {"event": "ActivitySucceeded", "step_id": "s2", "value": "creating"},
+    {"event": "CommandRecorded", "step_id": "s3", "kind": "sleep", "duration_ms": 5000},
+    {"event": "TimerFired", "step_id": "s3"},
+    {"event": "CommandRecorded", "step_id": "s4", "handler": "cloud.get_snapshot_status.v1", "input": "snap-42"},
+    {"event": "ActivitySucceeded", "step_id": "s4", "value": "available"},
+    {"event": "WorkflowSucceeded", "value": "snap-42"}
+  ],
+  "fault": {
+    "after_commit": {"event": "CommandRecorded", "step_id": "s3"},
+    "before": {"event": "TimerFired", "step_id": "s3"},
+    "action": "kill_worker_a_and_remove_local_volume",
+    "resume_on": "worker_b"
+  },
+  "expected": {
+    "status": "SUCCEEDED",
+    "result": "snap-42",
+    "create_calls": 1,
+    "resources_created": 1,
+    "status_calls": 2,
+    "accepted_terminal_events": 1,
+    "live_leases": 0,
+    "open_commands": 0
+  }
+}

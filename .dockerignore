@@ -1,0 +1,7 @@
+.cache
+.venv
+.git
+**/__pycache__
+target
+reports
+spec/reference

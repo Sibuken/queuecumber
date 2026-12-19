@@ -1,0 +1,29 @@
+[project]
+name = "queuecumber"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+dependencies = ["sqlalchemy[asyncio]==2.0.46", "psycopg[binary]==3.3.2", "protobuf==6.33.5"]
+
+[dependency-groups]
+dev = ["pytest==9.0.2", "pytest-asyncio==1.3.0", "ruff==0.15.0", "pyrefly==1.5.3", "protoc-wheel-0==30.2"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["python", "."]
+
+[tool.ruff]
+extend-exclude = ["executor_pb2.py", "executor_pb2.pyi"]
+
+[tool.pyrefly]
+project-includes = ["python", "examples"]
+search-path = ["python", "."]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.setuptools.package-data]
+queuecumber = ["*.pyi", "py.typed"]
