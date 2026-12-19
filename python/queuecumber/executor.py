@@ -1,13 +1,22 @@
 import asyncio
+import time
 import json
 import socket
 import sys
-from contextlib import AsyncExitStack
+import os
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
-from . import ActivityContext, EffectAbsent, TemporaryFailure, activate, encode
+from . import (
+    ActivityError,
+    ActivityContext,
+    EffectAbsent,
+    TemporaryFailure,
+    activate,
+    encode,
+)
 from . import executor_pb2 as p
-from examples.snapshot import app
+from .registry import app
 
 MAX = 8 << 20
 
@@ -26,6 +35,103 @@ def decode(data: p.Payload, schema: str):
     return json.loads(data.inline_data)
 
 
+def invocation(cmd: dict) -> p.Invocation:
+    target = app.handlers[cmd["handler"]]
+    return p.Invocation(
+        handler=target.name,
+        registration_id=target.registration,
+        queue=target.definition.get("queue", "default"),
+        input=payload(target.definition["input"], cmd["input"]),
+    )
+
+
+def write_command(cmd: dict) -> p.WorkflowCommand:
+    c = p.WorkflowCommand(step_id=cmd["step_id"])
+    match cmd.get("kind"):
+        case "sleep":
+            c.sleep.delay_ms = cmd["duration_ms"]
+        case "read_clock":
+            c.read_clock.SetInParent()
+        case "compensate":
+            c.compensate.SetInParent()
+        case "start_child":
+            c.start_child.CopyFrom(invocation(cmd))
+        case "wait_child":
+            c.wait_child.start_step_id = cmd["start"]
+        case "wait_signal":
+            c.wait_signal.signal.CopyFrom(
+                p.SignalDescriptor(name=cmd["schema"], schema_id=cmd["schema"])
+            )
+            if cmd["timeout_ms"] is None:
+                c.wait_signal.unbounded.SetInParent()
+            else:
+                c.wait_signal.timeout_ms = cmd["timeout_ms"]
+        case "gather":
+            c.gather.concurrency = cmd["concurrency"]
+            for b in cmd["branches"]:
+                c.gather.branches.add(step_id=b["step_id"], child=invocation(b))
+        case "defer_compensation":
+            c.defer_compensation.activity.CopyFrom(invocation(cmd))
+            c.defer_compensation.on_failure = (
+                p.Compensation.STOP
+                if cmd["on_failure"] == "STOP"
+                else p.Compensation.CONTINUE
+            )
+        case _:
+            c.schedule_activity.CopyFrom(invocation(cmd))
+    return c
+
+
+def read_invocation(inv: p.Invocation) -> dict:
+    if inv.queue != app.handlers[inv.handler].definition.get("queue", "default"):
+        raise ValueError("queue")
+    return dict(
+        handler=inv.handler,
+        registration=inv.registration_id,
+        input=decode(inv.input, inv.input.schema_id),
+    )
+
+
+def read_command(c: p.WorkflowCommand) -> dict:
+    kind = c.WhichOneof("operation")
+    match kind:
+        case "sleep":
+            return dict(kind=kind, duration_ms=c.sleep.delay_ms)
+        case "read_clock" | "compensate":
+            return dict(kind=kind)
+        case "start_child":
+            return dict(kind=kind, **read_invocation(c.start_child))
+        case "wait_child":
+            return dict(kind=kind, start=c.wait_child.start_step_id)
+        case "wait_signal":
+            w = c.wait_signal
+            return dict(
+                kind=kind,
+                schema=w.signal.schema_id,
+                timeout_ms=w.timeout_ms if w.HasField("timeout_ms") else None,
+            )
+        case "gather":
+            return dict(
+                kind=kind,
+                concurrency=c.gather.concurrency,
+                branches=[
+                    dict(step_id=b.step_id, **read_invocation(b.child))
+                    for b in c.gather.branches
+                ],
+            )
+        case "defer_compensation":
+            d = c.defer_compensation
+            return dict(
+                kind=kind,
+                on_failure=p.Compensation.OnFailure.Name(d.on_failure),
+                **read_invocation(d.activity),
+            )
+        case "schedule_activity":
+            return read_invocation(c.schedule_activity)
+        case _:
+            raise ValueError("operation")
+
+
 def history(activation: p.WorkflowActivation) -> list[dict]:
     if activation.more_pages or len(activation.history) != activation.base_revision:
         raise ValueError("incomplete")
@@ -39,17 +145,19 @@ def history(activation: p.WorkflowActivation) -> list[dict]:
             c = e.recorded
             if c.step_id != e.step_id:
                 raise ValueError("step")
-            if c.HasField("sleep"):
-                event.update(kind="sleep", duration_ms=c.sleep.delay_ms)
-            else:
-                inv = c.schedule_activity
-                h = app.handlers[inv.handler]
-                if inv.registration_id != h.registration or inv.queue != "default":
-                    raise ValueError("registration")
-                event.update(
-                    handler=h.name, input=decode(inv.input, h.definition["input"])
-                )
-                outputs[e.step_id] = h.definition["output"]
+            event.update(read_command(c))
+            if "handler" in event:
+                outputs[e.step_id] = app.handlers[event["handler"]].definition["output"]
+        elif e.kind == "ChildStarted":
+            event["value"] = e.child_run_id
+        elif e.kind in (
+            "ClockRead",
+            "SignalConsumed",
+            "GatherCompleted",
+            "ChildResult",
+            "Compensated",
+        ):
+            event["value"] = decode(e.value, "answer.v1")
         elif e.kind == "ActivitySucceeded":
             event["value"] = decode(e.value, outputs[e.step_id])
         elif e.kind == "ActivityFailed":
@@ -61,13 +169,19 @@ def history(activation: p.WorkflowActivation) -> list[dict]:
             "NeedsReview",
             "Resolved",
             "Wake",
+            "SignalReceived",
+            "CompensationStopped",
+            "CompensationResumed",
+            "ChildSucceeded",
+            "ChildFailed",
+            "SignalTimedOut",
         ):
             raise ValueError("event")
         events.append(event)
     return events
 
 
-async def execute(env: p.Envelope, resources):
+async def execute(env: p.Envelope, resources, progress=None, cancel=None, permit=None):
     workflow = env.HasField("workflow_activation")
     request = env.workflow_activation if workflow else env.activity_task
     task = request.task
@@ -88,6 +202,7 @@ async def execute(env: p.Envelope, resources):
         res = p.WorkflowCompletion(
             token=t, base_revision=env.workflow_activation.base_revision
         )
+        res.commands.extend(write_command(d) for d in out.get("deferred", []))
         if "success" in out:
             res.success.CopyFrom(payload(h.definition["output"], out["success"]))
         elif "failure" in out:
@@ -97,19 +212,7 @@ async def execute(env: p.Envelope, resources):
         else:
             res.waiting.SetInParent()
             if cmd := out.get("command"):
-                c = res.commands.add(step_id=cmd["step_id"])
-                if "duration_ms" in cmd:
-                    c.sleep.delay_ms = cmd["duration_ms"]
-                else:
-                    target = app.handlers[cmd["handler"]]
-                    c.schedule_activity.CopyFrom(
-                        p.Invocation(
-                            handler=target.name,
-                            registration_id=target.registration,
-                            queue="default",
-                            input=payload(target.definition["input"], cmd["input"]),
-                        )
-                    )
+                res.commands.append(write_command(cmd))
         return {"workflow_completion": res}
     if h.kind != ("reconcile" if env.activity_task.reconcile else "activity"):
         raise ValueError("handler")
@@ -121,10 +224,16 @@ async def execute(env: p.Envelope, resources):
         t.attempt_id,
         env.activity_task.effect_id,
         task.deadline_unix_ms,
+        _progress=progress,
+        _permit=permit,
+        _loop=asyncio.get_running_loop(),
+        _cancel=cancel,
     )
     try:
         value = await h.invoke(ctx, data)
         result.success.CopyFrom(payload(h.definition["output"], value))
+    except ActivityError as error:
+        result.failure.code = error.code
     except TemporaryFailure:
         result.failure.code = "TEMPORARY"
         result.failure.retryable = True
@@ -168,6 +277,7 @@ async def main(pool: str, session: str, executor: str) -> None:
             raise ValueError("envelope")
         return msg
 
+    sequence = 0
     correlation = str(uuid4())
     handlers = [
         p.Definition(
@@ -176,6 +286,9 @@ async def main(pool: str, session: str, executor: str) -> None:
             input_schema_id=h.definition["input"],
             output_schema_id=h.definition["output"],
             registration_id=h.registration,
+            signals=[
+                p.SignalDescriptor(name=s, schema_id=s) for s in h.definition["signals"]
+            ],
         )
         for h in app.handlers.values()
         if h.definition["pool"] == pool
@@ -183,18 +296,20 @@ async def main(pool: str, session: str, executor: str) -> None:
     await send(
         correlation,
         register_executor=p.RegisterExecutor(
-            build_id="001", pool=pool, handlers=handlers, slots=1
+            build_id=os.getenv("QUEUECUMBER_BUILD", "001"),
+            pool=pool,
+            handlers=handlers,
+            slots=1,
         ),
     )
     reg = await receive()
     if reg.correlation_id != correlation or reg.registered.max_frame_bytes != MAX:
         raise ValueError("handshake")
-    async with AsyncExitStack() as stack:
-        resources = (
-            await stack.enter_async_context(app.hooks[pool]())
-            if pool in app.hooks
-            else None
+    if pool in ("blocking_io", "isolated"):
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(max_workers=1)
         )
+    async with app.resources(pool) as resources:
         await send(correlation, ready=p.Ready(slots=1))
         while True:
             msg = await receive()
@@ -203,11 +318,94 @@ async def main(pool: str, session: str, executor: str) -> None:
             field = "workflow_activation" if pool == "workflow" else "activity_task"
             if not msg.HasField(field):
                 raise ValueError("pool")
-            result = await execute(msg, resources)
+            task = getattr(msg, field).task
+            if app.handlers[task.handler].definition["pool"] != pool:
+                raise ValueError("wrong pool")
+            progress = asyncio.Event()
+            cancel = asyncio.Event()
+            pending: dict[str, asyncio.Future[p.PermitReply]] = {}
+
+            async def permit(policy: str, key: str) -> None:
+                if policy not in app.rates or not key:
+                    raise ValueError("unknown policy or empty key")
+                cid = str(uuid4())
+                while True:
+                    future: asyncio.Future[p.PermitReply] = (
+                        asyncio.get_running_loop().create_future()
+                    )
+                    pending[cid] = future
+                    await send(
+                        cid,
+                        permit_request=p.PermitRequest(
+                            token=task.token, policy=policy, key=key
+                        ),
+                    )
+                    decision = await future
+                    if decision.HasField("granted"):
+                        return
+                    if not decision.denied.retryable:
+                        raise TimeoutError("rate limit")
+                    await asyncio.sleep(min(1, int(decision.denied.message) / 1000))
+
+            async def acknowledgment(
+                request: p.Envelope, token: p.Token, flag: asyncio.Event
+            ) -> p.Envelope:
+                while True:
+                    message = await receive()
+                    if message.HasField("permit_reply"):
+                        if message.permit_reply.token != token:
+                            raise ValueError("invalid permit")
+                        pending.pop(message.correlation_id).set_result(
+                            message.permit_reply
+                        )
+                        continue
+                    if not message.HasField("cancellation"):
+                        return message
+                    if (
+                        message.correlation_id != request.correlation_id
+                        or message.cancellation.token != token
+                    ):
+                        raise ValueError("invalid cancellation")
+                    flag.set()
+
+            incoming = asyncio.create_task(acknowledgment(msg, task.token, cancel))
+            loop = asyncio.get_running_loop()
+            running = asyncio.create_task(
+                execute(
+                    msg,
+                    resources,
+                    lambda: loop.call_soon_threadsafe(progress.set),
+                    cancel,
+                    permit,
+                )
+            )
+            last = time.monotonic()
+            budget = msg.activity_task.heartbeat_timeout_ms / 1000
+            while not running.done():
+                done, _ = await asyncio.wait(
+                    [running], timeout=min(0.25, budget / 3) if budget else 0.25
+                )
+                if not done:
+                    reported = progress.is_set()
+                    if reported:
+                        progress.clear()
+                        last = time.monotonic()
+                    if budget and time.monotonic() - last >= budget:
+                        os._exit(70)
+                    sequence += 1
+                    await send(
+                        msg.correlation_id,
+                        heartbeat=p.Heartbeat(
+                            sequence=sequence,
+                            active=[task.token],
+                            reported_by_handler=[task.token] if reported else [],
+                        ),
+                    )
+            result = running.result()
             for _ in range(3):
                 await send(msg.correlation_id, **result)
                 try:
-                    ack = await asyncio.wait_for(receive(), 10)
+                    ack = await asyncio.wait_for(asyncio.shield(incoming), 10)
                     break
                 except TimeoutError:
                     continue

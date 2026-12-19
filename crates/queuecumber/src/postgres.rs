@@ -31,10 +31,26 @@ impl Db {
         Ok(Self(client))
     }
     pub async fn init(&self) -> Result<Value> {
-        let rows=self.0.query_typed("select jsonb_build_object('session',gen_random_uuid(),'workflow',gen_random_uuid(),'async_io',gen_random_uuid(),'catalog',(select jsonb_object_agg(name,definition) from queuecumber.catalog)) from queuecumber.schema_version where version=1",&[]).await.map_err(Error::other)?;
+        let sql = "select jsonb_build_object(
+                    'session',gen_random_uuid(),
+                    'catalog',(select jsonb_object_agg(name,definition) from queuecumber.catalog))
+                   from queuecumber.schema_version where version=1
+                   and to_regprocedure('queuecumber.runtime(text,jsonb)') is not null";
+        let rows = self.0.query_typed(sql, &[]).await.map_err(Error::other)?;
         if rows.len() != 1 {
             return Err(Error::other("unsupported schema"));
         }
+        Ok(rows[0].get(0))
+    }
+    pub async fn control(&self, op: &str, j: &Value) -> Result<Value> {
+        let rows = self
+            .0
+            .query_typed(
+                "select queuecumber.runtime($1,$2)",
+                &[(&op, Type::TEXT), (j, Type::JSONB)],
+            )
+            .await
+            .map_err(Error::other)?;
         Ok(rows[0].get(0))
     }
     pub async fn call(&mut self, op: &str, j: &Value) -> Result<Value> {

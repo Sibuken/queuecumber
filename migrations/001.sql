@@ -104,13 +104,35 @@ end$$;
 create or replace function claim(j jsonb) returns jsonb language plpgsql as $$
 declare
  u worker_sessions; g deployments; c commands; s steps; x runs; t timestamptz;
- a uuid:=gen_random_uuid(); tok jsonb; h jsonb; lim timestamptz;
+ cursor_row record; class record; ms bigint; max_active int;
+ parent_id uuid; a uuid:=gen_random_uuid(); tok jsonb; h jsonb; lim timestamptz;
 begin
  select * into strict g from deployments where namespace='cloud' and worker_group='cloud' for share;
  select * into u from worker_sessions where id=(j->>'session')::uuid and active and build=g.build for share;
  if not found then return null; end if;
- for c in select * from commands where namespace=g.namespace and pool=j->>'pool' and queue='default'
- and state='READY' and due_at<=statement_timestamp() order by priority,due_at,command_id limit 32 loop
+ if u.expires_at<=clock_timestamp() or u.mode<>'SERVING' then return null; end if;
+ select * into cursor_row from turns where namespace=g.namespace and queue=u.queue and pool=j->>'pool' for update skip locked;
+ if not found then return null; end if;
+ -- Each successful admission advances past empty classes, never accumulating debt.
+ for class in select weight,min(offset_no) distance from generate_series(0,11) offset_no
+  cross join lateral (select (array[2,2,2,2,2,2,2,2,1,1,1,0])[1+((cursor_row.slot+offset_no)%12)] weight) w
+  group by weight order by distance loop
+ for c in select q.* from commands q join runs y on y.run_id=q.run_id
+  join steps st on st.run_id=q.run_id and st.step_id=q.step_id
+  join routes rt on rt.name=st.handler and rt.registration_id=q.registration and rt.queue=q.queue and rt.pool=q.pool
+  where q.namespace=g.namespace and q.pool=j->>'pool' and q.queue=u.queue and q.priority=class.weight
+  and q.state='READY' and q.due_at<=statement_timestamp() and coalesce(q.retry_at,'-infinity')<=statement_timestamp()
+  and u.handlers ? st.handler and (u.manifest is null or u.manifest->>st.handler=q.registration)
+  and y.closed_at is null and y.deadline_at>statement_timestamp() and (y.started_at is not null or y.queue_deadline>statement_timestamp())
+  and blocked(y) is null
+  order by (q.fair<=coalesce(cursor_row.last_keys->>class.weight::text,'')),q.fair,q.due_at,q.command_id limit 32 loop
+  select capacity into max_active from quotas l join runs y on y.namespace=l.namespace and y.quota_name=l.name and y.quota_key=l.key
+   where y.run_id=c.run_id and y.started_at is null for update of l skip locked;
+  select parent into parent_id from children where child=c.run_id;
+  if found and exists(select from runs where run_id=c.run_id and started_at is null) then
+   perform from runs where run_id=parent_id and intent is null and closed_at is null for update skip locked;
+   if not found then continue; end if;
+  end if;
   select * into x from runs where run_id=c.run_id and status in ('QUEUED','RUNNING','WAITING') for update skip locked;
   if not found then continue; end if;
   select * into s from steps where run_id=x.run_id and step_id=c.step_id and state in ('READY','RETRY_WAIT') for update skip locked;
@@ -119,19 +141,39 @@ begin
   if not found then continue; end if;
   t:=clock_timestamp();
   if u.expires_at<=t or c.due_at>t or x.deadline_at<=t or (x.started_at is null and x.queue_deadline<=t) then continue; end if;
-  lim:=least(x.deadline_at,t+interval '2 minutes');
-  update runs set started_at=coalesce(started_at,t),status='RUNNING' where run_id=x.run_id;
+  if blocked(x) is not null then continue; end if;
+  if x.started_at is null and x.quota_name is not null then
+   if max_active is null then continue; end if;
+   insert into reservations values(x.namespace,x.quota_name,x.quota_key,x.run_id);
+  end if;
+  if c.rate_policy is not null then
+   ms:=spend(x.namespace,c.rate_policy,c.rate_key);
+   if ms>0 then
+    update commands set retry_at=clock_timestamp()+ms*interval '1 ms' where command_id=c.command_id;
+    continue;
+   end if;
+  end if;
+  update turns set slot=(cursor_row.slot+class.distance+1)%12,
+    last_keys=last_keys||jsonb_build_object(class.weight::text,c.fair)
+   where namespace=g.namespace and queue=u.queue and pool=c.pool;
+  if x.started_at is null and x.workflow_ms is not null then x.deadline_at:=t+x.workflow_ms*interval '1 ms'; end if;
+  lim:=least(x.deadline_at,t+coalesce((s.policy->>'attempt_ms')::bigint,120000)*interval '1 ms');
+  update runs set deadline_at=x.deadline_at,started_at=coalesce(started_at,t),status='RUNNING' where run_id=x.run_id;
   update steps set epoch=epoch+1,calls=calls+1,state='RUNNING' where run_id=x.run_id and step_id=c.step_id returning * into s;
   update commands set state='CLAIMED' where command_id=c.command_id;
   tok:=jsonb_build_object('run_id',x.run_id,'namespace',x.namespace,'tenant_id',x.tenant,'command_id',c.command_id,
     'attempt_id',a,'epoch',s.epoch,'step_id',s.step_id);
   insert into attempts(attempt_id,run_id,step_id,command_id,session_id,build,generation,base_revision,epoch,lease_until,attempt_deadline,token,state)
   values(a,x.run_id,s.step_id,c.command_id,u.id,u.build,g.generation,x.revision,s.epoch,least(t+interval '30 seconds',lim),lim,tok,'RUNNING');
+  if c.rate_policy is not null then
+   insert into permits(attempt_id,correlation,policy,key,charged) values(a,'start',c.rate_policy,c.rate_key,true);
+  end if;
   if s.step_id='' then
-   select jsonb_agg(data||jsonb_build_object('seq',seq,'at',floor(extract(epoch from at)*1000),'attempt',attempt_id) order by seq) into h from history where run_id=x.run_id;
+   select jsonb_agg(data||case when registration is null then '{}'::jsonb else jsonb_build_object('registration',registration) end||jsonb_build_object('seq',seq,'at',floor(extract(epoch from at)*1000),'attempt',attempt_id) order by seq) into h from history where run_id=x.run_id;
   end if;
   return jsonb_build_object('token',tok,'session',u.id,'base',x.revision,'history',h,'handler',s.handler,'input',s.input,
-    'effect',s.effect_id,'number',s.calls,'deadline',floor(extract(epoch from lim)*1000),'reconcile',s.original is not null);
+    'budget_ms',floor(extract(epoch from lim-t)*1000),'effect',s.effect_id,'number',s.calls,'deadline',floor(extract(epoch from lim)*1000),'reconcile',s.original is not null);
+ end loop;
  end loop;
  return null;
 end$$;
@@ -139,6 +181,7 @@ end$$;
 create or replace function activate(r uuid,o jsonb,a uuid) returns void language plpgsql as $$
 declare cmd jsonb:=o->'command'; k text:=cmd->>'step_id'; d jsonb; n bigint;
 begin
+ if compose(r,o,a) then return; end if;
  if o?'command' then
   if k is distinct from ('s'||(select count(*)+1 from steps where run_id=r and step_id<>'' and original is null)) then raise exception 'invalid path'; end if;
   perform emit(r,cmd||jsonb_build_object('event','CommandRecorded'),a);
@@ -158,20 +201,16 @@ begin
  elsif o?'divergence' then
   perform emit(r,jsonb_build_object('event','Divergence','details',o->'divergence'),a);
   update runs set status='NON_DETERMINISTIC' where run_id=r;
- elsif o?'success' or o?'failure' then
-  perform emit(r,jsonb_build_object('event',case when o?'success' then 'WorkflowSucceeded' else 'WorkflowFailed' end,'value',coalesce(o->'success',o->'failure')),a);
-  update runs set status=case when o?'success' then 'SUCCEEDED' else 'FAILED' end,
-   result=coalesce(o->'success',o->'failure'),closed_at=clock_timestamp() where run_id=r;
  else raise exception 'invalid activation'; end if;
 end$$;
 
 create or replace function activity_result(r uuid,k text,o jsonb,a uuid) returns void language plpgsql as $$
 declare s steps; p jsonb; check_name text; ms bigint; cap bigint; i int;
  uncertain boolean:=o?'unknown'; retryable boolean:=coalesce((o->>'retryable')::boolean,false);
- cancelling boolean; 
+ cancelling boolean; pause_until timestamptz; mode_name text;
 begin
  select * into strict s from steps where run_id=r and step_id=k for update;
- select intent='CANCELLED' into cancelling from runs where run_id=r;
+ select intent is not null or deadline_at<=clock_timestamp() into cancelling from runs where run_id=r;
  cancelling:=coalesce(cancelling,false);
  if s.original is not null then
   k:=s.original;
@@ -193,8 +232,10 @@ begin
    ms:=least(cap,ms::numeric*(p->>'multiplier')::numeric)::bigint;
   end loop;
   if p->>'jitter'='full' then ms:=floor(random()*(ms+1)); end if;
-  perform emit(r,jsonb_build_object('event','RetryScheduled','step_id',k,'delay_ms',ms),a);
+  update steps set pending_unknown=uncertain where run_id=r and step_id=k;
   perform enqueue(r,k,ms);
+  select due_at into strict pause_until from commands where run_id=r and step_id=k and state='READY';
+  perform emit(r,jsonb_build_object('event','RetryScheduled','step_id',k,'delay_ms',ms,'due_at',pause_until),a);
   return;
  end if;
  if uncertain then
@@ -211,12 +252,19 @@ begin
   return;
  end if;
  if not (o?'success' or o?'failure') then raise exception 'missing outcome'; end if;
- update steps set state='DONE',result=o where run_id=r and step_id=k;
+ update steps set state='DONE',result=o,pending_unknown=false where run_id=r and step_id=k;
  perform emit(r,jsonb_build_object('event',case when o?'success' then 'ActivitySucceeded' else 'ActivityFailed' end,
     'step_id',k,'value',coalesce(o->'success',o->'failure')),a);
  if cancelling then
-  update runs set status='CANCELLED',closed_at=clock_timestamp() where run_id=r;
-  perform emit(r,'{"event":"Cancelled"}');
+  perform close_run(r,case when (select intent from runs where run_id=r)='CANCELLED'
+   then '{"cancel":true}'::jsonb else '{"timeout":true}'::jsonb end);
+ elsif exists(select from compensations where run_id=r and step_id=k and state='ACTIVE') then
+  update compensations set state=case when o?'success' then 'DONE' else 'FAILED' end
+   where run_id=r and step_id=k returning mode into mode_name;
+  if o?'failure' and mode_name='STOP' then
+   update runs set status='NEEDS_REVIEW',stopped=true where run_id=r;
+   perform emit(r,jsonb_build_object('event','CompensationStopped','step_id',k));
+  else perform unwind(r); end if;
  else
   update runs set status='RUNNING',required_revision=revision where run_id=r;
   perform enqueue(r,'');
@@ -261,6 +309,7 @@ end$$;
 create or replace function tick() returns void language plpgsql as $$
 declare a attempts; t timers;
 begin
+ perform workflow_tick();
  for a in select * from attempts where state='RUNNING' and lease_until<=clock_timestamp() order by run_id limit 16 loop
   perform from runs where run_id=a.run_id for update skip locked;
   if found then perform finish(jsonb_build_object('session',a.session_id,'token',a.token,'out','{"unknown":"LOST"}'::jsonb),true); end if;
@@ -273,7 +322,9 @@ begin
   update timers set state='FIRED' where run_id=t.run_id and step_id=t.step_id and generation=t.generation and state='ARMED' and due_at<=clock_timestamp();
   if found then
    update steps set state='DONE' where run_id=t.run_id and step_id=t.step_id;
-   perform emit(t.run_id,jsonb_build_object('event','TimerFired','step_id',t.step_id));
+   perform emit(t.run_id,jsonb_build_object('event',case when exists(
+    select from history where run_id=t.run_id and data->>'step_id'=t.step_id and data->>'kind'='wait_signal')
+    then 'SignalTimedOut' else 'TimerFired' end,'step_id',t.step_id));
    perform enqueue(t.run_id,'');
   end if;
  end loop;
@@ -286,26 +337,49 @@ declare sid uuid:=(j->>'session')::uuid; r uuid:=(j->>'run')::uuid; x runs; k te
 begin
  if (select version from schema_version) is distinct from 1 then raise exception 'unsupported schema'; end if;
  case op
- when 'start' then return submit(j);
+ when 'start' then return start_work(j);
+ when 'signal','rerun','resume' then
+  select * into strict x from runs where run_id=r and namespace=j->>'namespace' and tenant=j->>'tenant' for update;
+  if op='signal' then return receive_signal(x,j); end if;
+  if not pg_has_role(current_user,'qc','member') then raise exception 'permission denied'; end if;
+  if op='rerun' then return rerun(x,j); end if;
+  if not x.stopped or x.intent is not null or x.revision is distinct from (j->>'revision')::bigint or coalesce(trim(j->>'reason'),'')='' then raise exception 'invalid resume'; end if;
+  update compensations set state='PENDING' where run_id=r and step_id=k and mode='STOP' and state='FAILED';
+  if not found then raise exception 'invalid compensation'; end if;
+  insert into audit(decision,run_id,step_id,actor,reason,request) values(d,r,k,current_user,j->>'reason',j);
+  perform emit(r,jsonb_build_object('event','CompensationResumed','step_id',k,'decision',d));
+  perform unwind(r);
+ when 'permit' then return permit(j);
  when 'claim' then return claim(j);
  when 'finish' then return finish(j);
- when 'tick' then perform tick();
+ when 'tick' then perform schedule_tick(clock_timestamp()); perform tick();
+ when 'schedule' then
+  if j->>'namespace' is distinct from j->'definition'->>'namespace' or j->>'tenant' is distinct from j->'definition'->>'tenant'
+    or j->>'name' is distinct from j->'definition'->>'name' then raise exception 'schedule scope'; end if;
+  perform install_schedule(j->'definition',null);
+ when 'pause_schedule' then perform pause_schedule(j);
  when 'register' then
-  insert into worker_sessions(id,node,build,handlers,active,expires_at)
-  values(sid,j->>'node',j->>'build',(select jsonb_agg(name) from catalog),coalesce((j->>'active')::boolean,true),clock_timestamp()+interval '20 seconds');
+  insert into worker_sessions(id,node,build,handlers,active,expires_at,queue)
+  values(sid,j->>'node',j->>'build',(select jsonb_agg(name) from catalog),coalesce((j->>'active')::boolean,true),clock_timestamp()+interval '20 seconds',coalesce(j->>'queue','default'));
  when 'pulse' then
   update worker_sessions set expires_at=clock_timestamp()+interval '20 seconds' where id=sid;
   return to_jsonb(found);
+ when 'cancel_requested' then
+  return to_jsonb(exists(select from attempts a join runs y using(run_id)
+   where a.attempt_id=(j->'token'->>'attempt_id')::uuid and a.token=j->'token' and a.session_id=sid
+     and a.state='RUNNING' and y.intent='CANCELLED'));
  when 'renew' then
   perform from attempts where attempt_id=(j->'token'->>'attempt_id')::uuid and token=j->'token' and session_id=sid for update;
   update attempts set lease_until=least(clock_timestamp()+interval '30 seconds',attempt_deadline)
    where attempt_id=(j->'token'->>'attempt_id')::uuid and token=j->'token' and session_id=sid and state='RUNNING' and lease_until>clock_timestamp() and attempt_deadline>clock_timestamp();
   return to_jsonb(found);
  when 'delay' then
-  select least((select min(due_at) from timers where state='ARMED'),
+  select least((select min(next_at) from schedules where not paused),(select min(queue_deadline) from runs where started_at is null and closed_at is null),(select min(deadline_at) from runs where closed_at is null and intent is null),(select min(due_at) from timers where state='ARMED'),
    (select min(lease_until) from attempts where state='RUNNING'),
-   (select min(due_at) from commands where state='READY' and pool in (select jsonb_array_elements_text(j->'free'))
-    and exists(select from worker_sessions where id=sid and active))) into t;
+   (select min(greatest(q.due_at,q.retry_at)) from commands q join runs y using(run_id)
+    join worker_sessions u on u.id=sid and u.active and u.queue=q.queue
+    where q.state='READY' and q.pool in (select jsonb_array_elements_text(j->'free')) and blocked(y) is null)) into t;
+  if t is null or not isfinite(t) then return to_jsonb(5000); end if;
   return to_jsonb(greatest(1,least(5000,ceil(extract(epoch from (t-clock_timestamp()))*1000)))::int);
  when 'resolve' then
   if not pg_has_role(current_user,'qc','member') or coalesce(trim(j->>'reason'),'')='' or not j?'value' then raise exception 'invalid decision'; end if;
@@ -321,25 +395,9 @@ begin
   perform emit(r,jsonb_build_object('event','Resolved','step_id',k,'decision',d));
   perform activity_result(r,k,jsonb_build_object('success',j->'value'),null);
  when 'cancel' then
-  select * into strict x from runs where run_id=r for update;
+  select * into strict x from runs where run_id=r and (not j?'namespace' or namespace=j->>'namespace' and tenant=j->>'tenant') for update;
   if x.closed_at is not null then return 'false'; end if;
-  update runs set intent='CANCELLED' where run_id=r;
-  if x.status='NEEDS_REVIEW' then return 'true'; end if;
-  if exists(select from steps where run_id=r and original is not null and state in ('READY','RETRY_WAIT')) then
-   update commands set state='CANCELLED' where run_id=r and state='READY';
-   update steps set state='CANCELLED' where run_id=r and original is not null and state in ('READY','RETRY_WAIT');
-   select original into strict k from steps where run_id=r and original is not null and state='CANCELLED';
-   perform activity_result(r,k,'{"unknown":"CANCELLED"}',null);
-  elsif exists(select from attempts where run_id=r and step_id<>'' and state='RUNNING') then
-   update runs set status='CANCELLING' where run_id=r;
-  else
-   update timers set state='CANCELLED' where run_id=r and state='ARMED';
-   update attempts set state='LOST' where run_id=r and state='RUNNING';
-   update commands set state='CANCELLED' where run_id=r and state in ('READY','CLAIMED');
-   update steps set state='CANCELLED' where run_id=r and state<>'DONE';
-   update runs set status='CANCELLED',closed_at=clock_timestamp() where run_id=r;
-   perform emit(r,'{"event":"Cancelled"}');
-  end if;
+  perform stop_run(r,'CANCELLED');
  else raise exception 'unknown operation'; end case;
  return 'true';
 end$$;

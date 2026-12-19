@@ -1,0 +1,23 @@
+services:
+  worker:
+    image: ${LAB}-runtime
+    init: true
+    environment:
+      FAIL_WARM: ${FAIL_WARM:-no}
+      QUEUECUMBER_DSN: postgresql://qc:test@pool:6432/qc
+      QUEUECUMBER_LISTEN_DSN: postgresql://qc:test@db/qc
+      QUEUECUMBER_APP: runtime
+      QUEUECUMBER_BUILD: ${BUILD}
+      NODE: ${BUILD}
+      QUEUECUMBER_HTTP: 0.0.0.0:8080
+      QUEUECUMBER_POOLS: '{"workflow":1,"async_io":2,"isolated":1,"blocking_io":1}'
+      QUEUECUMBER_DRAIN_WARN_MS: 1000
+      QUEUECUMBER_TERMINATION_MS: 6000
+      QC_TEST: "1"
+    networks:
+      default:
+        aliases: ["worker-${BUILD}"]
+networks:
+  default:
+    external: true
+    name: ${LAB}_default

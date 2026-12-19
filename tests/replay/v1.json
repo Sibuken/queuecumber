@@ -1,0 +1,8 @@
+[
+ {"event":"WorkflowStarted","input":"a"},
+ {"event":"CommandRecorded","handler":"read","input":"a","step_id":"s1"},
+ {"event":"ActivitySucceeded","value":"1","step_id":"s1"},
+ {"event":"CommandRecorded","handler":"read","input":"a","step_id":"s2"},
+ {"event":"ActivitySucceeded","value":"2","step_id":"s2"},
+ {"event":"WorkflowSucceeded","value":"12"}
+]

@@ -1,132 +1,458 @@
-use crate::postgres::{Db, listen};
-use crate::{executor::Executor, wire::check};
+use crate::{
+    executor::Executor,
+    health,
+    postgres::{Db, listen},
+    wire::check,
+};
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, VecDeque},
     env,
     io::{Error, Result},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     process::Command,
     signal::unix::{SignalKind, signal},
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
+    task::JoinSet,
     time::{sleep, timeout},
 };
 
-fn storage(mode: &str) -> Command {
-    let mut cmd = Command::new("python");
-    cmd.args(["-m", "queuecumber.storage", mode])
-        .kill_on_drop(true);
-    cmd
-}
 pub async fn migrate() -> Result<()> {
-    check(storage("migrate").status().await?.success())
-}
-type Slot = (&'static str, Executor);
-async fn execute(mut slot: Slot, j: Value, tx: mpsc::Sender<Result<Slot>>) -> Result<()> {
-    let mut db = Db::new().await?;
-    let token = &j["token"];
-    let owner = json!({"session":j["session"],"token":token});
-    if slot.0 == "async_io" && fault("before-send") {
-        std::fs::remove_file("/tmp/before-send")?;
-        let msg =
-            json!({"session":j["session"],"token":token,"base":j["base"],"out":{"not_sent":true}});
-        check(db.call("finish", &msg).await?["status"] == "COMMITTED")?;
-        println!("not sent {token}");
-        return tx
-            .send(Ok(slot))
-            .await
-            .map_err(|_| Error::other("slot closed"));
-    }
-    let out = {
-        let run = slot.1.run(&j);
-        tokio::pin!(run);
-        loop {
-            tokio::select! {
-            result=&mut run=>break result?,
-            ()=sleep(Duration::from_secs(5))=>{
-            check(db.call("renew",&owner).await?==true)?;
-            }
-            }
-        }
-    };
-    let msg = json!({"session":j["session"],"token":token,"base":j["base"],"out":out});
-    let mut answer = db.call("finish", &msg).await?;
-    if token["step_id"] == "s1" && fault("lose-commit") {
-        // Discard the first connection before delivering the acknowledgement.
-        drop(db);
-        db = Db::new().await?;
-        answer = db.call("finish", &msg).await?;
-        check(answer["status"] == "DUPLICATE")?;
-    }
-    println!("ack {} {}", token, answer);
-    slot.1.ack(&j, &answer).await?;
-    tx.send(Ok(slot))
-        .await
-        .map_err(|_| Error::other("slot closed"))
+    check(
+        Command::new("python")
+            .args(["-m", "queuecumber.storage", "migrate"])
+            .kill_on_drop(true)
+            .status()
+            .await?
+            .success(),
+    )
 }
 pub fn fault(name: &str) -> bool {
     env::var_os("QC_TEST").is_some() && std::path::Path::new("/tmp").join(name).exists()
 }
-pub async fn worker() -> Result<()> {
-    let mut db = Db::new().await?;
-    let init = db.init().await?;
-    let session = &init["session"];
-    let mut free = Vec::new();
-    for pool in ["workflow", "async_io"] {
-        free.push((
-            pool,
-            timeout(Duration::from_secs(15), Executor::start(pool, &init)).await??,
-        ));
+
+fn duration(key: &str, default: u64) -> Result<Duration> {
+    let ms = env::var(key).map_or(Ok(default), |v| v.parse().map_err(|_| Error::other(key)))?;
+    if ms == 0 {
+        return Err(Error::other(key));
     }
-    let (wake, mut notifications) = watch::channel(false);
-    let mut listener = tokio::spawn(listen(wake));
-    timeout(Duration::from_secs(15), notifications.changed())
-        .await?
-        .map_err(Error::other)?;
-    db.call("register",&json!({"node":env::var("NODE").unwrap_or_default(),"session":session,"build":"001","active":env::var_os("STANDBY").is_none()})).await?;
-    println!("ready {session}");
-    let (tx, mut rx) = mpsc::channel::<Result<Slot>>(2);
-    let mut shutdown = signal(SignalKind::terminate())?;
-    let mut pulse = tokio::time::interval(Duration::from_secs(5));
-    loop {
-        db.call("tick", &Value::Null).await?;
-        for i in (0..free.len()).rev() {
-            let job = db
-                .call("claim", &json!({"session":session,"pool":free[i].0}))
-                .await?;
-            if job.is_null() {
-                continue;
-            }
-            let slot = free.swap_remove(i);
-            println!("dispatch {} {}", session, job["token"]);
-            let sender = tx.clone();
-            tokio::spawn(async move {
-                if let Err(e) = execute(slot, job, sender.clone()).await {
-                    let _ = sender.send(Err(e)).await;
-                }
-            });
+    Ok(Duration::from_millis(ms))
+}
+
+fn pools(init: &Value) -> Result<Vec<String>> {
+    let mut counts: BTreeMap<String, usize> = if let Ok(raw) = env::var("QUEUECUMBER_POOLS") {
+        serde_json::from_str(&raw).map_err(|_| Error::other("QUEUECUMBER_POOLS"))?
+    } else {
+        BTreeMap::new()
+    };
+    let defs = init["catalog"]
+        .as_object()
+        .ok_or(Error::other("missing catalog"))?;
+    for def in defs.values() {
+        let pool = def["pool"].as_str().ok_or(Error::other("missing pool"))?;
+        counts.entry(pool.into()).or_insert(1);
+    }
+    let mut names = vec![];
+    for (pool, n) in counts {
+        if !(1..=16).contains(&n) || !defs.values().any(|d| d["pool"] == pool) {
+            return Err(Error::other("invalid pool capacity"));
         }
-        let pools: Vec<_> = free.iter().map(|s| s.0).collect();
+        names.extend(std::iter::repeat_n(pool, n));
+    }
+    if names.len() > 32 {
+        return Err(Error::other("slot limit"));
+    }
+    Ok(names)
+}
+
+// Stop locally if DB confirmation cannot arrive within the last known lease.
+// The database still decides which completion can be committed.
+const LEASE: Duration = Duration::from_secs(30);
+struct Job {
+    request: Value,
+    claimed: Instant,
+}
+async fn renew(owner: &Value, mut confirmed: Instant) -> Result<()> {
+    loop {
+        let remaining = LEASE.saturating_sub(confirmed.elapsed());
+        sleep(Duration::from_secs(5).min(remaining)).await;
+        let remaining = LEASE.saturating_sub(confirmed.elapsed());
+        if remaining.is_zero() {
+            return Err(Error::other("lease confirmation expired"));
+        }
+        let sent = Instant::now();
+        let result = timeout(Duration::from_secs(3).min(remaining), async {
+            Db::new().await?.call("renew", owner).await
+        })
+        .await;
+        match result {
+            Ok(Ok(Value::Bool(true))) => {
+                confirmed = sent;
+                println!("renew {}", owner["token"]["attempt_id"]);
+            }
+            Ok(Ok(_)) => return Err(Error::other("lease lost")),
+            _ => eprintln!("renew unavailable {}", owner["token"]["attempt_id"]),
+        }
+    }
+}
+async fn execute(ex: &mut Executor, job: Job) -> Result<()> {
+    let Job {
+        request: j,
+        claimed,
+    } = job;
+    let budget = Duration::from_millis(j["budget_ms"].as_u64().unwrap_or(120000));
+    if claimed.elapsed() >= LEASE.min(budget) {
+        return Err(Error::other("expired dispatch"));
+    }
+    let token = &j["token"];
+    let owner = json!({"session":j["session"],"token":token});
+    if token["step_id"] == "s1" && fault("before-send") {
+        std::fs::remove_file("/tmp/before-send")?;
+        let msg =
+            json!({"session":j["session"],"token":token,"base":j["base"],"out":{"not_sent":true}});
+        check(Db::new().await?.call("finish", &msg).await?["status"] == "COMMITTED")?;
+        println!("not sent {token}");
+        return Ok(());
+    }
+    let out = tokio::select! {
+        result = ex.run(&j) => result?,
+        _ = sleep(budget.saturating_sub(claimed.elapsed())) => return Err(Error::other("attempt timeout")),
+        lost = renew(&owner, claimed) => return lost,
+    };
+    let msg = json!({"session":j["session"],"token":token,"base":j["base"],"out":out});
+    let mut answer = loop {
+        match timeout(Duration::from_secs(4), async {
+            Db::new().await?.call("finish", &msg).await
+        })
+        .await
+        {
+            Ok(Ok(answer)) => break answer,
+            _ => sleep(Duration::from_millis(500)).await,
+        }
+    };
+    if token["step_id"] == "s1" && fault("lose-commit") {
+        answer = Db::new().await?.call("finish", &msg).await?;
+        check(answer["status"] == "DUPLICATE")?;
+    }
+    println!("ack {} {}", token, answer);
+    ex.ack(&j, &answer).await
+}
+
+enum Event {
+    Available(usize, oneshot::Sender<Job>),
+    Failed(usize),
+    Restart,
+}
+struct Slot {
+    pool: String,
+    offer: Option<oneshot::Sender<Job>>,
+    warm: bool,
+}
+struct Process {
+    index: usize,
+    pool: String,
+    events: mpsc::Sender<Event>,
+    stop: watch::Receiver<bool>,
+}
+impl Process {
+    async fn serve(&mut self, ex: &mut Executor) -> Result<()> {
+        loop {
+            // An offer belongs to this exact child, never to its replacement.
+            let (offer, job) = oneshot::channel();
+            self.events
+                .send(Event::Available(self.index, offer))
+                .await
+                .map_err(Error::other)?;
+            let job = tokio::select! {
+                biased;
+                job = job => job.map_err(Error::other)?,
+                _ = self.stop.changed() => return timeout(Duration::from_secs(10), ex.stop()).await?,
+                _ = ex.exited() => return Err(Error::other("executor EOF"))
+            };
+            let attempt = job.request["token"]["attempt_id"].clone();
+            if let Err(e) = execute(ex, job).await {
+                eprintln!(
+                    "executor failed pool={} pid={} attempt={attempt} error={e}",
+                    self.pool,
+                    ex.pid()
+                );
+                return Err(e);
+            }
+        }
+    }
+    async fn supervise(mut self, init: Value) -> Result<()> {
+        let mut failures = VecDeque::new();
+        loop {
+            if *self.stop.borrow() {
+                return Ok(());
+            }
+            let result = timeout(Duration::from_secs(10), Executor::start(&self.pool, &init)).await;
+            let error = match result {
+                Ok(Ok(mut ex)) => match self.serve(&mut ex).await {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        ex.kill().await;
+                        e
+                    }
+                },
+                Ok(Err(e)) => e,
+                Err(e) => Error::other(e),
+            };
+            eprintln!(
+                "process failure pool={} index={} reason={error}",
+                self.pool, self.index
+            );
+            self.events
+                .send(Event::Failed(self.index))
+                .await
+                .map_err(Error::other)?;
+            if *self.stop.borrow() {
+                return Err(error);
+            }
+            let now = Instant::now();
+            failures.push_back(now);
+            while failures
+                .front()
+                .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
+            {
+                failures.pop_front();
+            }
+            if failures.len() >= 4 {
+                eprintln!("restart limit pool={} index={}", self.pool, self.index);
+                return Ok(());
+            }
+            let ms = (100u64 << failures.len()) + rand::random_range(0..100);
+            eprintln!("backoff pool={} ms={ms}", self.pool);
+            tokio::select! {_=self.stop.changed()=>return Ok(()),_=sleep(Duration::from_millis(ms))=>{}}
+            self.events
+                .send(Event::Restart)
+                .await
+                .map_err(Error::other)?;
+        }
+    }
+}
+
+struct Scheduler {
+    slots: Vec<Slot>,
+    session: Value,
+    build: String,
+    registered: bool,
+    stopping: bool,
+}
+impl Scheduler {
+    async fn scan(&mut self, db: &mut Db) -> Result<Duration> {
+        let mut slots = BTreeMap::new();
+        for slot in self.slots.iter().filter(|s| s.warm) {
+            *slots.entry(&slot.pool).or_insert(0usize) += 1;
+        }
+        let request = json!({
+            "queue":env::var("QUEUECUMBER_QUEUE").unwrap_or_else(|_|"default".into()),
+            "node": env::var("NODE").unwrap_or_default(),
+            "session": self.session,
+            "build": self.build,
+            "active": env::var_os("STANDBY").is_none(),
+            "slots": slots,
+            "ready": self.slots.iter().all(|s| s.warm) && !self.stopping
+        });
+        let status = db
+            .control(if self.registered { "pulse" } else { "register" }, &request)
+            .await?;
+        self.registered = true;
+        if self.stopping && status["mode"] == "SERVING" {
+            db.control(
+                "drain",
+                &json!({"session":self.session,"generation":status["generation"]}),
+            )
+            .await?;
+        }
+        self.stopping |= status["mode"] != "SERVING";
+        db.call("tick", &Value::Null).await?;
+        if self.stopping {
+            return Ok(Duration::from_secs(1));
+        }
+        let mut free = vec![];
+        if status["admit"] == true {
+            for slot in self
+                .slots
+                .iter_mut()
+                .filter(|s| s.offer.as_ref().is_some_and(|o| !o.is_closed()))
+            {
+                let claimed = Instant::now();
+                let j = db
+                    .call("claim", &json!({"session":self.session,"pool":slot.pool}))
+                    .await?;
+                if j.is_null() {
+                    free.push(slot.pool.clone());
+                    continue;
+                }
+                println!("dispatch {} {}", self.session, j["token"]);
+                let offer = slot.offer.take().expect("checked free slot");
+                if let Err(job) = offer.send(Job {
+                    request: j,
+                    claimed,
+                }) {
+                    slot.warm = false;
+                    let j = job.request;
+                    if slot.pool != "workflow" {
+                        let msg = json!({"session":j["session"],"token":j["token"],"base":j["base"],"out":{"not_sent":true}});
+                        db.call("finish", &msg).await?;
+                    }
+                }
+            }
+        }
         let ms = db
-            .call("delay", &json!({"session":session,"free":pools}))
+            .call("delay", &json!({"session":self.session,"free":free}))
             .await?
             .as_u64()
-            .unwrap_or(5000);
+            .unwrap_or(1000);
+        Ok(Duration::from_millis(ms.min(1000)))
+    }
+}
+
+pub async fn worker() -> Result<()> {
+    let health = health::start().await?;
+    let warn = duration("QUEUECUMBER_DRAIN_WARN_MS", 300000)?;
+    let budget = duration("QUEUECUMBER_TERMINATION_MS", 50000)?;
+    let mut shutdown = signal(SignalKind::terminate())?;
+    let mut db = loop {
         tokio::select! {
-        _=shutdown.recv()=>break,
-        result=&mut listener=>return result?,
-        Some(slot)=rx.recv()=>free.push(slot?),
-        _=notifications.changed()=>{},
-        _=pulse.tick()=>{check(db.call("pulse",&json!({"session":session})).await?==true)?;},
-        ()=sleep(Duration::from_millis(ms))=>{}
+        _=shutdown.recv()=>return Ok(()),
+        result=timeout(Duration::from_secs(3),Db::new())=>if let Ok(Ok(db))=result{break db}
+        }
+        health.send_modify(|h| h.updated = Instant::now());
+        sleep(Duration::from_millis(500)).await;
+    };
+    let init = db.init().await?;
+    let mut scheduler = Scheduler {
+        slots: vec![],
+        session: init["session"].clone(),
+        build: env::var("QUEUECUMBER_BUILD").unwrap_or_else(|_| "001".into()),
+        registered: false,
+        stopping: false,
+    };
+    let (wake, mut notifications) = watch::channel(false);
+    let mut listener = tokio::spawn(listen(wake));
+    loop {
+        tokio::select! {
+            _ = shutdown.recv() => return Ok(()),
+            result = notifications.changed() => { result.map_err(Error::other)?; break; },
+            _ = sleep(Duration::from_secs(1)) => health.send_modify(|h|h.updated=Instant::now()),
         }
     }
-    while free.len() < 2 {
-        free.push(rx.recv().await.unwrap()?);
+    let (tx, mut rx) = mpsc::channel(128);
+    let (stop, _) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    for (index, pool) in pools(&init)?.into_iter().enumerate() {
+        let process = Process {
+            index,
+            pool: pool.clone(),
+            events: tx.clone(),
+            stop: stop.subscribe(),
+        };
+        tasks.spawn(process.supervise(init.clone()));
+        scheduler.slots.push(Slot {
+            pool,
+            offer: None,
+            warm: false,
+        });
     }
-    for (_, mut slot) in free {
-        slot.stop().await?;
+    let mut draining = None;
+    let mut warned = false;
+    let mut terminated = None;
+    let mut connection_ok = true;
+    loop {
+        let scan = async {
+            if !connection_ok {
+                db = Db::new().await?;
+            }
+            scheduler.scan(&mut db).await
+        };
+        let remaining = terminated.map_or(Duration::MAX, |t: Instant| {
+            budget.saturating_sub(t.elapsed())
+        });
+        if remaining.is_zero() {
+            return Err(Error::other("termination budget exhausted"));
+        }
+        let scan = timeout(Duration::from_secs(3).min(remaining), scan).await;
+        connection_ok = matches!(scan, Ok(Ok(_)));
+        let delay = match scan {
+            Ok(Ok(d)) => d,
+            _ => {
+                eprintln!("database unavailable session={}", scheduler.session);
+                Duration::from_millis(500)
+            }
+        };
+        if scheduler.stopping {
+            let start = draining.get_or_insert_with(|| {
+                println!("DRAINING {}", scheduler.session);
+                stop.send_replace(true);
+                Instant::now()
+            });
+            if start.elapsed() >= warn && !warned {
+                warned = true;
+                eprintln!("drain warning {}", scheduler.session)
+            }
+            if tasks.is_empty() && connection_ok {
+                let request = json!({"session":scheduler.session});
+                if matches!(
+                    timeout(
+                        Duration::from_secs(1).min(remaining),
+                        db.control("drained", &request)
+                    )
+                    .await,
+                    Ok(Ok(Value::Bool(true)))
+                ) {
+                    println!("DRAINED {}", scheduler.session);
+                    return Ok(());
+                }
+                connection_ok = false;
+            }
+        }
+        health.send_modify(|h| {
+            h.updated = Instant::now();
+            h.ready =
+                connection_ok && !scheduler.stopping && scheduler.slots.iter().all(|s| s.warm);
+            if h.ready && !h.started {
+                println!("ready {}", scheduler.session);
+            }
+            h.started |= h.ready;
+            h.available = scheduler.slots.iter().filter(|s| s.offer.is_some()).count();
+            h.busy = scheduler
+                .slots
+                .iter()
+                .filter(|s| s.warm && s.offer.is_none())
+                .count();
+        });
+        let remaining = terminated.map_or(Duration::MAX, |t: Instant| {
+            budget.saturating_sub(t.elapsed())
+        });
+        if remaining.is_zero() {
+            return Err(Error::other("termination budget exhausted"));
+        }
+        tokio::select! {
+            biased;
+            _ = shutdown.recv() => {
+                scheduler.stopping = true;
+                terminated.get_or_insert_with(Instant::now);
+                health.send_modify(|h| h.ready = false);
+            },
+            result = &mut listener => return result?,
+            Some(join) = tasks.join_next() => join??,
+            Some(event) = rx.recv() => match event {
+                Event::Available(i,offer) => {
+                    scheduler.slots[i].offer = Some(offer);
+                    scheduler.slots[i].warm = true;
+                },
+                Event::Failed(i) => {
+                    scheduler.slots[i].offer = None;
+                    scheduler.slots[i].warm = false;
+                },
+                Event::Restart => health.send_modify(|h| h.restarts += 1)
+            },
+            _ = notifications.changed() => {},
+            _ = sleep(delay.min(remaining)) => {}
+        }
     }
-    Ok(())
 }

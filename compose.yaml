@@ -43,5 +43,6 @@ services:
       STANDBY: "1"
     volumes: ["/local"]
   test:
+    init: true
     <<: *runtime
     command: sleep infinity

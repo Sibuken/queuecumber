@@ -1,4 +1,6 @@
+mod control;
 mod executor;
+mod health;
 mod postgres;
 mod runtime;
 mod wire;
@@ -15,6 +17,7 @@ async fn main() -> std::io::Result<()> {
         "codec" => wire::codec(),
         "db migrate" => runtime::migrate().await,
         "worker start" => runtime::worker().await,
+        _ if args.len() >= 2 => control::command(&args).await,
         _ => Err(std::io::Error::other("invalid command")),
     }
 }

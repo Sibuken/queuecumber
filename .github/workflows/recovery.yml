@@ -7,3 +7,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make verify-001
+      - run: make verify-002
+      - run: make verify-003
+      - run: make verify-004
