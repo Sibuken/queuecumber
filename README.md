@@ -4,6 +4,10 @@
 
 Queuecumber выполняет Python workflow с журналом в PostgreSQL. Rust-воркер управляет выдачей, арендой попыток и дочерними процессами Python. Состояние этапов и результаты проверок собраны в [журнале](spec/PROGRESS.md).
 
+## Пакет Python
+
+[Python SDK](python/README.md) предназначен для CPython 3.14. В wheel включены исполнители, миграции PostgreSQL, OpenAPI и клиентский outbox. Для исполнения процессов нужен отдельный Rust-воркер. [Порядок сборки и публикации в PyPI](docs/runbooks/pypi.md).
+
 ## Разработка
 
 Для локальной разработки нужны Python 3.14, uv, Rust из rust-toolchain.toml и Docker Compose. Выполняйте команды из корня репозитория.

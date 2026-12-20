@@ -52,7 +52,7 @@ bench-smoke:
 test-supply:
 	mkdir -p reports
 	.venv/bin/python tools/supply.py > reports/inventory.json
-	PYTHONPATH=python:. .venv/bin/python -m pytest -q tests/release/test_supply.py tests/release/test_restore.py tests/release/test_outbox.py bench
+	PYTHONPATH=python:. .venv/bin/python -m pytest -q tests/release/test_supply.py tests/release/test_restore.py tests/release/test_outbox.py tests/release/test_package_publish.py bench
 
 test-observers:
 	PYTHONPATH=python:. .venv/bin/python -m bench.observers

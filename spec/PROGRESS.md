@@ -65,6 +65,11 @@
 
 В master до 5d5875c опубликованы этапы 001–006 и работа по 007, структура проекта и документация. Остаётся T706, приёмка 007 продолжается. Шестичасовой опыт qce5d83d15c8624cd4 использует исходные образы. Обновления зависимостей проверены отдельно.
 
+## Публикация Python SDK · 20.12.2026
+
+- Изменения PostgreSQL и документация отправлены в master коммитом 255bb0c. Для PyPI первоначальный тест тегов не нашёл validate_tag в tools/check_package.py. Добавлен workflow pypi.yml. Сборка проверяет wheel и sdist, соответствие тега и версию проекта. После уточнения владельца выпуск целиком выполняется через Run workflow из master с явной версией. Только задание публикации в PyPI получает id-token. После него отдельное задание создаёт тег и GitHub Release. Процедура описана в docs/runbooks/pypi.md.
+- .venv/bin/python tools/check_package.py --release-tag v0.1.0 --dist-dir reports/pypi-local и uvx twine check --strict reports/pypi-local/* прошли. Проверена установка собранного wheel на CPython 3.14.11. Twine 7.0.0 принял оба файла. make lint test-supply прошла, 39 тестов, 8 предупреждений Pyrefly. Публикация пакета и регистрация издателя PyPI не выполнялись.
+
 ## Раздельная установка Queuecumber и outbox · 20.12.2026
 
 - AC-703. До реализации тест команд outbox завершился ImportError для main. В qc7607a53a3b104ae5 воспроизведена ошибочная установка технической схемы в БД с qc_starts. У миграторов общий транзакционный advisory lock и проверки назначения базы. Для существующей установки с таблицей queuecumber.schema_version обновления остаются доступны. Команды outbox migrate, status и relay используют отдельный QUEUECUMBER_OUTBOX_DSN. Получатель relay задаётся QUEUECUMBER_DSN. Рекомендуемое развёртывание использует две базы.
