@@ -81,5 +81,5 @@ if __name__ == "__main__":
                     os.environ["WATCH_DSN"], autocommit=True, connect_timeout=3
                 ) as db:
                     watch(db, args.project, "worker", build)
-            except (psycopg.OperationalError, subprocess.SubprocessError):
+            except psycopg.OperationalError, subprocess.SubprocessError:
                 time.sleep(3)

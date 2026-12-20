@@ -379,7 +379,7 @@ def main():
             continue
         except Problem as e:
             reply = failure(e.status, e.code)
-        except (ValueError, RecursionError):
+        except ValueError, RecursionError:
             reply = failure(400, "INVALID_FORMAT")
         except psycopg.errors.RaiseException as e:
             code = {

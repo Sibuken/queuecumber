@@ -1,6 +1,19 @@
 import pytest
 
 from queuecumber import ActivityContext, App, Client
+from queuecumber.scheduling import selector
+
+
+def test_ac401_input_field_paths():
+    assert selector(lambda item: item) == []
+    assert selector(lambda item: item.tenant.name) == ["tenant", "name"]
+    for invalid in (
+        lambda item: item._private,
+        lambda item: item.name.lower(),
+        lambda item, other: other.name,
+    ):
+        with pytest.raises(ValueError, match="use a field path"):
+            selector(invalid)
 
 
 def workflow(app=None, **options):

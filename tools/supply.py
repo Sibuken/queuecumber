@@ -30,16 +30,37 @@ def inventory():
         ].items():
             if path:
                 add("npm/" + folder, path.split("node_modules/")[-1], pkg["version"])
-    for filename in ("Dockerfile", "compose.yaml"):
-        for image in re.findall(
-            r"^(?:FROM| +image:) (\S+@sha256:[a-f0-9]{64})",
-            Path(filename).read_text(),
-            re.M,
-        ):
-            add("container", *image.split("@"))
-    if len([r for r in rows if r["source"] == "container"]) < 4:
-        raise ValueError("unlocked image")
+    stages = set()
+    bases = []
+    for line in Path("Dockerfile").read_text().splitlines():
+        if line.startswith("FROM "):
+            parts = line.split()
+            if parts[1] not in stages:
+                bases.append(parts[1])
+            if len(parts) == 4 and parts[2].lower() == "as":
+                stages.add(parts[3])
+    services = re.findall(
+        r"^ +image: (?!\$)(\S+)", Path("compose.yaml").read_text(), re.M
+    )
+    for filename, images in (("Dockerfile", bases), ("compose.yaml", services)):
+        if not images:
+            raise ValueError(f"missing images in {filename}")
+        for image in images:
+            if not re.fullmatch(r"[^@]+@sha256:[a-f0-9]{64}", image):
+                raise ValueError(f"unlocked image in {filename}: {image}")
+            name, version = image.split("@")
+            rows.append(
+                dict(source="container", name=name, version=version, file=filename)
+            )
     return rows
+
+
+def scan_images(rows):
+    """Scan the application and its build and runtime bases."""
+    yield "qc:check"
+    for row in rows:
+        if row["source"] == "container" and row["file"] == "Dockerfile":
+            yield f"{row['name']}@{row['version']}"
 
 
 def gate(report):
@@ -59,6 +80,10 @@ def gate(report):
 
 
 if __name__ == "__main__":
-    print(json.dumps(inventory(), indent=2))
-    for name in sys.argv[1:]:
-        gate(json.loads(Path(name).read_text()))
+    rows = inventory()
+    if sys.argv[1:] == ["--images"]:
+        print(*scan_images(rows), sep="\n")
+    else:
+        print(json.dumps(rows, indent=2))
+        for name in sys.argv[1:]:
+            gate(json.loads(Path(name).read_text()))

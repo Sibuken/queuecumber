@@ -56,7 +56,7 @@ def deliver(cluster: str, allowed: dict[str, str]):
     url = allowed[item.pop("destination")]
     try:
         ok = send(url, dict(cluster_id=cluster, **item))
-    except (HTTPException, OSError, ValueError):
+    except HTTPException, OSError, ValueError:
         ok = False
     state = "delivered" if ok else "exhausted" if attempts >= 3 else "pending"
     c.execute(

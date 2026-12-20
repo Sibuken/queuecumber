@@ -3,6 +3,7 @@ import sys
 
 
 def test_ac101() -> None:
+    assert sys.version_info[:2] == (3, 14)
     assert (
         subprocess.check_output(["queuecumber", "--version"]).strip()
         == b"queuecumber 0.1.0"

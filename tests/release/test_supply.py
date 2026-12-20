@@ -2,7 +2,21 @@
 
 import pytest
 
-from tools.supply import gate, inventory
+from tools.supply import gate, inventory, scan_images
+
+
+def test_ac705_external_services_are_inventory_only():
+    rows = inventory()
+    containers = {
+        row["name"]: row["version"] for row in rows if row["source"] == "container"
+    }
+    assert containers.pop("postgres:15").startswith("sha256:")
+    assert containers.pop("edoburu/pgbouncer").startswith("sha256:")
+    assert {name.split(":")[0] for name in containers} == {"rust", "python"}
+    assert set(scan_images(rows)) == {
+        "qc:check",
+        *(f"{name}@{digest}" for name, digest in containers.items()),
+    }
 
 
 def test_ac705():

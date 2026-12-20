@@ -440,7 +440,7 @@ async def activate(h: Handler, value: Any, history: list[dict], run_id: str) -> 
         if ctx.pending:
             outcome["deferred"] = ctx.pending
         return outcome
-    except (Suspend, Diverged):
+    except Suspend, Diverged:
         if ctx.pending and "divergence" not in ctx.decision:
             ctx.decision["deferred"] = ctx.pending
         return ctx.decision

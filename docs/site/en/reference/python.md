@@ -1,6 +1,6 @@
 # Python SDK
 
-Import public names from `queuecumber`. Use Python 3.13 and the dependencies from the repository. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
+Import public names from `queuecumber`. Use Python 3.14 and the dependencies from the repository. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
 
 ## Registration
 

@@ -6,7 +6,7 @@ Queuecumber выполняет Python workflow с журналом в PostgreSQL
 
 ## Разработка
 
-Для локальной разработки нужны Python 3.13, uv, Rust из rust-toolchain.toml и Docker Compose. Выполняйте команды из корня репозитория.
+Для локальной разработки нужны Python 3.14, uv, Rust из rust-toolchain.toml и Docker Compose. Выполняйте команды из корня репозитория.
 
 ```sh
 uv sync --locked
@@ -31,7 +31,7 @@ uv run --locked pytest --collect-only -q
 
 ## 001 · Восстановление
 
-Из корня с Docker Compose v2 или новее, Python 3.13 и Make выполните
+Из корня с Docker Compose v2 или новее, Python 3.14 и Make выполните
 
 ```sh
 make verify-001
@@ -50,7 +50,7 @@ make verify-001
 | safe | Потеря A после создания, повтор с тем же ключом |
 | review | Потеря A без ключа, NEEDS_REVIEW и повтор решения оператора |
 
-Для разработки с локальными Rust 1.100.0 и Python 3.13 установите зависимости из `requirements.lock`. Для изменения IPC из корня выполните
+Для разработки с локальными Rust 1.100.0 и Python 3.14 установите зависимости из `requirements.lock`. Для изменения IPC из корня выполните
 
 ```sh
 protoc -I spec/contracts --pyi_out=python/queuecumber --descriptor_set_out=/tmp/executor.pb executor.proto
@@ -243,7 +243,7 @@ queuecumber ui
 
 [Установка, обновление и откат](docs/runbooks/release.md) · [Резервирование и восстановление](docs/runbooks/restore.md) · [Методика проверки](docs/adr/007-release.md)
 
-Для приёмки нужны Docker с Compose, Python 3.13 в `.venv` с зависимостями из `requirements.lock`, kubectl и kind v0.30.0 в PATH, а также инструменты 006. Заранее загрузите `docker pull kindest/node:v1.34.0`. Используются одноразовые PostgreSQL 15, частные сети и собственный kubeconfig. Выполняйте `make verify-007` на выделенном хосте. Команда включает шестичасовой тест, серии на 1, 2, 4 и 8 репликах, регрессии 001–006, две 15-минутные операции, аварии, измерение панели и двадцать потерь воркера. Отведите запас времени сверх шести часов.
+Для приёмки нужны Docker с Compose, Python 3.14 в `.venv` с зависимостями из `requirements.lock`, kubectl и kind v0.30.0 в PATH, а также инструменты 006. Заранее загрузите `docker pull kindest/node:v1.34.0`. Используются одноразовые PostgreSQL 15, частные сети и собственный kubeconfig. Выполняйте `make verify-007` на выделенном хосте. Команда включает шестичасовой тест, серии на 1, 2, 4 и 8 репликах, регрессии 001–006, две 15-минутные операции, аварии, измерение панели и двадцать потерь воркера. Отведите запас времени сверх шести часов.
 
 | Команда | Что проверяет |
 | --- | --- |

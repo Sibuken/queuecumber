@@ -112,7 +112,7 @@ class Client:
                 self.headers["X-CSRF-Token"] = data["csrf"]
             data.pop("csrf", None)
             return data
-        except (HTTPException, OSError, ValueError):
+        except HTTPException, OSError, ValueError:
             if key:
                 print("Unknown outcome. Idempotency-Key", key, file=sys.stderr)
             raise

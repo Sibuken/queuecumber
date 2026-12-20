@@ -1,4 +1,4 @@
-FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS build
+FROM rust:1.100.0-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS build
 WORKDIR /src
 COPY Cargo.* rust-toolchain.toml ./
 COPY crates crates
@@ -6,7 +6,7 @@ COPY spec/contracts/executor.proto spec/contracts/
 RUN cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked
 FROM build AS release-build
 RUN cargo build --locked --release
-FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7 AS base
+FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS base
 WORKDIR /app
 FROM base AS test
 COPY requirements.lock .

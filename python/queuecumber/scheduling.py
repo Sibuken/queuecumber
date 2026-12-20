@@ -16,7 +16,12 @@ def selector(fn: Callable) -> list[str]:
         for i in dis.get_instructions(fn)
         if i.opname not in ("RESUME", "CACHE", "NOP")
     ]
-    if len(ops) < 2 or ops[0].opname != "LOAD_FAST" or ops[-1].opname != "RETURN_VALUE":
+    if (
+        len(ops) < 2
+        or ops[0].opname not in {"LOAD_FAST", "LOAD_FAST_BORROW"}
+        or ops[0].arg != 0
+        or ops[-1].opname != "RETURN_VALUE"
+    ):
         raise ValueError("use a field path")
     path = []
     for op in ops[1:-1]:
