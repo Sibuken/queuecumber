@@ -15,7 +15,7 @@
 | Workflow name | `pypi.yml` |
 | Environment name | `pypi` |
 
-PyPI создаст проект при успешной первой загрузке. Регистрация издателя не резервирует имя. У задания публикации есть только разрешение `id-token: write`. Оно скачивает проверенные файлы текущего запуска и передаёт их PyPI через OIDC. API-токен PyPI в GitHub не требуется. См. [инструкцию PyPI](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) и [руководство PyPA](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/).
+PyPI создаст проект при успешной первой загрузке. Регистрация издателя не резервирует имя. У задания публикации есть только разрешение `id-token: write`. Оно скачивает проверенные файлы текущего запуска и выполняет `uv publish --trusted-publishing always` через OIDC. Исходный код в этом задании не извлекается. См. [публикацию с uv](https://docs.astral.sh/uv/guides/package/#publishing-your-package). API-токен PyPI в GitHub не требуется. См. [инструкцию PyPI](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) и [руководство PyPA](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/).
 
 ## Проверка до релиза
 

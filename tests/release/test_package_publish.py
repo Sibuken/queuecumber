@@ -31,7 +31,12 @@ def test_release_permissions():
     assert "gh release create" in release["steps"][-1]["run"]
     assert publish["environment"]["name"] == "pypi"
     assert publish["needs"] == "build"
-    assert [step["uses"].split("@")[0] for step in publish["steps"]] == [
-        "actions/download-artifact",
-        "pypa/gh-action-pypi-publish",
-    ]
+    setup, download, upload = publish["steps"]
+    assert setup["uses"].startswith("astral-sh/setup-uv@")
+    assert setup["with"]["enable-cache"] is False
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["with"]["name"] == build["steps"][-1]["with"]["name"]
+    assert (
+        upload["run"]
+        == "uv publish --trusted-publishing always dist/*.whl dist/*.tar.gz"
+    )
