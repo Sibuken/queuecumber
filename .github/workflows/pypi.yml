@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version from pyproject.toml (e.g. 0.1.0). Leave empty for build only."
+        description: "Release version from pyproject.toml (e.g. 0.2.0). Leave empty for build only."
         type: string
         required: false
         default: ''
@@ -103,6 +103,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: python-package
@@ -112,5 +116,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
+          notes=(--generate-notes)
+          if [[ -f "docs/releases/$VERSION.md" ]]; then
+            notes=(--notes-file "docs/releases/$VERSION.md")
+          fi
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Queuecumber $VERSION" --generate-notes
+            --target "$GITHUB_SHA" --title "Queuecumber $VERSION" "${notes[@]}"

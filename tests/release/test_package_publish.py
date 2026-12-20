@@ -1,5 +1,6 @@
 """Release artifacts and permissions for the Python SDK."""
 
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -9,10 +10,17 @@ from tools.check_package import validate_tag
 
 
 def test_release_tag():
-    validate_tag("v0.1.0", "0.1.0")
-    for value in ("0.1.0", "v0.2.0", "v0.1.0-rc1", "v0.1.0\n"):
+    version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+    assert (
+        version
+        == tomllib.loads(Path("crates/queuecumber/Cargo.toml").read_text())["package"][
+            "version"
+        ]
+    )
+    validate_tag(f"v{version}", version)
+    for value in (version, f"v{version}.1", f"v{version}-rc1", f"v{version}\n"):
         with pytest.raises(ValueError):
-            validate_tag(value, "0.1.0")
+            validate_tag(value, version)
 
 
 def test_release_permissions():
@@ -43,8 +51,6 @@ def test_release_permissions():
 
 
 def test_postgres_is_optional():
-    import tomllib
-
     from packaging.requirements import Requirement
 
     project = tomllib.loads(Path("pyproject.toml").read_text())["project"]

@@ -1,6 +1,6 @@
 [project]
 name = "queuecumber"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python SDK and executors for durable Queuecumber workflows on PostgreSQL"
 readme = "python/README.md"
 license = "Apache-2.0"

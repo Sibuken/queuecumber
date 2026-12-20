@@ -33,7 +33,7 @@ jobs:
         run: cargo install cargo-audit --locked && cargo audit --json > reports/rustsec.json
       - if: always()
         run: |
-          pipx run pip-audit --requirement requirements.lock --no-deps --disable-pip --format json --output reports/python.json
+          uvx pip-audit --requirement requirements.lock --no-deps --disable-pip --format json --output reports/python.json
       - if: always()
         run: |
           set -eu

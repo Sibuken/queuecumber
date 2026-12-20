@@ -1,12 +1,17 @@
 import subprocess
 import sys
+import tomllib
+from pathlib import Path
 
 
 def test_ac101() -> None:
     assert sys.version_info[:2] == (3, 14)
+    version = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text())[
+        "project"
+    ]["version"]
     assert (
         subprocess.check_output(["queuecumber", "--version"]).strip()
-        == b"queuecumber 0.1.0"
+        == f"queuecumber {version}".encode()
     )
     subprocess.run(
         [

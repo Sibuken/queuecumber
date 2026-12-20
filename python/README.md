@@ -18,6 +18,10 @@ For the PostgreSQL client, worker, migrations, management API and outbox, instal
 python -m pip install 'queuecumber[postgres]'
 ```
 
+### Upgrading from 0.1.0
+
+Install `queuecumber[postgres]~=0.2.0` for existing deployments and build the Rust worker from the [v0.2.0 tag](https://github.com/Sibuken/queuecumber/tree/v0.2.0). Back up the journal and rehearse `queuecumber db migrate` on a copy before upgrading. The [upgrade notes](https://github.com/Sibuken/queuecumber/blob/v0.2.0/docs/releases/0.2.0.md) cover Alembic, deployment paths and the optional Compose watcher.
+
 ## Define a workflow
 
 ```python
