@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Check replay compatibility when workflow definitions change."""
+
 import json
 from pathlib import Path
 
@@ -10,15 +14,17 @@ archive = json.loads(Path(__file__).with_name("v1.json").read_text())
 
 
 @app.activity(name="read")
-async def read(x: str) -> str:
+async def read(_x: str) -> str:
+    """Read the input of the archived workflow."""
     pytest.fail("replay called activity")
 
 
 def join(a: str, b: str) -> str:
+    """Combine values during replay."""
     return a + b
 
 
-async def test_ac301():
+async def test_ac301() -> None:
     @app.workflow(name="new")
     async def compatible(x: str) -> str:
         try:
@@ -32,13 +38,16 @@ async def test_ac301():
 
     assert await activate(compatible, "a", archive, "r") == {"success": "12"}
     assert (await activate(short, "a", archive, "r"))["divergence"]["seq"] == 4
-    failed = archive[:4] + [dict(event="ActivityFailed", step_id="s2", value="LIMIT")]
+    failed = [
+        *archive[:4],
+        {"event": "ActivityFailed", "step_id": "s2", "value": "LIMIT"},
+    ]
     for _ in range(2):
         assert await activate(compatible, "a", failed, "r") == {"success": "LIMIT"}
     for index, change in [
-        (1, dict(input="b")),
-        (3, dict(registration="old-policy")),
-        (1, dict(step_id="s2")),
+        (1, {"input": "b"}),
+        (3, {"registration": "old-policy"}),
+        (1, {"step_id": "s2"}),
     ]:
         bad = archive.copy()
         bad[index] = bad[index] | change
@@ -47,7 +56,7 @@ async def test_ac301():
         ] == index + 1
 
 
-async def test_ac301_order_and_terminal_suffix():
+async def test_ac301_order_and_terminal_suffix() -> None:
     @app.workflow(name="extended")
     async def extended(x: str) -> str:
         return join(await read(x), await read(x)) + await read(x)

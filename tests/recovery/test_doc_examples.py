@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Run the product guides against the SDK without starting external services."""
 
 import ast
@@ -17,18 +19,22 @@ ROOT = Path("docs/site/en")
 
 
 def load_guide(page: str) -> ModuleType:
+    """Load Python snippets from a trusted documentation page."""
     path = ROOT / f"{page}.md"
     module = ModuleType(path.stem)
-    snippets = re.findall(r"```python\n(.*?)\n```", path.read_text(), re.S)
+    snippets = re.findall(r"```python\n(.*?)\n```", path.read_text(), re.DOTALL)
     assert snippets, page
-    exec(compile("\n\n".join(snippets), str(path), "exec"), vars(module))
+    # Repository snippets only.
+    exec(compile("\n\n".join(snippets), str(path), "exec"), vars(module))  # noqa: S102
     return module
 
 
-def test_fenced_examples_parse():
+def test_fenced_examples_parse() -> None:
     for path in ROOT.rglob("*.md"):
         for lang, code in re.findall(
-            r"^```(python|yaml)\n(.*?)^```", path.read_text(), re.M | re.S
+            r"^```(python|yaml)\n(.*?)^```",
+            path.read_text(),
+            re.MULTILINE | re.DOTALL,
         ):
             if lang == "python":
                 compile(code, str(path), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
@@ -36,16 +42,16 @@ def test_fenced_examples_parse():
                 assert isinstance(yaml.safe_load(code), dict), path
 
 
-async def test_quickstart(capsys):
+async def test_quickstart(capsys: pytest.CaptureFixture[str]) -> None:
     await load_guide("tutorial/quickstart").main()
     assert capsys.readouterr().out.strip() == "READY / BOX-17"
 
 
-def test_replay_guide():
+def test_replay_guide() -> None:
     load_guide("guides/testing").test_replay()
 
 
-async def test_order_and_start_share_session(monkeypatch):
+async def test_order_and_start_share_session(monkeypatch: pytest.MonkeyPatch) -> None:
     module = load_guide("integrations/sqlalchemy")
     session = MagicMock(spec=module.AsyncSession)
     session.__aenter__.return_value = session
@@ -59,7 +65,8 @@ async def test_order_and_start_share_session(monkeypatch):
     insert, start = session.execute.await_args_list
     assert insert.args[1] == {"id": "BOX-17", "units": 11}
     request = json.loads(start.args[1]["request"])
-    assert request["input"] == "BOX-17" and request["key"] == "pack-BOX-17"
+    assert request["input"] == "BOX-17"
+    assert request["key"] == "pack-BOX-17"
     session.begin.return_value.__aexit__.assert_awaited_once_with(None, None, None)
 
     session.execute.reset_mock()
@@ -69,7 +76,7 @@ async def test_order_and_start_share_session(monkeypatch):
     assert session.begin.return_value.__aexit__.await_args.args[0] is ValueError
 
 
-async def test_workload_routing(tmp_path):
+async def test_workload_routing(tmp_path: Path) -> None:
     module = load_guide("guides/pools")
     assert module.read_labels.definition["pool"] == "blocking_io"
     assert module.count.definition["pool"] == "isolated"
@@ -81,8 +88,9 @@ async def test_workload_routing(tmp_path):
 
 
 @pytest.fixture
-def inventory(monkeypatch):
+def inventory(monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, Mock, AsyncMock]:
     # The SDK does not require the optional Redis driver.
+    """Provide an inventory module backed by a mock Redis pool."""
     client = AsyncMock()
     factory = Mock(return_value=client)
     monkeypatch.setenv("REDIS_URL", "redis://inventory")
@@ -101,7 +109,9 @@ def inventory(monkeypatch):
     return module, factory, client
 
 
-async def test_inventory_pool_reuse_and_cleanup(inventory):
+async def test_inventory_pool_reuse_and_cleanup(
+    inventory: tuple[ModuleType, Mock, AsyncMock],
+) -> None:
     module, factory, client = inventory
     client.get.side_effect = ["11", "8", None, TimeoutError()]
     async with module.app.resources("async_io") as resource:
@@ -120,7 +130,10 @@ async def test_inventory_pool_reuse_and_cleanup(inventory):
     client.aclose.assert_awaited_once()
 
 
-async def test_schedule_examples(inventory, monkeypatch):
+@pytest.mark.usefixtures("inventory")
+async def test_schedule_examples(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     module = load_guide("guides/scheduling")
     rules = module.app.schedules
     assert rules["shop.stock"]["interval_ms"] == 300000
@@ -131,7 +144,8 @@ async def test_schedule_examples(inventory, monkeypatch):
     monkeypatch.setattr(client, "_schedule", send)
     await module.configure(client)
     reminder, audit = [call.kwargs["definition"] for call in send.await_args_list]
-    assert reminder["start"] and reminder["interval_ms"] is None
+    assert reminder["start"]
+    assert reminder["interval_ms"] is None
     assert (audit["misfire"], audit["catch_up"], audit["overlap"]) == (
         "CATCH_UP",
         2,

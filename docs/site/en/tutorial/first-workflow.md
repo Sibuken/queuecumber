@@ -40,11 +40,13 @@ app = App("cloud")
 
 @app.activity(name="orders.label.v1", idempotent=True)
 async def label(order: str) -> str:
+    """Format a printable order label."""
     return f"READY / {order.upper()}"
 
 
 @app.workflow(name="orders.pack.v1")
 async def pack(ctx: WorkflowContext, order: str) -> str:
+    """Prepare the order for dispatch."""
     await ctx.sleep(seconds=2)
     return await label(order)
 ```

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-701. The same barriers apply to Compose and kind."""
 
 import sys
@@ -7,13 +9,14 @@ from threading import Event
 from tests.release.lab import Lab, wait
 
 
-def rollout(lab):
+def rollout(lab: Lab) -> None:
+    """Switch worker builds while preserving active work."""
     sql = lab.one
     lab.up("a")
     lab.activate("a", 1)
     stop = Event()
 
-    def feed():
+    def feed() -> None:
         with lab.connection() as conn:
             while not stop.wait(0.5):
                 lab.start("ping", conn)
@@ -24,9 +27,10 @@ def rollout(lab):
             long = lab.start("long")
             wait(
                 lambda: sql(
-                    "select count(*) from attempts where run_id=%s and step_id<>'' and state='RUNNING'",
+                    "select count(*) from attempts where run_id=%s and "
+                    "step_id<>'' and state='RUNNING'",
                     long,
-                )
+                ),
             )
             lab.up("b", fail=True)
             lab.activate("b", 2, reject=True)
@@ -39,13 +43,13 @@ def rollout(lab):
                 lambda: sql(
                     "select count(*) from timers where run_id=%s and state='ARMED'",
                     timer,
-                )
+                ),
             )
             wait(
                 lambda: sql(
                     "select count(*) from steps where run_id=%s and state='RETRY_WAIT'",
                     retry,
-                )
+                ),
             )
             sid = sql("select id from worker_sessions where build='a'")
             lab.activate("b", 2)
@@ -60,7 +64,8 @@ def rollout(lab):
             # Reproduce an earlier candidate with an incompatible catalog.
             lab.up("old")
             sql(
-                "update worker_sessions set manifest='{}' where build='old' returning id"
+                "update worker_sessions set manifest='{}' where build='old' "
+                "returning id",
             )
             lab.activate("old", 3, reject=True)
             assert sql("select generation from deployments") == 3
@@ -74,7 +79,9 @@ def rollout(lab):
             )
             assert (
                 sql(
-                    "select count(*) from attempts where run_id=%s and step_id<>'' and build='a' and state='DONE' and ended_at-began_at>=interval '900 seconds'",
+                    "select count(*) from attempts where run_id=%s and "
+                    "step_id<>'' and build='a' and state='DONE' and "
+                    "ended_at-began_at>=interval '900 seconds'",
                     long,
                 )
                 == 1
@@ -89,7 +96,8 @@ def rollout(lab):
             for r in timer, retry:
                 assert (
                     sql(
-                        "select count(*) from attempts where run_id=%s and step_id<>'' and build='b' and state='DONE'",
+                        "select count(*) from attempts where run_id=%s and "
+                        "step_id<>'' and build='b' and state='DONE'",
                         r,
                     )
                     == 1

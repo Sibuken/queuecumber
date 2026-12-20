@@ -41,7 +41,7 @@ async def manifest(ctx: WorkflowContext, path: str) -> int:
 
 ## See both pools in a real run
 
-From the repository root with uv, Python 3.14 and Docker Compose, run the [steel cutting examples](https://github.com/Sibuken/queuecumber/tree/master/examples/workloads).
+From the repository root with uv, Python 3.14 and Docker Compose, run the [steel cutting examples](../examples/workloads.md).
 
 ```bash
 uv run --project examples --locked python -m examples.stack io

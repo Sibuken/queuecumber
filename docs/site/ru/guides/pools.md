@@ -41,7 +41,7 @@ async def manifest(ctx: WorkflowContext, path: str) -> int:
 
 ## Проверьте оба пула на реальном запуске
 
-В корне репозитория запустите [примеры раскроя стали](https://github.com/Sibuken/queuecumber/tree/master/examples/workloads) с uv, Python 3.14 и Docker Compose.
+В корне репозитория запустите [примеры раскроя стали](../examples/workloads.md) с uv, Python 3.14 и Docker Compose.
 
 ```bash
 uv run --project examples --locked python -m examples.stack io

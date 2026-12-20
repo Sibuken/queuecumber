@@ -1,20 +1,47 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Exercise journal transactions, leases and recovery in PostgreSQL."""
+
 import os
 import subprocess
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.error import URLError
+from urllib.request import urlopen
 from uuid import uuid4
 
 import psycopg
 import pytest
+from alembic.script import ScriptDirectory
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from examples.lab.fakecloud import FakeCloud, open_cloud
+from examples.snapshot import (
+    SnapshotRequest,
+    app,
+    check_effect,
+    create_snapshot,
+    prepare_snapshot,
+)
+from queuecumber import ActivityContext, Client, EffectAbsent
+from queuecumber.backends.postgresql.migrations import configuration
 from tests.support.postgres import call, claim, connect, finish, race, session
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 
 @pytest.fixture
-def db():
+def db() -> Iterator[psycopg.Connection]:
+    """Open the test journal."""
     with connect() as c:
         yield c
 
 
-def start(db):
+def start(db: psycopg.Connection) -> str:
+    """Submit work to the test deployment."""
     return call(
         db,
         "start",
@@ -27,18 +54,15 @@ def start(db):
     )
 
 
-def test_ac102(db):
+def test_ac102(db: psycopg.Connection) -> None:
     assert db.info.server_version // 10000 == 15
     with db.transaction():
         db.execute("create table sentinel(x int)")
     subprocess.run(["queuecumber", "db", "migrate"], check=True, timeout=10)
-    from alembic.script import ScriptDirectory
-
-    from queuecumber.backends.postgresql.migrations import configuration
 
     head = ScriptDirectory.from_config(configuration()).get_current_head()
     assert db.execute(
-        "select version_num from queuecumber.alembic_version"
+        "select version_num from queuecumber.alembic_version",
     ).fetchall() == [(head,)]
     # Simulate the released pre-Alembic journal. Adoption must preserve user data.
     db.execute("insert into sentinel values (42)")
@@ -46,49 +70,53 @@ def test_ac102(db):
     db.execute("alter table queuecumber.watchers rename to missing_watchers")
     try:
         assert (
-            subprocess.run(["queuecumber", "db", "migrate"], timeout=10).returncode != 0
+            subprocess.run(
+                ["queuecumber", "db", "migrate"],
+                check=False,
+                timeout=10,
+            ).returncode
+            != 0
         )
         assert db.execute(
-            "select to_regclass('queuecumber.alembic_version')"
+            "select to_regclass('queuecumber.alembic_version')",
         ).fetchone() == (None,)
     finally:
         db.execute("alter table queuecumber.missing_watchers rename to watchers")
     subprocess.run(["queuecumber", "db", "migrate"], check=True, timeout=10)
     assert db.execute(
-        "select version_num from queuecumber.alembic_version"
+        "select version_num from queuecumber.alembic_version",
     ).fetchall() == [(head,)]
     assert db.execute("select * from sentinel").fetchall() == [(42,)]
     db.execute("drop table sentinel")
     db.execute("update schema_version set version=99")
     try:
         assert (
-            subprocess.run(["queuecumber", "worker", "start"], timeout=8).returncode
+            subprocess.run(
+                ["queuecumber", "worker", "start"],
+                check=False,
+                timeout=8,
+            ).returncode
             != 0
         )
         assert (
-            subprocess.run(["queuecumber", "db", "migrate"], timeout=10).returncode != 0
+            subprocess.run(
+                ["queuecumber", "db", "migrate"],
+                check=False,
+                timeout=10,
+            ).returncode
+            != 0
         )
         assert db.execute("select count(*) from worker_sessions").fetchone() == (0,)
     finally:
         db.execute("update schema_version set version=1")
 
 
-async def test_ac103(db):
-    from sqlalchemy import text
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-
-    from examples.snapshot import (
-        SnapshotRequest,
-        app,
-        create_snapshot,
-        prepare_snapshot,
-    )
-    from queuecumber import Client
-
+async def test_ac103(db: psycopg.Connection) -> None:
     engine = create_async_engine(
         os.environ["QUEUECUMBER_LISTEN_DSN"].replace(
-            "postgresql:", "postgresql+psycopg:"
-        )
+            "postgresql:",
+            "postgresql+psycopg:",
+        ),
     )
     client = Client(app, "cloud", "project-1", engine)
     req = SnapshotRequest("vol-17")
@@ -97,7 +125,10 @@ async def test_ac103(db):
         for commit in (False, True):
             await s.execute(text("insert into public.business values ('op')"))
             h = await client.start(
-                prepare_snapshot, req, session=s, idempotency_key="op"
+                prepare_snapshot,
+                req,
+                session=s,
+                idempotency_key="op",
             )
             with pytest.raises(TypeError):
                 await client.start(create_snapshot, req, session=s)
@@ -113,7 +144,9 @@ async def test_ac103(db):
     ).run_id == h.run_id
     with pytest.raises(Exception, match="key conflict"):
         await client.start(
-            prepare_snapshot, SnapshotRequest("other"), idempotency_key="op"
+            prepare_snapshot,
+            SnapshotRequest("other"),
+            idempotency_key="op",
         )
     assert db.execute("select count(*) from commands").fetchone() == (1,)
     assert db.execute("select count(*) from business").fetchone() == (1,)
@@ -121,7 +154,7 @@ async def test_ac103(db):
     call(db, "cancel", run=h.run_id)
 
 
-def test_ac104(db):
+def test_ac104(db: psycopg.Connection) -> None:
     start(db)
     a, b = session(db), session(db)
     jobs = race(lambda c: claim(c, a), lambda c: claim(c, b))
@@ -149,17 +182,21 @@ def test_ac104(db):
     assert finish(db, second, success="ok")["status"] == "DUPLICATE"
     assert finish(db, second, success="other")["status"] == "CONFLICT"
     assert db.execute(
-        "select count(*) from history where run_id=%s", (t["run_id"],)
+        "select count(*) from history where run_id=%s",
+        (t["run_id"],),
     ).fetchone() == (2,)
 
 
-def activity():
-    return dict(
-        handler="cloud.create_snapshot.v1", input={"volume_id": "vol-17"}, step_id="s1"
-    )
+def activity() -> dict:
+    """Drive the next scheduled activity."""
+    return {
+        "handler": "cloud.create_snapshot.v1",
+        "input": {"volume_id": "vol-17"},
+        "step_id": "s1",
+    }
 
 
-def test_ac104_revision(db):
+def test_ac104_revision(db: psycopg.Connection) -> None:
     start(db)
     sid = session(db)
     j = claim(db, sid)
@@ -169,11 +206,13 @@ def test_ac104_revision(db):
     call(db, "cancel", run=j["token"]["run_id"])
 
 
-def test_ac109(db):
+def test_ac109(db: psycopg.Connection) -> None:
     r = start(db)
     sid = session(db)
     finish(
-        db, claim(db, sid), command=dict(kind="sleep", duration_ms=60000, step_id="s1")
+        db,
+        claim(db, sid),
+        command={"kind": "sleep", "duration_ms": 60000, "step_id": "s1"},
     )
     call(db, "tick")
     assert not claim(db, sid)
@@ -186,7 +225,7 @@ def test_ac109(db):
     finish(db, claim(db, sid), success="done")
 
 
-def test_ac110(db):
+def test_ac110(db: psycopg.Connection) -> None:
     r = start(db)
     a = session(db)
     finish(db, claim(db, a), command=activity())
@@ -198,25 +237,27 @@ def test_ac110(db):
     assert db.execute("select status from runs where run_id=%s", (r,)).fetchone() == (
         "NEEDS_REVIEW",
     )
-    decision = dict(
-        run=r,
-        step="s1",
-        decision=str(uuid4()),
-        reason="provider receipt",
-        revision=3,
-        value="snap",
-        namespace="cloud",
-        tenant="project-1",
-    )
+    decision = {
+        "run": r,
+        "step": "s1",
+        "decision": str(uuid4()),
+        "reason": "provider receipt",
+        "revision": 3,
+        "value": "snap",
+        "namespace": "cloud",
+        "tenant": "project-1",
+    }
     assert call(db, "resolve", **decision)
     assert call(db, "resolve", **decision)
     assert db.execute(
-        "select count(*) from audit where run_id=%s", (r,)
+        "select count(*) from audit where run_id=%s",
+        (r,),
     ).fetchone() == (1,)
     finish(db, claim(db, a), success="snap")
 
 
-def schedule(db, name):
+def schedule(db: psycopg.Connection, name: str) -> tuple[str, str]:
+    """Install a test schedule."""
     r = start(db)
     sid = session(db)
     finish(db, claim(db, sid), command=dict(activity(), handler=name))
@@ -224,7 +265,7 @@ def schedule(db, name):
 
 
 @pytest.mark.parametrize("final", ["success", "failure"])
-def test_ac110_retry(db, final):
+def test_ac110_retry(db: psycopg.Connection, *, final: bool) -> None:
     r, a = schedule(db, "cloud.safe.v1")
     first = claim(db, a, "async_io")
     finish(db, first, failure="TEMPORARY", retryable=True)
@@ -232,13 +273,16 @@ def test_ac110_retry(db, final):
     db.execute("update worker_sessions set active=false where id=%s", (a,))
     assert not claim(db, b, "async_io")
     assert db.execute(
-        "select state from steps where run_id=%s and step_id='s1'", (r,)
+        "select state from steps where run_id=%s and step_id='s1'",
+        (r,),
     ).fetchone() == ("RETRY_WAIT",)
     due = db.execute(
-        "select due_at from commands where run_id=%s and state='READY'", (r,)
+        "select due_at from commands where run_id=%s and state='READY'",
+        (r,),
     ).fetchone()[0]
     db.execute(
-        "select pg_sleep(greatest(0,extract(epoch from %s-clock_timestamp())))", (due,)
+        "select pg_sleep(greatest(0,extract(epoch from %s-clock_timestamp())))",
+        (due,),
     )
     second = claim(db, b, "async_io")
     assert first["effect"] == second["effect"]
@@ -251,7 +295,7 @@ def test_ac110_retry(db, final):
             **(
                 {final: "snap"}
                 if final == "success"
-                else dict(failure="TEMPORARY", retryable=True)
+                else {"failure": "TEMPORARY", "retryable": True}
             ),
         )["status"]
         == "COMMITTED"
@@ -265,12 +309,13 @@ def test_ac110_retry(db, final):
 
 
 @pytest.mark.parametrize("proof", ["present", "absent", "inconclusive"])
-def test_ac110_reconcile(db, proof):
+def test_ac110_reconcile(db: psycopg.Connection, proof: dict) -> None:
     r, a = schedule(db, "cloud.checked.v1")
     job = claim(db, a, "async_io")
     finish(db, job, unknown="disconnect")
     check = claim(db, a, "async_io")
-    assert check["reconcile"] and check["effect"] == job["effect"]
+    assert check["reconcile"]
+    assert check["effect"] == job["effect"]
     assert check["token"]["step_id"] != "s1"
     if proof == "present":
         finish(db, check, success="snap")
@@ -278,16 +323,19 @@ def test_ac110_reconcile(db, proof):
         finish(db, check, failure="EFFECT_ABSENT")
         assert not claim(db, a, "async_io")
         db.execute(
-            "update commands set due_at=clock_timestamp() where run_id=%s and state='READY'",
+            "update commands set due_at=clock_timestamp() where run_id=%s and "
+            "state='READY'",
             (r,),
         )
         retry = claim(db, a, "async_io")
-        assert retry["effect"] == job["effect"] and not retry["reconcile"]
+        assert retry["effect"] == job["effect"]
+        assert not retry["reconcile"]
         finish(db, retry, success="snap")
     else:
         finish(db, check, unknown="NETWORK")
         db.execute(
-            "update commands set due_at=clock_timestamp() where run_id=%s and state='READY'",
+            "update commands set due_at=clock_timestamp() where run_id=%s and "
+            "state='READY'",
             (r,),
         )
         last = claim(db, a, "async_io")
@@ -295,7 +343,8 @@ def test_ac110_reconcile(db, proof):
         finish(db, last, failure="timeout")
         assert not claim(db, a, "async_io")
         assert db.execute(
-            "select status from runs where run_id=%s", (r,)
+            "select status from runs where run_id=%s",
+            (r,),
         ).fetchone() == ("NEEDS_REVIEW",)
         return
     assert not claim(db, a, "async_io")
@@ -303,7 +352,7 @@ def test_ac110_reconcile(db, proof):
 
 
 @pytest.mark.parametrize("winner", ["cancel", "claim"])
-def test_ac110_cancel_barrier(db, winner):
+def test_ac110_cancel_barrier(db: psycopg.Connection, winner: str) -> None:
     r, s = schedule(db, "cloud.unsafe.v1")
     with connect() as other, db.transaction():
         if winner == "cancel":
@@ -321,7 +370,7 @@ def test_ac110_cancel_barrier(db, winner):
     ] == ("CANCELLED" if winner == "cancel" else "NEEDS_REVIEW")
 
 
-def test_ac104_generation(db):
+def test_ac104_generation(db: psycopg.Connection) -> None:
     start(db)
     sid = session(db)
     with db.transaction(force_rollback=True):
@@ -335,25 +384,20 @@ def test_ac104_generation(db):
     assert finish(db, j, success="ok")["status"] == "COMMITTED"
 
 
-def wait_for(predicate, seconds=4):
-    import time
-
+def wait_for[T](predicate: Callable[[], T | None], seconds: float = 4) -> T:
+    """Poll until the expected state is visible."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if result := predicate():
             return result
         time.sleep(0.025)
-    raise TimeoutError("barrier")
+    msg = "barrier"
+    raise TimeoutError(msg)
 
 
-def test_ac105_reconnect_capacity_earlier_timer(db):
-    from pathlib import Path
-    from urllib.error import URLError
-    from urllib.request import urlopen
-
-    from examples.lab.fakecloud import FakeCloud
-
-    gate = Path("/tmp/disconnect")
+def test_ac105_reconnect_capacity_earlier_timer(db: psycopg.Connection) -> None:
+    # Fixed marker shared with the isolated worker container.
+    gate = Path("/tmp/disconnect")  # noqa: S108
     cloud = FakeCloud()
     cloud.request("reset", hold=True)
     env = dict(
@@ -364,22 +408,23 @@ def test_ac105_reconnect_capacity_earlier_timer(db):
         + "?application_name=ac105",
     )
 
-    def ready():
+    def ready() -> int:
         try:
             with urlopen("http://127.0.0.1:8080/readyz", timeout=1) as response:
                 return response.status == 200
         except URLError:
             return False
 
-    def listener():
+    def listener() -> tuple | None:
         return db.execute(
             "select pid from pg_stat_activity where application_name='ac105' "
-            "and state='idle' and query='LISTEN queuecumber_ready'"
+            "and state='idle' and query='LISTEN queuecumber_ready'",
         ).fetchone()
 
-    def state(r, step):
+    def state(r: str, step: str) -> tuple | None:
         return db.execute(
-            "select state from steps where run_id=%s and step_id=%s", (r, step)
+            "select state from steps where run_id=%s and step_id=%s",
+            (r, step),
         ).fetchone()
 
     gate.unlink(missing_ok=True)
@@ -387,14 +432,16 @@ def test_ac105_reconnect_capacity_earlier_timer(db):
     sid = session(db)
     long = start(db)
     finish(
-        db, claim(db, sid), command=dict(kind="sleep", duration_ms=60000, step_id="s1")
+        db,
+        claim(db, sid),
+        command={"kind": "sleep", "duration_ms": 60000, "step_id": "s1"},
     )
     with subprocess.Popen(["queuecumber", "worker", "start"], env=env) as worker:
         try:
             wait_for(
                 lambda: db.execute(
-                    "select 1 from worker_sessions where node='listen-test'"
-                ).fetchone()
+                    "select 1 from worker_sessions where node='listen-test'",
+                ).fetchone(),
             )
             # Process registration precedes executor warmup. Inject the failure
             # only once all pools are ready and LISTEN has actually completed.
@@ -402,7 +449,8 @@ def test_ac105_reconnect_capacity_earlier_timer(db):
             pid = wait_for(listener)[0]
             gate.touch()
             assert db.execute(
-                "select pg_terminate_backend(%s,2000)", (pid,)
+                "select pg_terminate_backend(%s,2000)",
+                (pid,),
             ).fetchone()[0]
             wait_for(lambda: not listener())
             first = start(db)
@@ -422,19 +470,21 @@ def test_ac105_reconnect_capacity_earlier_timer(db):
                 finish(
                     db,
                     claim(db, sid),
-                    command=dict(kind="sleep", duration_ms=200, step_id="s1"),
+                    command={"kind": "sleep", "duration_ms": 200, "step_id": "s1"},
                 )
             wait_for(
                 lambda: (
                     db.execute(
-                        "select status from runs where run_id=%s", (early,)
+                        "select status from runs where run_id=%s",
+                        (early,),
                     ).fetchone()
                     == ("NON_DETERMINISTIC",)
                 ),
                 2,
             )
             assert db.execute(
-                "select data->'details'->>'seq' from history where run_id=%s and data->>'event'='Divergence'",
+                "select data->'details'->>'seq' from history where run_id=%s "
+                "and data->>'event'='Divergence'",
                 (early,),
             ).fetchone() == ("2",)
             wait_for(lambda: state(early, "s1") == ("DONE",), 2)
@@ -451,27 +501,30 @@ def test_ac105_reconnect_capacity_earlier_timer(db):
             worker.wait(timeout=8)
     assert worker.returncode == 0
     assert db.execute(
-        "select status from runs where run_id=%s", (early,)
+        "select status from runs where run_id=%s",
+        (early,),
     ).fetchone() == ("NON_DETERMINISTIC",)
 
 
-def test_ac110_before_send(db):
+def test_ac110_before_send(db: psycopg.Connection) -> None:
     r, a = schedule(db, "cloud.unsafe.v1")
     j = claim(db, a, "async_io")
     assert finish(db, j, not_sent=True)["status"] == "COMMITTED"
     assert finish(db, j, not_sent=True)["status"] == "DUPLICATE"
     next_job = claim(db, session(db), "async_io")
-    assert next_job["number"] == 1 and next_job["token"]["epoch"] == 2
+    assert next_job["number"] == 1
+    assert next_job["token"]["epoch"] == 2
     assert next_job["effect"] == j["effect"]
     finish(db, next_job, success="snap")
     finish(db, claim(db, a), success="snap")
     assert db.execute(
-        "select count(*) from history where run_id=%s and data->>'event'='ActivitySucceeded'",
+        "select count(*) from history where run_id=%s and "
+        "data->>'event'='ActivitySucceeded'",
         (r,),
     ).fetchone() == (1,)
 
 
-def test_ac104_expiry_vs_finish_and_signal(db):
+def test_ac104_expiry_vs_finish_and_signal(db: psycopg.Connection) -> None:
     r, a = schedule(db, "cloud.safe.v1")
     job = claim(db, a, "async_io")
     with db.transaction():
@@ -481,23 +534,28 @@ def test_ac104_expiry_vs_finish_and_signal(db):
             (job["token"]["attempt_id"],),
         )
     outcome, _ = race(
-        lambda c: finish(c, job, success="late"), lambda c: call(c, "tick")
+        lambda c: finish(c, job, success="late"),
+        lambda c: call(c, "tick"),
     )
     assert outcome["status"] == "STALE"
     # SKIP LOCKED may defer recovery while the stale finisher holds the run.
     if db.execute(
-        "select state from attempts where attempt_id=%s", (job["token"]["attempt_id"],)
+        "select state from attempts where attempt_id=%s",
+        (job["token"]["attempt_id"],),
     ).fetchone() == ("RUNNING",):
         assert call(db, "delay", session=a, free=[]) == 1
         call(db, "tick")
     assert db.execute(
-        "select state from attempts where attempt_id=%s", (job["token"]["attempt_id"],)
+        "select state from attempts where attempt_id=%s",
+        (job["token"]["attempt_id"],),
     ).fetchone() == ("LOST",)
     assert db.execute(
-        "select count(*) from commands where run_id=%s and state='READY'", (r,)
+        "select count(*) from commands where run_id=%s and state='READY'",
+        (r,),
     ).fetchone() == (1,)
     db.execute(
-        "update commands set due_at=clock_timestamp() where run_id=%s and state='READY'",
+        "update commands set due_at=clock_timestamp() where run_id=%s and "
+        "state='READY'",
         (r,),
     )
     retry = claim(db, a, "async_io")
@@ -506,36 +564,33 @@ def test_ac104_expiry_vs_finish_and_signal(db):
     finish(db, claim(db, a), success="good")
 
 
-def test_ac110_bad_decision(db):
+def test_ac110_bad_decision(db: psycopg.Connection) -> None:
     r, a = schedule(db, "cloud.unsafe.v1")
     finish(db, claim(db, a, "async_io"), unknown="lost")
-    request = dict(
-        run=r,
-        step="s1",
-        decision=str(uuid4()),
-        reason="receipt",
-        revision=3,
-        value="snap",
-        namespace="cloud",
-        tenant="project-1",
-    )
-    for diff in (dict(revision=1), dict(reason=""), dict(tenant="other")):
+    request = {
+        "run": r,
+        "step": "s1",
+        "decision": str(uuid4()),
+        "reason": "receipt",
+        "revision": 3,
+        "value": "snap",
+        "namespace": "cloud",
+        "tenant": "project-1",
+    }
+    for diff in ({"revision": 1}, {"reason": ""}, {"tenant": "other"}):
         with pytest.raises(psycopg.Error):
             call(db, "resolve", **(request | diff))
     assert call(db, "resolve", **request)
     with pytest.raises(psycopg.Error):
-        call(db, "resolve", **(request | dict(value="other")))
+        call(db, "resolve", **(request | {"value": "other"}))
     assert db.execute(
-        "select count(*) from audit where run_id=%s", (r,)
+        "select count(*) from audit where run_id=%s",
+        (r,),
     ).fetchone() == (1,)
     finish(db, claim(db, a), success="snap")
 
 
-async def test_ac110_provider_evidence():
-    from examples.lab.fakecloud import open_cloud
-    from examples.snapshot import SnapshotRequest, check_effect
-    from queuecumber import ActivityContext, EffectAbsent
-
+async def test_ac110_provider_evidence() -> None:
     async with open_cloud() as cloud:
         cloud.request("reset")
         ctx = ActivityContext(cloud, "run", "s1", "attempt", "effect", 0)

@@ -1,4 +1,6 @@
-"""Reusable Alembic operations for a business database with its own migration history."""
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Build the business outbox independently of application migrations."""
 
 from io import StringIO
 
@@ -6,7 +8,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.operations.ops import CreateIndexOp, CreateTableOp
 
-from ..models import OutboxStart
+from queuecumber.backends.postgresql.models import OutboxStart
 
 
 def upgrade(operations: Operations) -> None:
@@ -25,7 +27,8 @@ def render() -> str:
     """Compile the same operations for the CLI's existing psycopg transaction."""
     output = StringIO()
     context = MigrationContext.configure(
-        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output}
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": output},
     )
     upgrade(Operations(context))
     return output.getvalue()

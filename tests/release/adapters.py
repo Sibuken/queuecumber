@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-702, AC-703. Only the host has access to Compose."""
 
 import asyncio
@@ -17,57 +19,7 @@ from queuecumber.outbox import OutboxStart, enqueue, metrics, relay
 from tests.release.lab import Lab, wait
 
 
-async def outbox(lab):
-    lab.db.execute("create database business")
-    source = lab.dsn.rsplit("/", 1)[0] + "/business"
-    target = lab.env["QUEUECUMBER_LISTEN_DSN"]
-    business = target.rsplit("/", 1)[0] + "/business"
-    lab.env["QUEUECUMBER_OUTBOX_DSN"] = business
-    lab.env["QUEUECUMBER_DSN"] = target
-
-    def cli(action, check=True):
-        return lab.cmd(
-            "docker",
-            "run",
-            "--rm",
-            "--network",
-            lab.network,
-            "-e",
-            "QUEUECUMBER_OUTBOX_DSN",
-            *(["-e", "QUEUECUMBER_DSN"] if action == "relay" else []),
-            lab.image,
-            "queuecumber",
-            "outbox",
-            action,
-            check=check,
-        )
-
-    cli("migrate")
-    cli("migrate")
-    lab.env["QUEUECUMBER_LISTEN_DSN"] = business
-    try:
-        assert "business outbox" in lab.cmd(
-            *lab.runner, "queuecumber", "db", "migrate", check=False
-        )
-    finally:
-        lab.env["QUEUECUMBER_LISTEN_DSN"] = target
-    with psycopg.connect(source) as db:
-        assert db.execute("select to_regnamespace('queuecumber')").fetchone() == (None,)
-        assert (
-            db.execute("""select tablename from pg_tables
-            where schemaname not in ('pg_catalog','information_schema')""").fetchall()
-            == [("qc_starts",)]
-        )
-        assert db.execute(
-            "select to_regclass('qc_starts_due') is not null"
-        ).fetchone() == (True,)
-        db.execute("create table orders(id int)")
-    lab.env["QUEUECUMBER_OUTBOX_DSN"] = target
-    assert "Outbox command failed" in cli("migrate", check=False)
-    assert not lab.one(
-        "select exists(select from pg_tables where tablename='qc_starts')"
-    )
-    lab.env["QUEUECUMBER_OUTBOX_DSN"] = business
+async def _commit_orders(source: str) -> None:
     engine = create_async_engine(source.replace("postgresql:", "postgresql+psycopg:"))
     client = Client(app, "cloud", "test", engine)
 
@@ -88,7 +40,7 @@ async def outbox(lab):
                 OutboxStart.accepted.is_(None),
                 OutboxStart.review.is_(False),
             )
-            .order_by(OutboxStart.request_key)
+            .order_by(OutboxStart.request_key),
         )
         rows = pending.all()
         assert [row.request_key for row in rows] == ["0", "1"]
@@ -96,13 +48,79 @@ async def outbox(lab):
             row.request["key"] == row.request_key and row.attempts == 0 for row in rows
         )
     await engine.dispose()
+
+
+def _business_schema(lab: Lab, business: str, target: str, source: str) -> None:
+    lab.env["QUEUECUMBER_LISTEN_DSN"] = business
+    try:
+        assert "business outbox" in lab.cmd(
+            *lab.runner,
+            "queuecumber",
+            "db",
+            "migrate",
+            check=False,
+        )
+    finally:
+        lab.env["QUEUECUMBER_LISTEN_DSN"] = target
+    with psycopg.connect(source) as db:
+        assert db.execute("select to_regnamespace('queuecumber')").fetchone() == (None,)
+        assert (
+            db.execute("""select tablename from pg_tables
+            where schemaname not in ('pg_catalog','information_schema')""").fetchall()
+            == [("qc_starts",)]
+        )
+        assert db.execute(
+            "select to_regclass('qc_starts_due') is not null",
+        ).fetchone() == (True,)
+        db.execute("create table orders(id int)")
+
+
+def outbox(lab: Lab) -> None:
+    """Verify delivery across separate business and journal databases."""
+    lab.db.execute("create database business")
+    source = lab.dsn.rsplit("/", 1)[0] + "/business"
+    target = lab.env["QUEUECUMBER_LISTEN_DSN"]
+    business = target.rsplit("/", 1)[0] + "/business"
+    lab.env["QUEUECUMBER_OUTBOX_DSN"] = business
+    lab.env["QUEUECUMBER_DSN"] = target
+
+    def cli(action: str, *, check: bool = True) -> str:
+        return lab.cmd(
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            lab.network,
+            "-e",
+            "QUEUECUMBER_OUTBOX_DSN",
+            *(["-e", "QUEUECUMBER_DSN"] if action == "relay" else []),
+            lab.image,
+            "queuecumber",
+            "outbox",
+            action,
+            check=check,
+        )
+
+    cli("migrate")
+    cli("migrate")
+    _business_schema(lab, business, target, source)
+    lab.env["QUEUECUMBER_OUTBOX_DSN"] = target
+    assert "Outbox command failed" in cli("migrate", check=False)
+    assert not lab.one(
+        "select exists(select from pg_tables where tablename='qc_starts')",
+    )
+    lab.env["QUEUECUMBER_OUTBOX_DSN"] = business
+    asyncio.run(_commit_orders(source))
     cli("migrate")
     assert json.loads(cli("status"))["pending"] == 2
     assert lab.one("select count(*) from runs") == 0
     assert lab.one("select to_regclass('public.orders')") is None
-    env = os.environ | dict(SOURCE=source, TARGET=lab.dsn)
+    env = os.environ | {"SOURCE": source, "TARGET": lab.dsn}
     process = subprocess.run(
-        [sys.executable, "-m", "tests.release.crash"], env=env, timeout=12
+        [sys.executable, "-m", "tests.release.crash"],
+        check=False,
+        env=env,
+        timeout=12,
     )
     assert process.returncode == 42
     first = lab.one("select run_id from runs")
@@ -115,7 +133,8 @@ async def outbox(lab):
         assert json.loads(cli("status"))["pending"] == 0
         assert db.execute("select count(*) from orders").fetchone() == (2,)
         assert db.execute(
-            "select count(*) from qc_starts where accepted=%s", (first,)
+            "select count(*) from qc_starts where accepted=%s",
+            (first,),
         ).fetchone() == (1,)
         db.execute(
             "update qc_starts set accepted=null,deadline=now() where accepted=%s",
@@ -124,7 +143,7 @@ async def outbox(lab):
         with subprocess.Popen(
             [sys.executable, "-m", "queuecumber.outbox", "relay", "--watch"],
             env=os.environ
-            | dict(QUEUECUMBER_OUTBOX_DSN=source, QUEUECUMBER_DSN=lab.dsn),
+            | {"QUEUECUMBER_OUTBOX_DSN": source, "QUEUECUMBER_DSN": lab.dsn},
         ) as watcher:
             try:
                 wait(lambda: metrics(db)["review"] == 1, seconds=10)
@@ -142,5 +161,5 @@ async def outbox(lab):
 
 if __name__ == "__main__":
     with Lab() as lab:
-        asyncio.run(outbox(lab))
+        outbox(lab)
         cold(lab)

@@ -1,9 +1,12 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Run AC-801 on the first profile in an isolated Compose project."""
 
 from tests.support.compose import command, dc, project, reports
 
 
-def lab(*args):
+def lab(*args: str) -> str:
+    """Run a command in the isolated test environment."""
     return dc(
         "exec",
         "-T",
@@ -16,7 +19,8 @@ def lab(*args):
     )
 
 
-def main():
+def main() -> None:
+    """Run the checks for this test environment."""
     print(reports, flush=True)
     try:
         command("git", "rev-parse", "HEAD")
@@ -38,7 +42,7 @@ def main():
                 "--tb=short",
                 "tests/backends",
                 "--junitxml=/tmp/results.xml",
-            )
+            ),
         )
     finally:
         dc("cp", "test:/tmp/results.xml", str(reports / "results.xml"), check=False)

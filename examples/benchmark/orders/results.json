@@ -1,0 +1,256 @@
+{
+  "run": "qcorders5bf1b3f8fe32",
+  "config": {
+    "count": 400,
+    "batch": 10,
+    "delay_ms": 100,
+    "concurrency": 12,
+    "repeats": 3,
+    "worker": "queuecumber 0.2.0",
+    "docker": "aarch64 10 12599537664",
+    "versions": "3.14.11 (main, Dec 19 2026, 03:07:29) [GCC 14.2.0] {'fastapi': '0.165.2', 'prefect': '3.9.8', 'sqlalchemy': '2.1.10', 'psycopg': '3.3.10'}",
+    "postgres": "15.20 (Debian 15.20-1.pgdg13+1)"
+  },
+  "orders": 4800,
+  "runs": 2640,
+  "results": [
+    {
+      "orders_by_process": [
+        636,
+        564
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 115.066,
+      "orders_s": 10.429,
+      "rounds_orders_s": [
+        11.096,
+        7.853,
+        14.245
+      ],
+      "http_ms": {
+        "p50": 26.62,
+        "p95": 67.08,
+        "p99": 117.62
+      },
+      "commit_ms": {
+        "p50": 22909.56,
+        "p95": 45739.93,
+        "p99": 48689.17
+      },
+      "carrier_ms": {
+        "p50": 106.61,
+        "p95": 112.15,
+        "p99": 120.99
+      },
+      "worker_pids": 2,
+      "cpu_ms_per_order": 108.76,
+      "avg_cores": 1.101,
+      "peak_mib": 764.36,
+      "resource_samples": 237,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 3.363,
+          "peak_mib": 121.46
+        },
+        "orders": {
+          "cpu_ms_per_order": 7.424,
+          "peak_mib": 33.68
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.534,
+          "peak_mib": 14.12
+        },
+        "worker": {
+          "cpu_ms_per_order": 18.548,
+          "peak_mib": 495.49
+        },
+        "journal": {
+          "cpu_ms_per_order": 78.891,
+          "peak_mib": 112.53
+        }
+      }
+    },
+    {
+      "orders_by_process": [],
+      "engine": "prefect",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 1126.582,
+      "orders_s": 1.065,
+      "rounds_orders_s": [
+        1.12,
+        1.056,
+        1.024
+      ],
+      "http_ms": {
+        "p50": 301.75,
+        "p95": 569.1,
+        "p99": 711.19
+      },
+      "commit_ms": {
+        "p50": 183243.02,
+        "p95": 345902.77,
+        "p99": 367354.87
+      },
+      "carrier_ms": {
+        "p50": 108.04,
+        "p95": 113.13,
+        "p99": 117.34
+      },
+      "worker_pids": 1200,
+      "cpu_ms_per_order": 1966.702,
+      "avg_cores": 2.088,
+      "peak_mib": 904.38,
+      "resource_samples": 2215,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 19.397,
+          "peak_mib": 131.93
+        },
+        "orders": {
+          "cpu_ms_per_order": 26.923,
+          "peak_mib": 34.8
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.592,
+          "peak_mib": 13.17
+        },
+        "process": {
+          "cpu_ms_per_order": 1511.092,
+          "peak_mib": 329.54
+        },
+        "prefect-server": {
+          "cpu_ms_per_order": 339.243,
+          "peak_mib": 243.36
+        },
+        "prefect-db": {
+          "cpu_ms_per_order": 69.455,
+          "peak_mib": 206.45
+        }
+      }
+    },
+    {
+      "orders_by_process": [
+        600,
+        600
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 10.659,
+      "orders_s": 112.578,
+      "rounds_orders_s": [
+        110.212,
+        110.827,
+        116.935
+      ],
+      "http_ms": {
+        "p50": 38.73,
+        "p95": 79.86,
+        "p99": 105.53
+      },
+      "commit_ms": {
+        "p50": 1882.02,
+        "p95": 3281.04,
+        "p99": 3483.57
+      },
+      "carrier_ms": {
+        "p50": 119.02,
+        "p95": 145.42,
+        "p99": 165.01
+      },
+      "worker_pids": 2,
+      "cpu_ms_per_order": 18.436,
+      "avg_cores": 1.572,
+      "peak_mib": 751.88,
+      "resource_samples": 33,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.442,
+          "peak_mib": 121.14
+        },
+        "orders": {
+          "cpu_ms_per_order": 3.362,
+          "peak_mib": 43.76
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.454,
+          "peak_mib": 13.92
+        },
+        "worker": {
+          "cpu_ms_per_order": 9.121,
+          "peak_mib": 490.68
+        },
+        "journal": {
+          "cpu_ms_per_order": 5.057,
+          "peak_mib": 88.65
+        }
+      }
+    },
+    {
+      "orders_by_process": [],
+      "engine": "prefect",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 114.376,
+      "orders_s": 10.492,
+      "rounds_orders_s": [
+        10.085,
+        10.988,
+        10.441
+      ],
+      "http_ms": {
+        "p50": 332.06,
+        "p95": 558.56,
+        "p99": 614.27
+      },
+      "commit_ms": {
+        "p50": 20179.85,
+        "p95": 35431.1,
+        "p99": 38623.88
+      },
+      "carrier_ms": {
+        "p50": 112.34,
+        "p95": 122.16,
+        "p99": 125.72
+      },
+      "worker_pids": 120,
+      "cpu_ms_per_order": 193.979,
+      "avg_cores": 1.971,
+      "peak_mib": 912.9,
+      "resource_samples": 235,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 1.874,
+          "peak_mib": 131.61
+        },
+        "orders": {
+          "cpu_ms_per_order": 4.831,
+          "peak_mib": 41.86
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.449,
+          "peak_mib": 14.34
+        },
+        "process": {
+          "cpu_ms_per_order": 152.448,
+          "peak_mib": 349.77
+        },
+        "prefect-server": {
+          "cpu_ms_per_order": 26.948,
+          "peak_mib": 242.96
+        },
+        "prefect-db": {
+          "cpu_ms_per_order": 7.43,
+          "peak_mib": 187.82
+        }
+      }
+    }
+  ]
+}

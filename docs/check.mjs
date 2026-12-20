@@ -29,6 +29,15 @@ for (const lang of locales) {
     const html = read("dist/" + path);
     assert(html.includes('<html lang="' + lang + '"'), path);
     assert(html.includes("<h1 "), "no static content: " + path);
+    if (page.startsWith("examples/")) {
+      const directives = (text) => text.match(/{% code [^\n]+?%}/g) ?? [];
+      const files = directives(markdown);
+      assert.deepEqual(files, directives(read("site/en/" + page)), "example files differ: " + page);
+      if (page !== "examples/index.md") assert(files.length > 0, "missing examples: " + page);
+      assert.equal((html.match(/role="tab"/g) ?? []).length, files.length, "missing file tabs: " + path);
+      assert.equal((html.match(/<pre><code class="hljs (?:python|yaml)">/g) ?? []).length,
+        files.length, "missing highlighted examples: " + path);
+    }
     const base = new URL(html.match(/<base href="([^"]+)"/)[1], new URL(path, root));
     assert.equal(base.href, root.href);
     for (const [, target] of html.matchAll(/\b(?:href|src)="([^"]+)"/g)) {

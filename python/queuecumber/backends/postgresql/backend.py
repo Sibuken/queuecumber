@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """PostgreSQL implementation of the workflow client contract."""
 
 from typing import Any
@@ -5,8 +7,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from ...codec import encode
-from ..base import Backend, RunKey
+from queuecumber.backends.base import Backend, RunKey
+from queuecumber.codec import encode
 
 
 def _params(key: RunKey) -> dict[str, str]:
@@ -16,22 +18,30 @@ def _params(key: RunKey) -> dict[str, str]:
 class PostgreSQLBackend(Backend):
     """Use a caller-owned async engine. The client never disposes the pool."""
 
-    def __init__(self, engine: AsyncEngine):
+    def __init__(self, engine: AsyncEngine) -> None:
+        """Retain the caller-owned engine."""
         self.engine = engine
 
     async def execute(
-        self, operation: str, request: dict[str, Any], *, session: object | None = None
-    ) -> Any:
+        self,
+        operation: str,
+        request: dict[str, Any],
+        *,
+        session: object | None = None,
+    ) -> Any:  # noqa: ANN401 - PostgreSQL returns command-specific JSON.
+        """Apply a journal command in the supplied or a new transaction."""
         statement = text("select queuecumber.apply(:op, cast(:request as jsonb))")
-        params = dict(op=operation, request=encode(request).decode())
+        params = {"op": operation, "request": encode(request).decode()}
         if session is not None:
             if not isinstance(session, AsyncSession):
-                raise TypeError("PostgreSQL requires an AsyncSession")
+                msg = "PostgreSQL requires an AsyncSession"
+                raise TypeError(msg)
             return (await session.execute(statement, params)).scalar_one()
         async with self.engine.begin() as conn:
             return (await conn.execute(statement, params)).scalar_one()
 
     async def workflow(self, key: RunKey) -> str:
+        """Look up the registered workflow for a scoped run."""
         async with self.engine.connect() as conn:
             return (
                 await conn.execute(
@@ -44,6 +54,7 @@ class PostgreSQLBackend(Backend):
             ).scalar_one()
 
     async def result(self, key: RunKey) -> tuple[str, Any]:
+        """Read the stored state and serialized result."""
         async with self.engine.connect() as conn:
             status, value = (
                 await conn.execute(
@@ -57,6 +68,7 @@ class PostgreSQLBackend(Backend):
             return status, value
 
     async def child_summary(self, key: RunKey) -> dict[str, int]:
+        """Count children grouped by their current state."""
         async with self.engine.connect() as conn:
             rows = await conn.execute(
                 text("""
@@ -67,9 +79,10 @@ class PostgreSQLBackend(Backend):
             """),
                 _params(key),
             )
-            return {status: count for status, count in rows}
+            return dict(rows)
 
     async def failed_children(self, key: RunKey) -> list[str]:
+        """List child IDs eligible for a failed-only rerun."""
         async with self.engine.connect() as conn:
             rows = await conn.execute(
                 text("""

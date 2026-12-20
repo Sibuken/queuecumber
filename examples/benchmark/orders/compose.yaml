@@ -1,0 +1,66 @@
+x-app: &app
+  image: ${COMPOSE_PROJECT_NAME}-orders
+  environment: &env
+    PREFECT_API_URL: http://prefect-server:4200/api
+    PREFECT_SERVER_ANALYTICS_ENABLED: "false"
+    PREFECT_SERVER_EPHEMERAL_ENABLED: "false"
+    PREFECT_LOGGING_LEVEL: WARNING
+    QUEUECUMBER_OUTBOX_DSN: postgresql://qc:local-demo@orders/qc
+    DEMO_CARRIER_URL: http://carrier:8080
+services:
+  orders:
+    command: ["postgres", "-c", "track_commit_timestamp=on"]
+  worker:
+    environment:
+      DEMO_CARRIER_URL: http://carrier:8080
+  carrier:
+    image: ${COMPOSE_PROJECT_NAME}-worker
+    command: ["python", "-m", "examples.benchmark.orders.carrier"]
+    ports: ["127.0.0.1::8080"]
+  prefect-server:
+    <<: *app
+    environment:
+      <<: *env
+      PREFECT_SERVER_DATABASE_CONNECTION_URL: postgresql+asyncpg://qc:local-demo@prefect-db/qc
+    command: ["prefect", "server", "start", "--host", "0.0.0.0", "--no-ui"]
+    depends_on:
+      prefect-db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/api/health',timeout=2)"]
+      interval: 2s
+      timeout: 4s
+      retries: 60
+  process:
+    <<: *app
+    environment:
+      <<: *env
+      PREFECT_WORKER_QUERY_SECONDS: "0.1"
+      PREFECT_WORKER_WEBSERVER_HOST: "0.0.0.0"
+    command: ["prefect", "worker", "start", "--pool", "quotes", "--type", "process", "--limit", "2", "--with-healthcheck"]
+    depends_on:
+      prefect-server: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+  intake:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: examples/benchmark/orders/Dockerfile
+    environment:
+      <<: *env
+      QUEUECUMBER_DSN: postgresql://qc:local-demo@journal/qc
+    command: ["uvicorn", "examples.benchmark.orders.api:api", "--host", "0.0.0.0", "--no-access-log"]
+    ports: ["127.0.0.1::8000"]
+    depends_on:
+      orders: {condition: service_healthy}
+      worker: {condition: service_healthy}
+      carrier: {condition: service_started}
+      process: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json',timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 40

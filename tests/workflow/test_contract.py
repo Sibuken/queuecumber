@@ -1,10 +1,14 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Check the public methods for controlling workflow execution."""
+
 import pytest
 
 import queuecumber as q
 
 
 @pytest.mark.parametrize(
-    "target,method",
+    ("target", "method"),
     [
         (q.WorkflowContext, "spawn"),
         (q.Client, "signal"),
@@ -16,5 +20,5 @@ import queuecumber as q
     ],
     ids=[f"ac{i}" for i in range(302, 309)],
 )
-def test_api(target, method):
+def test_api(target: type, method: str) -> None:
     assert callable(getattr(target, method))

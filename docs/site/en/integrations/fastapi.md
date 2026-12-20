@@ -4,7 +4,7 @@ A customer orders 11 units. A box holds 10. Return an order URL immediately and 
 
 ## 1. Start the application
 
-From a repository checkout with Python 3.14, uv and Docker Compose v2, run the launcher. Keep the terminal open.
+Open the [API, workflow and storage code](../examples/orders.md) to follow along. Run the launcher from the repository root with Python 3.14, uv and Docker Compose v2. Keep the terminal open.
 
 ```bash
 uv run --project examples --locked python -m examples.stack orders

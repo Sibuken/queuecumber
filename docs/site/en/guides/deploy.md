@@ -31,4 +31,4 @@ Use [deployment activate](../reference/cli.md) with the observed generation. Rea
 
 To roll back, warm a compatible previous build and request a new activation with the latest generation. If the check fails, keep the current build active. For database recovery, stop admission and [reconcile external effects](restore.md) before allowing retries.
 
-The repository contains [deployment templates](https://github.com/Sibuken/queuecumber/tree/master/examples/deployment). Review secrets, network isolation and role grants for your environment.
+The repository contains [deployment templates](../examples/deployment.md). Review secrets, network isolation and role grants for your environment.

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Seed the disposable warehouse database and verify each workload."""
 
 import psycopg
@@ -11,6 +13,7 @@ from queuecumber.settings import JournalSettings
 
 
 def seed() -> None:
+    """Populate the example inventory."""
     with psycopg.connect(BusinessSettings().dsn.get_secret_value()) as db:
         db.execute("""create table cut_requests (
             id serial primary key, warehouse text, grade text,
@@ -22,23 +25,30 @@ def seed() -> None:
 
 
 async def run(mode: str) -> None:
+    """Check cutting plans and the worker pools used for each workload."""
     if mode != "cpu":
         seed()
     async with client() as sdk:
         if mode in ("io", "check"):
             stock = await sdk.start(backlog, "S235")
             lengths = await stock.result(timeout=20)
-            assert lengths == [8100, 7200, 4800]
+            if lengths != [8100, 7200, 4800]:
+                msg = "Unexpected board lengths"
+                raise RuntimeError(msg)
             print("Pending S235 cuts (mm):", lengths)
         if mode in ("cpu", "check"):
             offline = await sdk.start(plan, [8100, 7200, 4800])
             cuts = await offline.result(timeout=20)
-            assert cuts == [7200, 4800]
+            if cuts != [7200, 4800]:
+                msg = "Unexpected cutting plan"
+                raise RuntimeError(msg)
             print("Offline plan (mm):", cuts)
         if mode in ("mixed", "check"):
             live = await sdk.start(propose, "S235")
             cuts = await live.result(timeout=20)
-            assert cuts == [7200, 4800]
+            if cuts != [7200, 4800]:
+                msg = "Unexpected mixed workload result"
+                raise RuntimeError(msg)
             print("Live plan (mm):", cuts, "Unused (mm):", BAR_MM - sum(cuts))
             with psycopg.connect(JournalSettings().dsn.get_secret_value()) as db:
                 rows = db.execute(
@@ -46,5 +56,7 @@ async def run(mode: str) -> None:
                     where run_id=%s and step_id <> '' order by step_id""",
                     (live.run_id,),
                 ).fetchall()
-                assert rows == [("s1", "async_io"), ("s2", "isolated")], rows
+                if rows != [("s1", "async_io"), ("s2", "isolated")]:
+                    msg = f"Unexpected execution pools, got {rows!r}"
+                    raise RuntimeError(msg)
                 print("Recorded steps:", rows)

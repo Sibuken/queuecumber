@@ -1,10 +1,12 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-706. Run the release checks and summarize only this invocation's labs."""
 
 import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -38,54 +40,26 @@ CHECKS = (
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    """Return a timestamp for a verification step."""
+    return datetime.now(UTC).isoformat()
 
 
 def publish(path: Path, text: str) -> None:
+    """Publish the results of this verification run."""
     temporary = path.with_suffix(".tmp")
     temporary.write_text(text)
     temporary.replace(path)
 
 
-def main() -> int:
-    root = Path("reports") / f"verify-007-{uuid4().hex[:16]}"
-    root.mkdir(parents=True)
-    print(root, flush=True)
-    steps = []
-    journal = dict(status="running", started=now(), steps=steps)
+def _command(target: str) -> list[str]:
+    return (
+        [sys.executable, "tools/check_contracts.py"]
+        if target == "contracts"
+        else ["make", target]
+    )
 
-    def save():
-        publish(root / "steps.json", json.dumps(journal, indent=2) + "\n")
 
-    code = 0
-    for target in CHECKS:
-        command = (
-            [sys.executable, "tools/check_contracts.py"]
-            if target == "contracts"
-            else ["make", target]
-        )
-        env = os.environ.copy()
-        env.pop("QC_LAB_DIR", None)
-        step = dict(target=target, started=now(), exit_code=None)
-        if target in LABS:
-            env["QC_LAB_DIR"] = str(root / target)
-            step["directory"] = target
-        steps.append(step)
-        save()
-        print(f"[{len(steps)}/{len(CHECKS)}] {target}", flush=True)
-        try:
-            code = subprocess.run(command, env=env).returncode
-        except KeyboardInterrupt:
-            code = 130
-        except OSError as exc:
-            print(exc, file=sys.stderr)
-            code = 127
-        step.update(finished=now(), exit_code=code)
-        save()
-        if code:
-            break
-
-    status = "failed" if code else "passed"
+def _report(root: Path, code: int, status: str) -> tuple[str, int, str]:
     paths = [root / name for name in MEASUREMENTS if (root / name).is_dir()]
     try:
         report, missing = summarize(paths)
@@ -99,14 +73,56 @@ def main() -> int:
         report = f"Data verification failed — {exc}"
         code = code or 2
         status = "failed"
+    return report, code, status
+
+
+def main() -> int:
+    """Run the benchmark driver and report its outcome."""
+    root = Path("reports") / f"verify-007-{uuid4().hex[:16]}"
+    root.mkdir(parents=True)
+    print(root, flush=True)
+    steps = []
+    journal: dict = {"status": "running", "started": now(), "steps": steps}
+
+    def save() -> None:
+        publish(root / "steps.json", json.dumps(journal, indent=2) + "\n")
+
+    code = 0
+    for target in CHECKS:
+        command = _command(target)
+        env = os.environ.copy()
+        env.pop("QC_LAB_DIR", None)
+        step: dict = {"target": target, "started": now(), "exit_code": None}
+        if target in LABS:
+            env["QC_LAB_DIR"] = str(root / target)
+            step["directory"] = target
+        steps.append(step)
+        save()
+        print(f"[{len(steps)}/{len(CHECKS)}] {target}", flush=True)
+        try:
+            code = subprocess.run(command, check=False, env=env).returncode
+        except KeyboardInterrupt:
+            code = 130
+        except OSError as exc:
+            print(exc, file=sys.stderr)
+            code = 127
+        step.update(finished=now(), exit_code=code)
+        save()
+        if code:
+            break
+
+    status = "failed" if code else "passed"
+    report, code, status = _report(root, code, status)
     journal.update(status=status, finished=now(), exit_code=code)
     table = "\n".join(
-        f"{step['target']} | {step['started']} | {step['finished']} | {step['exit_code']}"
+        f"{step['target']} | {step['started']} | {step['finished']} | "
+        f"{step['exit_code']}"
         for step in steps
     )
+    passed = sum(step["exit_code"] == 0 for step in steps)
     summary = f"""# verify-007 · {status}
 
-Successful steps {sum(step["exit_code"] == 0 for step in steps)} of {len(CHECKS)}. Exit code {code}.
+Successful steps {passed} of {len(CHECKS)}. Exit code {code}.
 
 Step | Start UTC | End UTC | Code
 ---|---|---|---:

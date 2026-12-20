@@ -2,6 +2,8 @@
 
 Import public names from `queuecumber`. Use Python 3.14 and the dependencies from the repository. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
 
+[Client](client.md) · [Handlers and contexts](handlers.md) · [HTTP API](http.md)
+
 ## Client backend
 
 Install `queuecumber[postgres]` for persistent execution. Pass an existing async engine to `Client(app, "cloud", "shop", engine)` or select the same backend explicitly. The application owns the pool and disposes it at shutdown.

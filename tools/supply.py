@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Generate a lock-based inventory and reject incomplete or critical Trivy scans."""
 
 import json
@@ -5,24 +7,68 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 
 def check_requirements(requirements: list[str], locked: dict[str, str]) -> None:
+    """Verify locked requirements against the installed packages."""
     for spec in requirements:
         requirement = Requirement(spec)
         version = locked.get(canonicalize_name(requirement.name))
         if version is None or version not in requirement.specifier:
-            raise ValueError(f"unlocked requirement {spec}, found {version}")
+            msg = f"unlocked requirement {spec}, found {version}"
+            raise ValueError(msg)
 
 
-def inventory():
+NAMED_STAGE_FIELDS = 4
+
+
+def _images(rows: list[dict]) -> None:
+    stages = set()
+    bases = []
+    for line in Path("Dockerfile").read_text().splitlines():
+        if line.startswith("FROM "):
+            parts = line.split()
+            if parts[1] not in stages:
+                bases.append(parts[1])
+            if len(parts) == NAMED_STAGE_FIELDS and parts[2].lower() == "as":
+                stages.add(parts[3])
+    services = re.findall(
+        r"^ +image: (?!\$)(\S+)",
+        Path("compose.yaml").read_text(),
+        re.MULTILINE,
+    )
+    for filename, images in (("Dockerfile", bases), ("compose.yaml", services)):
+        if not images:
+            msg = f"missing images in {filename}"
+            raise ValueError(msg)
+        for image in images:
+            if not re.fullmatch(r"[^@]+@sha256:[a-f0-9]{64}", image):
+                msg = f"unlocked image in {filename}: {image}"
+                raise ValueError(msg)
+            name, version = image.split("@")
+            rows.append(
+                {
+                    "source": "container",
+                    "name": name,
+                    "version": version,
+                    "file": filename,
+                },
+            )
+
+
+def inventory() -> list[dict]:
+    """Collect component identities and versions."""
     rows = []
 
-    def add(source, name, version):
-        rows.append(dict(source=source, name=name, version=version))
+    def add(source: str, name: str, version: str) -> None:
+        rows.append({"source": source, "name": name, "version": version})
 
     for package in tomllib.loads(Path("Cargo.lock").read_text())["package"]:
         add("cargo", package["name"], package["version"])
@@ -45,32 +91,11 @@ def inventory():
         ].items():
             if "node_modules/" in path and not pkg.get("link"):
                 add("npm/" + folder, path.split("node_modules/")[-1], pkg["version"])
-    stages = set()
-    bases = []
-    for line in Path("Dockerfile").read_text().splitlines():
-        if line.startswith("FROM "):
-            parts = line.split()
-            if parts[1] not in stages:
-                bases.append(parts[1])
-            if len(parts) == 4 and parts[2].lower() == "as":
-                stages.add(parts[3])
-    services = re.findall(
-        r"^ +image: (?!\$)(\S+)", Path("compose.yaml").read_text(), re.M
-    )
-    for filename, images in (("Dockerfile", bases), ("compose.yaml", services)):
-        if not images:
-            raise ValueError(f"missing images in {filename}")
-        for image in images:
-            if not re.fullmatch(r"[^@]+@sha256:[a-f0-9]{64}", image):
-                raise ValueError(f"unlocked image in {filename}: {image}")
-            name, version = image.split("@")
-            rows.append(
-                dict(source="container", name=name, version=version, file=filename)
-            )
+    _images(rows)
     return rows
 
 
-def scan_images(rows):
+def scan_images(rows: list[dict]) -> Iterator:
     """Scan the application and its build and runtime bases."""
     yield "qc:check"
     for row in rows:
@@ -78,18 +103,25 @@ def scan_images(rows):
             yield f"{row['name']}@{row['version']}"
 
 
-def gate(report):
+def gate(report: dict) -> None:
+    """Reject missing or disallowed scan findings."""
     if not report.get("Results"):
-        raise ValueError("missing scan results")
+        msg = "missing scan results"
+        raise ValueError(msg)
     errors = []
     for result in report["Results"]:
         if "Target" not in result and "Vulnerabilities" not in result:
-            raise ValueError("invalid result")
-        for finding in result.get("Vulnerabilities", []):
-            if finding["Severity"] == "CRITICAL":
-                errors.append(
-                    f"{finding['PkgName']} {finding['InstalledVersion']} {finding['VulnerabilityID']} -> {finding.get('FixedVersion') or 'unfixed'}"
-                )
+            msg = "invalid result"
+            raise ValueError(msg)
+        errors.extend(
+            (
+                f"{finding['PkgName']} {finding['InstalledVersion']} "
+                f"{finding['VulnerabilityID']} -> "
+                f"{finding.get('FixedVersion') or 'unfixed'}"
+            )
+            for finding in result.get("Vulnerabilities", [])
+            if finding["Severity"] == "CRITICAL"
+        )
     if errors:
         raise ValueError("\n".join(errors))
 

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Public PostgreSQL transactional outbox API and command line."""
 
 from .backends.postgresql.models import OutboxStart

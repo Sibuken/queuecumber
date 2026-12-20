@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Warehouse worker. The HTTP application imports the same definition."""
 
 from dataclasses import dataclass
@@ -11,12 +13,15 @@ from queuecumber import WorkflowContext
 
 @dataclass(frozen=True)
 class Parcel:
+    """Describe the shipment to pack."""
+
     order_id: str
     units: int
 
 
 @app.activity(name="demo.pack.v1", idempotent=True)
 async def pack(parcel: Parcel) -> str:
+    """Prepare the order for dispatch."""
     boxes = (parcel.units + 9) // 10
     # A worker may crash after commit. A retry must reuse the same slip.
     engine = business_engine()
@@ -25,7 +30,7 @@ async def pack(parcel: Parcel) -> str:
             await conn.execute(
                 insert(packing_slips)
                 .values(order_id=parcel.order_id, boxes=boxes)
-                .on_conflict_do_nothing(index_elements=[packing_slips.c.order_id])
+                .on_conflict_do_nothing(index_elements=[packing_slips.c.order_id]),
             )
     finally:
         await engine.dispose()
@@ -33,5 +38,6 @@ async def pack(parcel: Parcel) -> str:
 
 
 @app.workflow(name="demo.order.v1")
-async def fulfill(ctx: WorkflowContext, parcel: Parcel) -> str:
+async def fulfill(_ctx: WorkflowContext, parcel: Parcel) -> str:
+    """Complete the requested shipment work."""
     return await pack(parcel)

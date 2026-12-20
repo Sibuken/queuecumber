@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """SQLAlchemy mappings owned by Queuecumber in the business database."""
 
 from datetime import datetime
@@ -34,14 +36,16 @@ class OutboxStart(_OutboxBase):
     request_key: Mapped[str] = mapped_column(sa.Text, primary_key=True)
     request: Mapped[dict[str, Any]] = mapped_column(JSONB)
     created: Mapped[datetime] = mapped_column(
-        sa.DateTime(timezone=True), server_default=sa.func.statement_timestamp()
+        sa.DateTime(timezone=True),
+        server_default=sa.func.statement_timestamp(),
     )
     deadline: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True),
         server_default=sa.text("statement_timestamp() + interval '24 hours'"),
     )
     due: Mapped[datetime] = mapped_column(
-        sa.DateTime(timezone=True), server_default=sa.func.statement_timestamp()
+        sa.DateTime(timezone=True),
+        server_default=sa.func.statement_timestamp(),
     )
     attempts: Mapped[int] = mapped_column(sa.BigInteger, server_default=sa.text("0"))
     accepted: Mapped[UUID | None]

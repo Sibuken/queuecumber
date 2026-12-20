@@ -1,12 +1,15 @@
-"""Build on host, then exercise the production bundle against isolated Axum and PostgreSQL."""
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Exercise the production UI bundle against isolated Axum and PostgreSQL."""
 
 import hashlib
 import json
 import os
 import secrets
 import time
+from contextlib import closing
+from http.client import HTTPConnection
 from pathlib import Path
-from urllib.request import urlopen
 
 from tests.support.compose import command, compose, dc, project, reports, test
 from tools.publish_ui import install
@@ -14,13 +17,23 @@ from tools.publish_ui import install
 panel = (reports / "panel").resolve()
 panel.mkdir()
 os.environ.update(
-    QC_PANEL=str(panel), QC_REPORT=str(reports.resolve()), QC_PROJECT=project
+    QC_PANEL=str(panel),
+    QC_REPORT=str(reports.resolve()),
+    QC_PROJECT=project,
 )
 compose.extend(["-f", "compose.yaml", "-f", "tests/observability/stack.yaml"])
 print(reports, flush=True)
 
 
-def browser():
+def _version(port: int) -> str:
+    with closing(HTTPConnection("localhost", port, timeout=2)) as conn:
+        conn.request("GET", "/ui-version")
+        with conn.getresponse() as response:
+            return response.read().decode()
+
+
+def browser() -> None:
+    """Run the browser checks against the test gateway."""
     for tool in ("node", "npm"):
         command(tool, "--version")
     command("npm", "--prefix", "ui", "ci", timeout=300)
@@ -52,20 +65,19 @@ def browser():
         "seed",
     )
     permissions = sorted(
-        {
-            value
-            for value in __import__("re").findall(
+        set(
+            __import__("re").findall(
                 "x-permission: ([a-z.]+)",
                 Path("contracts/openapi.yaml").read_text(),
-            )
-        }
-        | {"traces.read"}
+            ),
+        )
+        | {"traces.read"},
     )
     config = json.dumps(
-        dict(
-            demo=dict(dsn_env="QC_AUTH", permissions=permissions),
-            offline=dict(dsn_env="QC_OFFLINE", permissions=permissions),
-        )
+        {
+            "demo": {"dsn_env": "QC_AUTH", "permissions": permissions},
+            "offline": {"dsn_env": "QC_OFFLINE", "permissions": permissions},
+        },
     )
     dc(
         "exec",
@@ -83,12 +95,13 @@ def browser():
     dc("exec", "-d", "test", "python", "tests/observability/browser.py", "relay")
     for _ in range(100):
         try:
-            if urlopen(origin + "/ui-version", timeout=2).read().decode() == initial:
+            if _version(int(port)) == initial:
                 break
         except OSError:
             time.sleep(0.1)
     else:
-        raise RuntimeError("UI not ready")
+        msg = "UI not ready"
+        raise RuntimeError(msg)
     dc("exec", "-d", "test", "queuecumber", "worker", "start")
     print(command("npm", "--prefix", "ui", "run", "e2e", timeout=200))
     test("python", "tests/observability/browser.py", "verify")
@@ -110,7 +123,7 @@ try:
             "--tb=short",
             "tests/observability",
             "--junitxml=/tmp/results.xml",
-        )
+        ),
     )
     browser()
 finally:

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Storage contract for the asynchronous workflow client."""
 
 from abc import ABC, abstractmethod
@@ -7,6 +9,8 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class RunKey:
+    """Identify a run within its namespace and tenant."""
+
     namespace: str
     tenant: str
     run_id: str
@@ -17,8 +21,12 @@ class Backend(ABC):
 
     @abstractmethod
     async def execute(
-        self, operation: str, request: dict[str, Any], *, session: object | None = None
-    ) -> Any:
+        self,
+        operation: str,
+        request: dict[str, Any],
+        *,
+        session: object | None = None,
+    ) -> Any:  # noqa: ANN401 - Each command defines its own response type.
         """Apply one command. Join a supplied transaction or reject it explicitly."""
 
     @abstractmethod

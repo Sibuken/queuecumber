@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Interrupt a worker during the recovery exercise."""
+
 import os
 
 import psycopg

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Run Alembic inside the transaction that also publishes the application catalog."""
 
 from alembic import context

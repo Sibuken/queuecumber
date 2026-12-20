@@ -1,4 +1,6 @@
-"""Shared host-side runner for disposable test projects. Never expose the Docker socket to a worker."""
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Run disposable Compose projects on the host without exposing the socket."""
 
 import subprocess
 from pathlib import Path
@@ -11,10 +13,12 @@ compose = ["docker", "compose", "-p", project]
 
 
 def command(*args: str, timeout: int = 120, check: bool = True) -> str:
+    """Build the Compose command for the test project."""
     with (reports / "commands.log").open("a") as log:
         print(*args, file=log, flush=True)
         result = subprocess.run(
             args,
+            check=False,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -27,9 +31,11 @@ def command(*args: str, timeout: int = 120, check: bool = True) -> str:
         return result.stdout.strip()
 
 
-def dc(*args: str, **kwargs) -> str:
-    return command(*compose, *args, **kwargs)
+def dc(*args: str, timeout: int = 120, check: bool = True) -> str:
+    """Run the selected Compose command."""
+    return command(*compose, *args, timeout=timeout, check=check)
 
 
 def test(*args: str) -> str:
+    """Execute the requested test suite in its container."""
     return dc("exec", "-T", "test", *args)

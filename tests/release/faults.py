@@ -1,8 +1,10 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-704. The external-effect matrix is exercised by verify-001 and verify-002."""
 
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from examples.lab.release import empty
 from queuecumber.scheduling import schedule_definition
@@ -11,24 +13,60 @@ from tests.release.restore import restore
 from tests.support.postgres import call as apply
 
 
-def inventory(lab, stage):
+def inventory(lab: Lab, stage: str) -> set[str]:
+    """Record the resources present at this stage."""
     rows = lab.db.execute(
-        "select run_id::text,status,revision from runs order by run_id"
+        "select run_id::text,status,revision from runs order by run_id",
     ).fetchall()
     (lab.path / (stage + ".json")).write_text(json.dumps(rows))
     return {r[0] for r in rows}
 
 
-def faults(lab):
+def _database_recovery(lab: Lab) -> None:
+    sql = lab.one
+
+    def probe(path: str) -> str:
+        return lab.compose(
+            "b",
+            "exec",
+            "-T",
+            "worker",
+            "python",
+            "-c",
+            "import http.client as h;c=h.HTTPConnection('127.0.0.1',8080,"
+            "timeout=3);c.request('GET','/" + path + "');print(c.getresponse().status)",
+        )
+
+    queued = lab.start("timer")
+    wait(lambda: sql("select count(*) from timers where state='ARMED'"))
+    count = sql("select count(*) from attempts")
+    lab.cmd("docker", "pause", lab.name)
+    then = time.monotonic()
+    try:
+        time.sleep(8)
+        assert probe("readyz") == "503"
+        time.sleep(max(0, 60 - (time.monotonic() - then)))
+        assert probe("livez") == "200"
+    finally:
+        lab.cmd("docker", "unpause", lab.name)
+    wait(lambda: probe("readyz") == "200")
+    wait(lambda: sql("select status from runs where run_id=%s", queued) == "SUCCEEDED")
+    assert sql("select count(*) from attempts") > count
+    print("DB recovery", flush=True)
+
+
+def faults(lab: Lab) -> None:
+    """Inject failures into a running test environment."""
     sql = lab.one
     lab.up("a")
     lab.activate("a", 1)
     r = lab.start("recover")
     wait(
-        lambda: sql("select count(*) from attempts where run_id=%s and step_id<>''", r)
+        lambda: sql("select count(*) from attempts where run_id=%s and step_id<>''", r),
     )
     token, sid, base = lab.db.execute(
-        "select token,session_id::text,base_revision from attempts where run_id=%s and step_id<>''",
+        "select token,session_id::text,base_revision from attempts where "
+        "run_id=%s and step_id<>''",
         (r,),
     ).fetchone()
     cid = lab.compose("a", "ps", "-q", "worker")
@@ -38,7 +76,8 @@ def faults(lab):
         lab.activate("b", 2)
         wait(
             lambda: sql(
-                "select count(*) from attempts where run_id=%s and step_id<>'' and build='b'",
+                "select count(*) from attempts where run_id=%s and step_id<>'' "
+                "and build='b'",
                 r,
             ),
             65,
@@ -62,42 +101,15 @@ def faults(lab):
     assert sql("select revision from runs where run_id=%s", r) == rev
     assert (
         sql(
-            "select count(*) from attempts where run_id=%s and state='DONE' and step_id<>''",
+            "select count(*) from attempts where run_id=%s and state='DONE' "
+            "and step_id<>''",
             r,
         )
         == 1
     )
     print("stale fenced", flush=True)
 
-    def probe(path):
-        return lab.compose(
-            "b",
-            "exec",
-            "-T",
-            "worker",
-            "python",
-            "-c",
-            "import http.client as h;c=h.HTTPConnection('127.0.0.1',8080,timeout=3);c.request('GET','/"
-            + path
-            + "');print(c.getresponse().status)",
-        )
-
-    queued = lab.start("timer")
-    wait(lambda: sql("select count(*) from timers where state='ARMED'"))
-    count = sql("select count(*) from attempts")
-    lab.cmd("docker", "pause", lab.name)
-    then = time.monotonic()
-    try:
-        time.sleep(8)
-        assert probe("readyz") == "503"
-        time.sleep(max(0, 60 - (time.monotonic() - then)))
-        assert probe("livez") == "200"
-    finally:
-        lab.cmd("docker", "unpause", lab.name)
-    wait(lambda: probe("readyz") == "200")
-    wait(lambda: sql("select status from runs where run_id=%s", queued) == "SUCCEEDED")
-    assert sql("select count(*) from attempts") > count
-    print("DB recovery", flush=True)
+    _database_recovery(lab)
     restore(lab)
     definition = schedule_definition(
         "periodic",
@@ -105,7 +117,7 @@ def faults(lab):
         "scheduled",
         tenant="test",
         interval=30,
-        start=datetime.now(timezone.utc) + timedelta(seconds=10),
+        start=datetime.now(UTC) + timedelta(seconds=10),
     )
     apply(
         lab.db,
@@ -128,7 +140,9 @@ def faults(lab):
     assert sql("select count(*) from schedule_slots") >= 29
     assert not sql("select count(*) from runs where status<>'SUCCEEDED'")
     assert not sql(
-        "select count(*) from (select run_id from history where data->>'event'='WorkflowSucceeded' group by run_id having count(*)>1) x"
+        "select count(*) from (select run_id from history where "
+        "data->>'event'='WorkflowSucceeded' group by run_id having count(*)>1) "
+        "x",
     )
     print("AC-704 passed", len(ids), flush=True)
 

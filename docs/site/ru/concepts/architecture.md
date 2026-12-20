@@ -12,6 +12,8 @@ FastAPI / Python client ──▶ PostgreSQL ◀── Management API ◀── 
                Python workflow    Python activity ──▶ Redis / HTTP
 ```
 
+![От приёма заказа до вызова Python](../../assets/flows/architecture-ru.svg)
+
 ## Путь заказа
 
 1. Python-клиент через SQLAlchemy создаёт **запуск** (run), одно выполнение workflow. Пространство имён и арендатор задают область запроса. Приложение проверяет право пользователя на доступ к ней.

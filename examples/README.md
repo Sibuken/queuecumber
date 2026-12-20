@@ -21,6 +21,7 @@ Open [basic.py](hello/basic.py) and change the order number. This calls the Pyth
 | Separate I/O, CPU and mixed workloads | [Plan steel cuts](workloads/README.md) | Check warehouse demand, minimize waste and verify both worker pools |
 | Move a carrier quote from Prefect | [Compare both implementations](from_prefect/README.md) | Both return the same shipping label |
 | Measure request latency | [Benchmark](benchmark/README.md) · [Results](benchmark/comparison.md) | See when work starts and when the HTTP client receives the result |
+| Measure background order processing | [FastAPI order load test](benchmark/orders/README.md) | Compare HTTP 202 latency, status commits, CPU and memory for single orders and batches |
 
 ## Deploy a worker
 

@@ -1,6 +1,6 @@
 # Перенос запроса к перевозчику из Prefect
 
-Начните с чтения тарифа доставки. Сохраните типы запроса и квитанции, чтобы сравнить результаты до переключения трафика. Откройте [оба варианта примера](https://github.com/Sibuken/queuecumber/tree/master/examples/from_prefect) и запустите их из корня репозитория с uv, Python 3.14 и Docker Compose.
+Начните с чтения тарифа доставки. Сохраните типы запроса и квитанции, чтобы сравнить результаты до переключения трафика. Откройте [оба варианта примера](../examples/prefect.md) и запустите их из корня репозитория с uv, Python 3.14 и Docker Compose.
 
 ```bash
 uv run --project examples --locked python -m examples.stack migrate

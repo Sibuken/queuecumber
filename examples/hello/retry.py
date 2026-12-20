@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """A transient failure and a safe retry of a read."""
 
 import asyncio
@@ -13,17 +15,20 @@ from queuecumber.diagnostics import attempt_number
     retry=RetryPolicy(max_attempts=2, initial_delay_ms=250),
 )
 async def lookup(order: str) -> str:
+    """Read the current provider state."""
     if attempt_number() == 1:
-        raise TemporaryFailure()
+        raise TemporaryFailure
     return f"{order} found on attempt {attempt_number()}"
 
 
 @app.workflow(name="demo.retry.v1")
-async def retry(ctx: WorkflowContext, order: str) -> str:
+async def retry(_ctx: WorkflowContext, order: str) -> str:
+    """Retry a transient lookup with a bounded policy."""
     return await lookup(order)
 
 
 async def main() -> None:
+    """Run the example with its configured dependencies."""
     async with client() as sdk:
         handle = await sdk.start(retry, "BOX-17")
         print(await handle.result(timeout=15))

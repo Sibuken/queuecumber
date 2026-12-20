@@ -1,4 +1,6 @@
-"""Install a wheel built from the sdist and smoke-test the public API outside the checkout."""
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Install the wheel from the sdist and verify the API outside the checkout."""
 
 import argparse
 import os
@@ -12,11 +14,14 @@ from zipfile import ZipFile
 
 
 def validate_tag(tag: str, version: str) -> None:
+    """Require the release tag to match the package version."""
     if tag != f"v{version}":
-        raise ValueError(f"Expected release tag v{version}")
+        msg = f"Expected release tag v{version}"
+        raise ValueError(msg)
 
 
-def main():
+def main() -> None:
+    """Build the distributions and verify both minimal and PostgreSQL installs."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--release-tag")
     parser.add_argument("--dist-dir", type=Path)
@@ -32,7 +37,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
 
-        def run(*cmd):
+        def run(*cmd: str | Path) -> None:
             subprocess.run(cmd, check=True, env=env, cwd=tmp)
 
         run("uv", "build", root, "--python", sys.executable, "--out-dir", tmp)
@@ -42,7 +47,8 @@ def main():
             sdist.name != f"queuecumber-{version}.tar.gz"
             or wheel.name != f"queuecumber-{version}-py3-none-any.whl"
         ):
-            raise ValueError("Unexpected distribution name or version")
+            msg = "Unexpected distribution name or version"
+            raise ValueError(msg)
         with ZipFile(wheel) as package:
             package.getinfo(f"queuecumber-{version}.dist-info/licenses/LICENSE")
             for name in [
@@ -54,7 +60,7 @@ def main():
             expected = {
                 p.relative_to(root / "python").as_posix(): p.read_bytes()
                 for p in (root / "python/queuecumber/backends/postgresql/sql").rglob(
-                    "*.sql"
+                    "*.sql",
                 )
             }
             actual = {
@@ -63,11 +69,12 @@ def main():
                 if name.endswith(".sql")
             }
             if actual != expected:
-                raise ValueError("Packaged SQL differs from the source tree")
+                msg = "Packaged SQL differs from the source tree"
+                raise ValueError(msg)
         run("uv", "venv", "--python", sys.executable, tmp / "venv")
         python = tmp / "venv/bin/python"
 
-        def install(requirement):
+        def install(requirement: str | Path) -> None:
             run(
                 "uv",
                 "pip",
@@ -98,7 +105,8 @@ assert all(find_spec(name) is None for name in ('alembic', 'psycopg', 'sqlalchem
             python,
             "-I",
             "-c",
-            """from queuecumber import App,Client,WorkflowContext,executor,management,operations,storage
+            """from queuecumber import App,Client,WorkflowContext
+from queuecumber import executor,management,operations,storage
 from queuecumber.registry import load_app
 from queuecumber.backends.postgresql.sql import script
 app=App('cloud')

@@ -4,7 +4,7 @@
 
 ## 1. Запустите приложение
 
-В корне репозитория запустите пример с Python 3.14, uv и Docker Compose v2. Оставьте терминал открытым.
+Откройте [код API, workflow и таблиц](../examples/orders.md). В корне репозитория запустите пример с Python 3.14, uv и Docker Compose v2. Оставьте терминал открытым.
 
 ```bash
 uv run --project examples --locked python -m examples.stack orders

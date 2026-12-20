@@ -1,11 +1,15 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Nearest-rank latency percentiles in milliseconds."""
 
 from math import ceil
 
 
 def summarize(rows: list[dict], elapsed: float) -> dict:
+    """Build a report from measured results."""
     if not rows or elapsed <= 0:
-        raise ValueError("A completed request and a positive duration are required")
+        msg = "A completed request and a positive duration are required"
+        raise ValueError(msg)
     result: dict = {"completed": len(rows), "throughput": round(len(rows) / elapsed, 3)}
     for metric in ("start_ms", "work_ms", "finish_ms", "http_ms"):
         values = sorted(row[metric] for row in rows)

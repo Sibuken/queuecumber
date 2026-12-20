@@ -1,25 +1,47 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Exercise child workflows, signals, cancellation and compensation."""
+
 import asyncio
 import os
 import subprocess
 from contextlib import contextmanager
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from examples.vm_batch import Approval, app, approval, batch, spawn
-from queuecumber import Client, activate
+from examples.vm_batch import (
+    Approval,
+    app,
+    approval,
+    batch,
+    delete,
+    saga,
+    spawn,
+    sync,
+    vm,
+)
+from queuecumber import Client, WorkflowFailed, activate
 from tests.support.postgres import call, claim, connect, finish, session
 from tests.support.queries import children, events, one, status
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Iterator
+
+    import psycopg
+
 
 @pytest.fixture
-async def lab():
+async def lab() -> AsyncIterator[tuple[psycopg.Connection, Client]]:
+    """Run a command in the isolated test environment."""
     engine = create_async_engine(
         os.environ["QUEUECUMBER_LISTEN_DSN"].replace(
-            "postgresql://", "postgresql+psycopg://"
-        )
+            "postgresql://",
+            "postgresql+psycopg://",
+        ),
     )
     try:
         with connect() as db:
@@ -29,7 +51,8 @@ async def lab():
 
 
 @contextmanager
-def worker():
+def worker() -> Iterator:
+    """Run a worker for the scope of the test."""
     p = subprocess.Popen(["queuecumber", "worker", "start"], stdout=subprocess.DEVNULL)
     try:
         yield p
@@ -42,13 +65,15 @@ def worker():
             p.wait()
 
 
-async def until(check):
+async def until(check: Callable) -> None:
+    """Poll until the condition holds or the deadline expires."""
     async with asyncio.timeout(18):
-        while not check():
+        # The condition is stored in PostgreSQL by a separate worker.
+        while not check():  # noqa: ASYNC110
             await asyncio.sleep(0.03)
 
 
-async def test_ac302_reverse(lab):
+async def test_ac302_reverse(lab: tuple[psycopg.Connection, Client]) -> None:
     db, c = lab
     h = await c.start(batch, ["a", "a", "bad"])
     r = h.run_id
@@ -77,7 +102,7 @@ async def test_ac302_reverse(lab):
     print("reverse", await h.result(1))
 
 
-async def test_ac302_collect_and_wait(lab):
+async def test_ac302_collect_and_wait(lab: tuple[psycopg.Connection, Client]) -> None:
     db, c = lab
     h = await c.start(batch, ["ok", "rollback", "review"])
     with worker():
@@ -85,11 +110,12 @@ async def test_ac302_collect_and_wait(lab):
             lambda: (
                 children(db, h.run_id)
                 and status(db, children(db, h.run_id)[2]) == "NEEDS_REVIEW"
-            )
+            ),
         )
         a, b, d = children(db, h.run_id)
         await until(lambda: status(db, b) == "FAILED")
-        assert status(db, a) == "SUCCEEDED" and status(db, h.run_id) == "WAITING"
+        assert status(db, a) == "SUCCEEDED"
+        assert status(db, h.run_id) == "WAITING"
         assert one(db, "select state from compensations where run_id=%s", b) == "DONE"
         assert not one(
             db,
@@ -114,8 +140,10 @@ async def test_ac302_collect_and_wait(lab):
         wait = await c.start(spawn, "wait")
         await until(
             lambda: one(
-                db, "select closing is not null from runs where run_id=%s", wait.run_id
-            )
+                db,
+                "select closing is not null from runs where run_id=%s",
+                wait.run_id,
+            ),
         )
         assert await wait.status() == "WAITING"
         await c.signal(children(db, wait.run_id)[0], Approval("yes"), signal_id="early")
@@ -124,12 +152,12 @@ async def test_ac302_collect_and_wait(lab):
 
 
 @pytest.mark.parametrize("order", ["early", "signal", "timer"])
-async def test_ac303(lab, order):
+async def test_ac303(lab: tuple[psycopg.Connection, Client], order: str) -> None:
     db, c = lab
     h = await c.start(approval, "a")
     r = h.run_id
 
-    async def signal():
+    async def signal() -> int:
         return await c.signal(r, Approval("yes"), signal_id="id")
 
     with pytest.raises(DBAPIError):
@@ -139,19 +167,19 @@ async def test_ac303(lab, order):
     with worker():
         if order != "early":
             await until(
-                lambda: one(db, "select count(*) from timers where run_id=%s", r)
+                lambda: one(db, "select count(*) from timers where run_id=%s", r),
             )
             with db.transaction():
                 db.execute("select 1 from runs where run_id=%s for update", (r,))
                 db.execute("update timers set due_at=now() where run_id=%s", (r,))
-                request = dict(
-                    run=r,
-                    namespace="cloud",
-                    tenant="tenant",
-                    schema=approval.definition["signals"][0],
-                    value={"project": "yes"},
-                    id="id",
-                )
+                request = {
+                    "run": r,
+                    "namespace": "cloud",
+                    "tenant": "tenant",
+                    "schema": approval.definition["signals"][0],
+                    "value": {"project": "yes"},
+                    "id": "id",
+                }
                 if order == "timer":
                     call(db, "tick")
                 call(db, "signal", **request)
@@ -161,17 +189,14 @@ async def test_ac303(lab, order):
         with pytest.raises(DBAPIError):
             await c.signal(r, Approval("no"), signal_id="id")
         assert one(db, "select count(consumed) from signals where run_id=%s", r) == int(
-            order != "timer"
+            order != "timer",
         )
         assert one(db, "select count(*) from timers where run_id=%s", r) == int(
-            order != "early"
+            order != "early",
         )
 
 
-async def test_ac304(lab):
-    from examples.vm_batch import saga
-    from queuecumber import WorkflowFailed
-
+async def test_ac304(lab: tuple[psycopg.Connection, Client]) -> None:
     db, c = lab
     h = await c.start(saga, "stop")
     r = h.run_id
@@ -183,7 +208,8 @@ async def test_ac304(lab):
     )
     assert one(db, "select calls from steps where run_id=%s and step_id='s1'", r) == 0
     retry = next(e for e in events(db, r) if e["event"] == "RetryScheduled")
-    assert 0 <= retry["delay_ms"] <= 10 and retry["due_at"]
+    assert 0 <= retry["delay_ms"] <= 10
+    assert retry["due_at"]
     with pytest.raises(DBAPIError):
         await c.rerun(r, idempotency_key="unsafe", reason="test")
     await c.resume(
@@ -194,7 +220,8 @@ async def test_ac304(lab):
         revision=len(events(db, r)),
     )
     job = claim(db, session(db), "async_io")
-    assert job["effect"] == r + "/s2" and job["number"] == 3
+    assert job["effect"] == r + "/s2"
+    assert job["number"] == 3
     assert finish(db, job, success="deleted")["status"] == "COMMITTED"
     assert finish(db, job, success="deleted")["status"] == "DUPLICATE"
     with worker():
@@ -225,7 +252,7 @@ async def test_ac304(lab):
             await c.rerun(cont.run_id, idempotency_key="unsafe", reason="test")
 
 
-async def test_ac305(lab):
+async def test_ac305(lab: tuple[psycopg.Connection, Client]) -> None:
     db, c = lab
     h = await c.start(batch, ["ok"] * 30 + ["wait"] * 10 + ["later"] * 60)
     r = h.run_id
@@ -234,30 +261,32 @@ async def test_ac305(lab):
             lambda: (
                 one(
                     db,
-                    "select count(*) from children c join runs y on y.run_id=c.child where parent=%s and y.status='WAITING'",
+                    "select count(*) from children c join runs y on "
+                    "y.run_id=c.child where parent=%s and y.status='WAITING'",
                     r,
                 )
                 == 10
-            )
+            ),
         )
         ids = children(db, r)
         assert await c.summary(r) == {"SUCCEEDED": 30, "WAITING": 10, "QUEUED": 60}
-        assert await c.cancel(r) and await c.cancel(r)
+        assert await c.cancel(r)
+        assert await c.cancel(r)
         assert status(db, r) == "CANCELLING"
         for z in ids[30:40]:
             await c.signal(z, Approval("ok"), signal_id="1")
         await until(lambda: status(db, r) == "CANCELLED")
         assert await c.summary(r) == {"SUCCEEDED": 40, "CANCELLED": 60}
         assert not one(
-            db, "select count(*) from attempts where run_id=any(%s::uuid[])", ids[40:]
+            db,
+            "select count(*) from attempts where run_id=any(%s::uuid[])",
+            ids[40:],
         )
         assert len([e for e in events(db, r) if e["event"] == "Cancelled"]) == 1
         print("cancel", await c.summary(r))
 
 
-async def test_ac306(lab):
-    from examples.vm_batch import delete, sync
-
+async def test_ac306(lab: tuple[psycopg.Connection, Client]) -> None:
     db, c = lab
     h = await c.start(sync, "a")
     sid = session(db)
@@ -269,7 +298,8 @@ async def test_ac306(lab):
     h = await c.start(sync, "a")
     r = h.run_id
     db.execute(
-        "update runs set eligible_at=now()-interval '4 min' where run_id=%s", (r,)
+        "update runs set eligible_at=now()-interval '4 min' where run_id=%s",
+        (r,),
     )
     w = claim(db, sid)
     assert one(
@@ -278,20 +308,24 @@ async def test_ac306(lab):
         r,
     )
     db.execute(
-        "update runs set started_at=started_at-interval '8 min',deadline_at=deadline_at-interval '8 min' where run_id=%s",
+        "update runs set started_at=started_at-interval '8 min',"
+        "deadline_at=deadline_at-interval '8 min' where run_id=%s",
         (r,),
     )
     deadline = one(db, "select deadline_at from runs where run_id=%s", r)
-    finish(db, w, command=dict(step_id="s1", handler=delete.name, input="a"))
+    finish(db, w, command={"step_id": "s1", "handler": delete.name, "input": "a"})
     j = claim(db, sid, "async_io")
     finish(db, j, failure="temporary", retryable=True)
     assert one(db, "select deadline_at from runs where run_id=%s", r) == deadline
     db.execute("update runs set deadline_at=now() where run_id=%s", (r,))
     call(db, "tick")
-    assert await h.status() == "TIMED_OUT" and not claim(db, sid, "async_io")
+    assert await h.status() == "TIMED_OUT"
+    assert not claim(db, sid, "async_io")
     h = await c.start(sync, "a")
     finish(
-        db, claim(db, sid), command=dict(step_id="s1", handler="provision", input="a")
+        db,
+        claim(db, sid),
+        command={"step_id": "s1", "handler": "provision", "input": "a"},
     )
     j = claim(db, sid, "async_io")
     assert j["budget_ms"] == 2000
@@ -319,12 +353,10 @@ async def test_ac306(lab):
     assert await h.status() == "TIMED_OUT"
 
 
-async def test_ac307(lab):
-    from examples.vm_batch import sync, vm
-
+async def test_ac307(lab: tuple[psycopg.Connection, Client]) -> None:
     db, c = lab
     handles = await asyncio.gather(
-        *(c.start(sync, "abc", idempotency_key=str(i)) for i in range(10))
+        *(c.start(sync, "abc", idempotency_key=str(i)) for i in range(10)),
     )
     r = handles[0].run_id
     assert {h.run_id for h in handles} == {r}
@@ -354,7 +386,7 @@ async def test_ac307(lab):
     print("request keys", len(handles), "active runs", len({h.run_id for h in handles}))
 
 
-async def test_ac308(lab):
+async def test_ac308(lab: tuple[psycopg.Connection, Client]) -> None:
     db, c = lab
     h = await c.start(batch, ["ok"] * 97 + ["bad"] * 3)
     r = h.run_id
@@ -362,7 +394,7 @@ async def test_ac308(lab):
         assert await h.result(30) == ["ok"] * 97 + ["failed"] * 3
     old = events(db, r)
     ids = children(db, r)
-    opts = dict(idempotency_key="retry", reason="approved", failed_only=True)
+    opts = {"idempotency_key": "retry", "reason": "approved", "failed_only": True}
     a, b = await asyncio.gather(c.rerun(r, **opts), c.rerun(r, **opts))
     assert a.run_id == b.run_id
     with pytest.raises(DBAPIError):
@@ -372,18 +404,23 @@ async def test_ac308(lab):
     assert (
         one(
             db,
-            "select array_agg(y.source_run::text order by c.ordinal) from children c join runs y on y.run_id=c.child where parent=%s",
+            "select array_agg(y.source_run::text order by c.ordinal) from "
+            "children c join runs y on y.run_id=c.child where parent=%s",
             a.run_id,
         )
         == ids[-3:]
     )
-    assert events(db, r) == old and await c.summary(r) == {"SUCCEEDED": 97, "FAILED": 3}
+    assert events(db, r) == old
+    assert await c.summary(r) == {"SUCCEEDED": 97, "FAILED": 3}
     assert await c.summary(a.run_id) == {"FAILED": 3}
     print("rerun", await c.summary(r), await c.summary(a.run_id))
 
 
 @pytest.mark.parametrize("first", ["start", "cancel"])
-async def test_ac305_barrier(lab, first):
+async def test_ac305_barrier(
+    lab: tuple[psycopg.Connection, Client],
+    first: object,
+) -> None:
     db, c = lab
     r = (await c.start(batch, ["vm"])).run_id
     sid = session(db)
@@ -399,14 +436,14 @@ async def test_ac305_barrier(lab, first):
                 job = claim(db, sid)
                 assert job["token"]["run_id"] == z
                 pending = asyncio.create_task(
-                    asyncio.to_thread(call, second, "cancel", run=r)
+                    asyncio.to_thread(call, second, "cancel", run=r),
                 )
                 await until(
                     lambda: one(
                         db,
                         "select cardinality(pg_blocking_pids(%s))>0",
                         second.info.backend_pid,
-                    )
+                    ),
                 )
         if first == "start":
             assert await pending
@@ -417,9 +454,9 @@ async def test_ac305_barrier(lab, first):
         assert status(db, z) == ("SUCCEEDED" if first == "start" else "CANCELLED")
 
 
-async def test_ac306_cancel_and_watchdog(lab):
-    from examples.vm_batch import sync
-
+async def test_ac306_cancel_and_watchdog(
+    lab: tuple[psycopg.Connection, Client],
+) -> None:
     db, c = lab
     with worker():
         h = await c.start(sync, "cancel")
@@ -428,18 +465,18 @@ async def test_ac306_cancel_and_watchdog(lab):
                 db,
                 "select count(*) from attempts where run_id=%s and step_id='s2'",
                 h.run_id,
-            )
+            ),
         )
         with db.transaction():
             db.execute("select 1 from runs where run_id=%s for update", (h.run_id,))
             with pytest.raises(TimeoutError):
                 await c.cancel(h.run_id, timeout=0.05)
         assert await c.cancel(h.run_id)
-        await until(lambda: status(db, h.run_id) == "CANCELLED")
+        await until(lambda h=h: status(db, h.run_id) == "CANCELLED")
         assert any(e.get("value") == "observed" for e in events(db, h.run_id))
         for value in ("silent", "long"):
             h = await c.start(sync, value)
-            await until(lambda: status(db, h.run_id) == "NEEDS_REVIEW")
+            await until(lambda h=h: status(db, h.run_id) == "NEEDS_REVIEW")
             assert (
                 one(
                     db,
@@ -450,14 +487,16 @@ async def test_ac306_cancel_and_watchdog(lab):
             )
 
 
-async def test_ac306_cancel_during_uncertain_retry(lab):
-    from examples.vm_batch import delete, vm
-
+async def test_ac306_cancel_during_uncertain_retry(
+    lab: tuple[psycopg.Connection, Client],
+) -> None:
     db, c = lab
     r = (await c.start(vm, "retry")).run_id
     sid = session(db)
     finish(
-        db, claim(db, sid), command=dict(step_id="s1", handler=delete.name, input="a")
+        db,
+        claim(db, sid),
+        command={"step_id": "s1", "handler": delete.name, "input": "a"},
     )
     finish(db, claim(db, sid, "async_io"), unknown="lost")
     assert await c.cancel(r)
@@ -479,7 +518,10 @@ async def test_ac306_cancel_during_uncertain_retry(lab):
 
 
 @pytest.mark.parametrize("first", ["signal", "timer"])
-async def test_ac303_barrier(lab, first):
+async def test_ac303_barrier(
+    lab: tuple[psycopg.Connection, Client],
+    first: object,
+) -> None:
     db, c = lab
     h = await c.start(approval, "a")
     r = h.run_id
@@ -487,14 +529,14 @@ async def test_ac303_barrier(lab, first):
     j = claim(db, sid)
     finish(db, j, **await activate(approval, "a", j["history"], r))
     db.execute("update timers set due_at=now() where run_id=%s", (r,))
-    request = dict(
-        run=r,
-        namespace="cloud",
-        tenant="tenant",
-        schema=approval.definition["signals"][0],
-        value={"project": "yes"},
-        id="id",
-    )
+    request = {
+        "run": r,
+        "namespace": "cloud",
+        "tenant": "tenant",
+        "schema": approval.definition["signals"][0],
+        "value": {"project": "yes"},
+        "id": "id",
+    }
     with connect() as second:
         with db.transaction():
             if first == "signal":
@@ -503,14 +545,14 @@ async def test_ac303_barrier(lab, first):
             else:
                 call(db, "tick")
                 pending = asyncio.create_task(
-                    asyncio.to_thread(call, second, "signal", **request)
+                    asyncio.to_thread(call, second, "signal", **request),
                 )
                 await until(
                     lambda: one(
                         db,
                         "select cardinality(pg_blocking_pids(%s))>0",
                         second.info.backend_pid,
-                    )
+                    ),
                 )
         if first == "timer":
             await pending
@@ -521,7 +563,9 @@ async def test_ac303_barrier(lab, first):
     assert not claim(db, sid)
 
 
-async def test_ac302_crash_between_starts(lab):
+async def test_ac302_crash_between_starts(
+    lab: tuple[psycopg.Connection, Client],
+) -> None:
     db, c = lab
     h = await c.start(batch, ["wait"] * 10 + ["last"])
     r = h.run_id
@@ -530,11 +574,12 @@ async def test_ac302_crash_between_starts(lab):
             lambda: (
                 one(
                     db,
-                    "select count(*) from children c join runs y on y.run_id=c.child where parent=%s and y.status='WAITING'",
+                    "select count(*) from children c join runs y on "
+                    "y.run_id=c.child where parent=%s and y.status='WAITING'",
                     r,
                 )
                 == 10
-            )
+            ),
         )
         before = children(db, r)
         assert status(db, before[-1]) == "QUEUED"
@@ -548,14 +593,15 @@ async def test_ac302_crash_between_starts(lab):
     assert (
         one(
             db,
-            "select count(*) from history where run_id=%s and data->>'event'='ChildSucceeded'",
+            "select count(*) from history where run_id=%s and "
+            "data->>'event'='ChildSucceeded'",
             r,
         )
         == 11
     )
 
 
-async def test_ac308_single(lab):
+async def test_ac308_single(lab: tuple[psycopg.Connection, Client]) -> None:
     db, c = lab
     h = await c.start(batch, ["bad"])
     with worker():
@@ -567,7 +613,10 @@ async def test_ac308_single(lab):
     )
     with pytest.raises(DBAPIError):
         await c.rerun(
-            h.run_id, idempotency_key="batch", reason="conflict", failed_only=True
+            h.run_id,
+            idempotency_key="batch",
+            reason="conflict",
+            failed_only=True,
         )
     with worker():
         await until(lambda: status(db, target.run_id) == "FAILED")

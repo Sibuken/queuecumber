@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Validate the public protocol inputs and recovery fixture without a running stack."""
 
 import json
@@ -7,15 +9,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def read(path: str) -> str:
+    """Load a named contract from the source tree."""
     return (ROOT / path).read_text(encoding="utf-8")
 
 
 def require(ok: object, message: str) -> None:
+    """Reject a contract violation with a diagnostic."""
     if not ok:
         raise ValueError(message)
 
 
+SNAPSHOT_DELAY_MS = 5000
+EXPECTED_STATUS_CALLS = 2
+
+
 def check_snapshot() -> None:
+    """Validate the recorded snapshot workflow history."""
     fixture = json.loads(read("tests/recovery/snapshot.json"))
     events = fixture["expected_projection"]
     require(fixture["scenario"] == "AC-111", "Incorrect ID for recovery test")
@@ -42,7 +51,7 @@ def check_snapshot() -> None:
     )
     totals = fixture["expected"]
     require(
-        events[5]["duration_ms"] == 5000
+        events[5]["duration_ms"] == SNAPSHOT_DELAY_MS
         and events[4]["value"] == "creating"
         and events[8]["value"] == "available",
         "Check the timer and simulator responses",
@@ -57,7 +66,7 @@ def check_snapshot() -> None:
     )
     require(
         totals["create_calls"] == totals["resources_created"] == 1
-        and totals["status_calls"] == 2
+        and totals["status_calls"] == EXPECTED_STATUS_CALLS
         and totals["accepted_terminal_events"] == 1
         and totals["open_commands"] == totals["live_leases"] == 0,
         "Incorrect final counters for AC-111",

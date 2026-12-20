@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Private application channel of the Axum gateway. No network listener here."""
 
 import hashlib
@@ -5,6 +7,7 @@ import hmac
 import json
 import secrets
 import sys
+import traceback
 from datetime import UTC, datetime
 from http.cookies import SimpleCookie
 from typing import Any
@@ -17,10 +20,12 @@ from jsonschema import Draft202012Validator, FormatChecker
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .problems import Problem, require
+from .operations import Request, execute
+from .problems import Database, Problem, require, required
 from .resources import resource
 from .settings import cluster_dsn, identity_settings, management_settings
 
+MIN_PROXY_SECRET_LENGTH = 32
 COOKIE = "__Host-qc_session"
 API = yaml.safe_load(resource("contracts", "openapi.yaml"))
 SETTINGS = management_settings()
@@ -30,7 +35,8 @@ PROXY = SETTINGS.proxy_secret.get_secret_value() if SETTINGS.proxy_secret else N
 connections: dict[str, psycopg.Connection[dict[str, Any]]] = {}
 
 
-def connect(dsn: str):
+def connect(dsn: str) -> Database:
+    """Reuse a live autocommit connection for a configured database."""
     c = connections.get(dsn)
     if c is None or c.closed:
         c = psycopg.Connection[dict[str, Any]].connect(
@@ -39,13 +45,17 @@ def connect(dsn: str):
             connect_timeout=2,
             application_name="qc-control",
             row_factory=dict_row,
-            options="-c search_path=queuecumber,pg_catalog -c statement_timeout=3000 -c timezone=UTC",
+            options=(
+                "-c search_path=queuecumber,pg_catalog -c "
+                "statement_timeout=3000 -c timezone=UTC"
+            ),
         )
         connections[dsn] = c
     return c
 
 
-def resolve(node):
+def resolve(node: dict) -> dict:
+    """Follow a local OpenAPI reference."""
     if "$ref" in node:
         path = node["$ref"].split("/")[1:]
         node = API
@@ -54,13 +64,16 @@ def resolve(node):
     return node
 
 
-def valid(schema, value):
+def valid(schema: dict, value: object) -> bool:
+    """Validate a value against the API schema and formats."""
     return Draft202012Validator(
-        {"components": API["components"], **schema}, format_checker=FormatChecker()
+        {"components": API["components"], **schema},
+        format_checker=FormatChecker(),
     ).is_valid(value)
 
 
-def match(req):
+def match(req: dict) -> tuple[dict, dict, list[dict]]:
+    """Find the operation and path variables for an incoming request."""
     parts = req["path"].split("/")
     for template, item in API["paths"].items():
         method = req["method"].lower()
@@ -69,16 +82,26 @@ def match(req):
         pattern = template.split("/")
         if len(pattern) != len(parts):
             continue
-        if all(x.startswith("{") or x == v for x, v in zip(pattern, parts)):
-            path = {x[1:-1]: v for x, v in zip(pattern, parts) if x.startswith("{")}
+        if all(
+            x.startswith("{") or x == v for x, v in zip(pattern, parts, strict=True)
+        ):
+            path = {
+                x[1:-1]: v
+                for x, v in zip(pattern, parts, strict=True)
+                if x.startswith("{")
+            }
             spec = item[method]
             return path, spec, item.get("parameters", []) + spec.get("parameters", [])
     raise Problem(404, "NOT_FOUND")
 
 
-def parameters(req, path, params):
+def parameters(req: dict, path: dict, params: list[dict]) -> dict:
+    """Parse and validate query and path parameters."""
     pairs = parse_qsl(
-        req["query"], keep_blank_values=True, strict_parsing=True, max_num_fields=20
+        req["query"],
+        keep_blank_values=True,
+        strict_parsing=True,
+        max_num_fields=20,
     )
     q = dict(pairs)
     require(len(pairs) == len(q), 400)
@@ -116,24 +139,28 @@ def parameters(req, path, params):
     return q
 
 
-def body(req, spec):
+def body(req: dict, spec: dict) -> dict:
+    """Decode a request body according to its operation schema."""
     if "requestBody" not in spec:
         require(not req["body"], 400)
         return {}
     require(
-        req["headers"].get("content-type", "").split(";")[0] == "application/json", 400
+        req["headers"].get("content-type", "").split(";")[0] == "application/json",
+        400,
     )
     data = json.loads(req["body"])
     require(
         valid(
-            resolve(spec["requestBody"])["content"]["application/json"]["schema"], data
-        )
+            resolve(spec["requestBody"])["content"]["application/json"]["schema"],
+            data,
+        ),
     )
     require("reason" not in data or data["reason"].strip())
     return data
 
 
-def session(c, req, spec):
+def session(c: Database, req: dict, spec: dict) -> dict | str:
+    """Exchange login credentials or validate the current session."""
     headers = req["headers"]
     op = spec["operationId"]
     if req["method"] != "GET":
@@ -150,7 +177,7 @@ def session(c, req, spec):
     user = headers.get("x-qc-subject")
     if PROXY:
         require(
-            len(PROXY) >= 32
+            len(PROXY) >= MIN_PROXY_SECRET_LENGTH
             and ORIGIN.startswith("https://")
             and user
             and hmac.compare_digest(PROXY, headers.get("x-qc-proxy", "")),
@@ -171,29 +198,33 @@ def session(c, req, spec):
             require(not data, 403)
         else:
             row = c.execute(
-                "delete from login_codes where digest=%s and expires_at>now() returning subject",
+                "delete from login_codes where digest=%s and expires_at>now() "
+                "returning subject",
                 (hashlib.sha256(data.get("token", "").encode()).digest(),),
             ).fetchone()
-            require(row, 401, "INVALID_CODE")
+            row = required(row, 401, "INVALID_CODE")
             user = row["subject"]
         token = secrets.token_urlsafe(32)
         row = c.execute(
-            "insert into sessions(digest,subject,csrf) values(%s,%s,%s) returning subject,csrf,expires_at",
+            "insert into sessions(digest,subject,csrf) values(%s,%s,%s) "
+            "returning subject,csrf,expires_at",
             (hashlib.sha256(token.encode()).digest(), user, secrets.token_urlsafe(32)),
         ).fetchone()
-        return dict(
-            body=row,
-            cookie=f"{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Lax",
-            status=200,
-        )
+        return {
+            "body": row,
+            "cookie": f"{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Lax",
+            "status": 200,
+        }
     cookie = SimpleCookie(headers.get("cookie", ""))
     require(COOKIE in cookie, 401, "UNAUTHENTICATED")
     digest = hashlib.sha256(cookie[COOKIE].value.encode()).digest()
     row = c.execute(
-        "select subject,csrf,expires_at from sessions where digest=%s and expires_at>now()",
+        "select subject,csrf,expires_at from sessions where digest=%s and "
+        "expires_at>now()",
         (digest,),
     ).fetchone()
-    require(row and (not PROXY or user == row["subject"]), 401, "UNAUTHENTICATED")
+    row = required(row, 401, "UNAUTHENTICATED")
+    require(not PROXY or user == row["subject"], 401, "UNAUTHENTICATED")
     if req["method"] != "GET":
         require(
             hmac.compare_digest(row["csrf"], headers.get("x-csrf-token", "")),
@@ -202,54 +233,63 @@ def session(c, req, spec):
         )
     if op == "logout":
         c.execute("delete from sessions where digest=%s", (digest,))
-        return dict(
-            body=dict(revoked=True),
-            status=200,
-            cookie=f"{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax",
-        )
+        return {
+            "body": {"revoked": True},
+            "status": 200,
+            "cookie": f"{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax",
+        }
     if op == "sessionStatus":
         scopes = []
         for item in c.execute(
-            "select cluster,namespace,tenant,permissions from grants where subject=%s order by cluster,namespace,tenant",
+            "select cluster,namespace,tenant,permissions from grants where "
+            "subject=%s order by cluster,namespace,tenant",
             (row["subject"],),
         ):
             if item["cluster"] in TARGETS:
                 item["permissions"] = sorted(
                     set(item["permissions"]).intersection(
-                        TARGETS[item["cluster"]].permissions
-                    )
+                        TARGETS[item["cluster"]].permissions,
+                    ),
                 )
                 scopes.append(item)
         row["scopes"] = scopes
-        return dict(status=200, body=row)
+        return {"status": 200, "body": row}
     return row["subject"]
 
 
-def target(cluster):
+def target(cluster: str) -> Database:
+    """Open the journal of a configured cluster."""
     return connect(cluster_dsn(TARGETS[cluster].dsn_env).get_secret_value())
 
 
-def sync(auth, cluster):
+def sync(auth: Database, cluster: str) -> dict | None:
+    """Record the latest successful cluster synchronization."""
     return auth.execute(
-        "insert into cluster_sync values(%s,now()) on conflict(cluster) do update set last_sync=excluded.last_sync returning last_sync",
+        "insert into cluster_sync values(%s,now()) on conflict(cluster) do "
+        "update set last_sync=excluded.last_sync returning last_sync",
         (cluster,),
     ).fetchone()
 
 
-def clusters(auth, user):
+def clusters(auth: Database, user: str) -> dict:
+    """List clusters visible to the authenticated subject."""
     items = []
     for cluster, config in TARGETS.items():
         if (
             "clusters.read" not in config.permissions
             or not auth.execute(
-                "select 1 from grants where subject=%s and cluster=%s and 'clusters.read'=any(permissions)",
+                "select 1 from grants where subject=%s and cluster=%s and "
+                "'clusters.read'=any(permissions)",
                 (user, cluster),
             ).fetchone()
         ):
             continue
         try:
             target(cluster).execute("select 1")
-            item = dict(available=True, **sync(auth, cluster))
+            item = dict(
+                available=True,
+                **required(sync(auth, cluster), 500, "SYNC_FAILED"),
+            )
         except psycopg.Error:
             item = dict(
                 available=False,
@@ -263,12 +303,25 @@ def clusters(auth, user):
             )
         items.append(dict(cluster_id=cluster, **item))
     require(items, 403, "FORBIDDEN")
-    return dict(status=200, body=dict(items=items))
+    return {"status": 200, "body": {"items": items}}
 
 
-def dispatch(req):
-    from .operations import execute
+def _permissions(
+    grant: dict,
+    cluster: str,
+    spec: dict,
+    path: dict,
+    op: str,
+) -> set[str]:
+    rights = set(grant["permissions"]).intersection(TARGETS[cluster].permissions)
+    require(spec["x-permission"] in rights, 403, "FORBIDDEN")
+    if "run_id" in path or op == "listReviews":
+        require("runs.read" in rights, 403, "FORBIDDEN")
+    return rights
 
+
+def dispatch(req: dict) -> dict:
+    """Authenticate and route a gateway request to the selected journals."""
     path, spec, params = match(req)
     op = spec["operationId"]
     q = parameters(req, path, params)
@@ -287,46 +340,50 @@ def dispatch(req):
     for cluster in ids:
         require(cluster in TARGETS, 404, "NOT_FOUND")
         grant = auth.execute(
-            "select permissions,workflows from grants where subject=%s and cluster=%s and namespace=%s and tenant=%s",
+            "select permissions,workflows from grants where subject=%s and "
+            "cluster=%s and namespace=%s and tenant=%s",
             (user, cluster, ns, tenant),
         ).fetchone()
         if not grant:
             raise Problem(404, "NOT_FOUND")
-        rights = set(grant["permissions"]).intersection(TARGETS[cluster].permissions)
-        require(spec["x-permission"] in rights, 403, "FORBIDDEN")
-        if "run_id" in path or op == "listReviews":
-            require("runs.read" in rights, 403, "FORBIDDEN")
+        rights = _permissions(grant, cluster, spec, path, op)
         data = body(req, spec)
-        scope = dict(cluster=cluster, namespace=ns, tenant=tenant)
+        scope = {"cluster": cluster, "namespace": ns, "tenant": tenant}
         try:
             conn = target(cluster)
             with conn.transaction():
                 if req["method"] == "GET":
                     conn.execute("set transaction isolation level repeatable read")
+                request = Request(
+                    user=user,
+                    scope=scope,
+                    op=op,
+                    path=path,
+                    query=q,
+                    workflows=grant["workflows"],
+                    rights=rights,
+                )
                 status, result = execute(
                     conn,
-                    user,
-                    scope,
-                    op,
-                    path,
-                    q,
+                    request,
                     data,
                     req["headers"].get("idempotency-key"),
-                    grant["workflows"],
-                    rights,
                 )
             if not op.startswith("watch"):
-                return dict(status=status, body=result)
-            snapshot = dict(items=result["items"])
+                return {"status": status, "body": result}
+            snapshot = {"items": result["items"]}
             if op == "watchClusters":
                 # Never let a slower replica overwrite a more recent read.
                 sync_at = result["as_of"]
                 auth.execute(
-                    """insert into cluster_pages values(%s,%s,%s,%s,%s,%s)
-                on conflict(subject,cluster,namespace,tenant) do update
-                set items=excluded.items,last_sync=excluded.last_sync
-                where cluster_pages.last_sync<excluded.last_sync and
-                (cluster_pages.items<>excluded.items or cluster_pages.last_sync<now()-interval '5 seconds')""",
+                    """
+                        insert into cluster_pages values(%s,%s,%s,%s,%s,%s)
+                        on conflict(subject,cluster,namespace,tenant) do update
+                        set items=excluded.items,last_sync=excluded.last_sync
+                        where cluster_pages.last_sync<excluded.last_sync and
+                        (cluster_pages.items<>excluded.items
+                    or cluster_pages.last_sync<now()-interval '5 seconds')
+                        """,
                     (
                         user,
                         cluster,
@@ -341,38 +398,55 @@ def dispatch(req):
             if op != "watchClusters":
                 raise
             cached = auth.execute(
-                """select last_sync,items from cluster_pages where subject=%s and cluster=%s
-                and namespace=%s and tenant=%s""",
+                """
+                    select last_sync,items from cluster_pages where
+                        subject=%s and cluster=%s
+                    and namespace=%s and tenant=%s
+                    """,
                 (user, cluster, ns, tenant),
             ).fetchone()
             snapshot = dict(available=False, **(cached or {"items": []}))
         stream.append(
-            dict(cluster_id=cluster, namespace=ns, tenant_id=tenant, **snapshot)
+            dict(cluster_id=cluster, namespace=ns, tenant_id=tenant, **snapshot),
         )
-    return dict(stream=stream)
+    return {"stream": stream}
 
 
-def encode(value):
+def encode(value: object) -> str:
+    """Convert timestamps and UUIDs to JSON strings."""
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, UUID):
         return str(value)
-    raise TypeError()
+    raise TypeError
 
 
-def failure(status, code):
-    return dict(
-        status=status,
-        body=dict(
-            code=code,
-            message=code,
-            request_id=str(uuid4()),
-            retryable=status in (429, 503),
-        ),
-    )
+def failure(status: int, code: str) -> dict:
+    """Build an error response with a fresh request ID."""
+    return {
+        "status": status,
+        "body": {
+            "code": code,
+            "message": code,
+            "request_id": str(uuid4()),
+            "retryable": status in (429, 503),
+        },
+    }
 
 
-def main():
+def _database_failure(e: psycopg.DatabaseError) -> dict:
+    if isinstance(e, psycopg.OperationalError):
+        reply = failure(503, "UNAVAILABLE")
+    elif e.sqlstate == "QC409" or isinstance(e, psycopg.IntegrityError):
+        reply = failure(409, "CONFLICT")
+    else:
+        print("database error", e.sqlstate, file=sys.stderr)
+        reply = failure(500, "INTERNAL")
+    return reply
+
+
+def main() -> None:
+    """Read gateway requests and emit one response per line."""
     for line in sys.stdin:
         try:
             reply = dispatch(json.loads(line))
@@ -391,7 +465,7 @@ def main():
             reply = failure(
                 422
                 if str(e.diag.message_primary).startswith(
-                    ("invalid", "missing", "cron")
+                    ("invalid", "missing", "cron"),
                 )
                 else 409,
                 code,
@@ -401,16 +475,9 @@ def main():
         except psycopg.errors.NoDataFound:
             reply = failure(404, "NOT_FOUND")
         except (psycopg.IntegrityError, psycopg.DatabaseError) as e:
-            if isinstance(e, psycopg.OperationalError):
-                reply = failure(503, "UNAVAILABLE")
-            elif e.sqlstate == "QC409" or isinstance(e, psycopg.IntegrityError):
-                reply = failure(409, "CONFLICT")
-            else:
-                print("database error", e.sqlstate, file=sys.stderr)
-                reply = failure(500, "INTERNAL")
-        except Exception as e:
-            import traceback
-
+            reply = _database_failure(e)
+        # Isolate requests on the long-lived gateway channel.
+        except Exception as e:  # noqa: BLE001
             print(
                 type(e).__name__,
                 [(x.name, x.lineno) for x in traceback.extract_tb(e.__traceback__)],

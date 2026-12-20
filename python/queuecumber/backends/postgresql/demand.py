@@ -1,14 +1,20 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """PostgreSQL demand and liveness checks for a host-side observer."""
 
-from datetime import datetime
+from typing import TYPE_CHECKING
 
-import psycopg
+if TYPE_CHECKING:
+    from datetime import datetime
+
+    import psycopg
 
 
 def poll(db: psycopg.Connection, project: str, build: str) -> datetime | None:
     """Refresh the observer lease and return the database time if work is due."""
     if not db.autocommit:
-        raise ValueError("watcher requires autocommit")
+        msg = "watcher requires autocommit"
+        raise ValueError(msg)
     db.execute(
         """insert into queuecumber.watchers values(%s,%s,now()+interval '10 seconds')
            on conflict(project,build) do update set expires_at=excluded.expires_at""",
@@ -24,6 +30,7 @@ def poll(db: psycopg.Connection, project: str, build: str) -> datetime | None:
 
 
 def registered(db: psycopg.Connection, project: str, build: str) -> bool:
+    """Check for an unexpired observer lease."""
     return (
         db.execute(
             """select 1 from queuecumber.watchers

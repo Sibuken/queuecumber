@@ -1,0 +1,42 @@
+x-app: &app
+  image: dispatch:local
+  environment:
+    QUEUECUMBER_APP: dispatch.workflows:app
+    QUEUECUMBER_BUILD: "001"
+    QUEUECUMBER_DSN: postgresql://qc:local-demo@db/qc
+    QUEUECUMBER_LISTEN_DSN: postgresql://qc:local-demo@db/qc
+
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: qc
+      POSTGRES_PASSWORD: local-demo
+    volumes:
+      - ./schema.sql:/docker-entrypoint-initdb.d/orders.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "qc"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  migrate:
+    <<: *app
+    command: ["queuecumber", "db", "migrate"]
+    depends_on:
+      db: {condition: service_healthy}
+  worker:
+    <<: *app
+    command: ["queuecumber", "worker", "start"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api:
+    <<: *app
+    command: ["python", "-m", "uvicorn", "dispatch.api:api", "--host", "0.0.0.0"]
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}

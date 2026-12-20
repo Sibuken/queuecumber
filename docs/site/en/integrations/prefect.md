@@ -1,6 +1,6 @@
 # Move a carrier lookup from Prefect
 
-Start with a read-only shipping quote. Keep the same input and receipt types so you can compare outputs before changing traffic. Open the [paired example](https://github.com/Sibuken/queuecumber/tree/master/examples/from_prefect) and run it from the repository root with uv, Python 3.14 and Docker Compose.
+Start with a read-only shipping quote. Keep the same input and receipt types so you can compare outputs before changing traffic. Open the [paired example](../examples/prefect.md) and run it from the repository root with uv, Python 3.14 and Docker Compose.
 
 ```bash
 uv run --project examples --locked python -m examples.stack migrate

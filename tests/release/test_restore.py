@@ -1,11 +1,14 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-704. Run IDs alone cannot prove recovery of a journal."""
 
 import pytest
 
+from tests.release.pitr import check_boundary
 from tests.release.restore import compare
 
 
-def test_ac704_same_runs_different_history():
+def test_ac704_same_runs_different_history() -> None:
     expected = {"runs": [2, "same"], "history": [6, "original"]}
     compare(expected, dict(expected))
     for restored in (
@@ -17,9 +20,7 @@ def test_ac704_same_runs_different_history():
             compare(expected, restored)
 
 
-def test_ac704_pitr_boundary():
-    from tests.release.pitr import check_boundary
-
+def test_ac704_pitr_boundary() -> None:
     check_boundary({"early"}, {"early"}, "late")
     for actual in (set(), {"late"}, {"early", "late"}, {"early", "extra"}):
         with pytest.raises(ValueError, match="boundary"):

@@ -12,6 +12,8 @@ FastAPI / Python client ──▶ PostgreSQL ◀── Management API ◀── 
                Python workflow    Python activity ──▶ Redis / HTTP
 ```
 
+![From order submission to the Python executor](../../assets/flows/architecture-en.svg)
+
 ## Follow the arrows
 
 1. A Python **client** uses a SQLAlchemy engine to start a **run**, one execution of a workflow. A namespace and tenant scope the request. Your application checks which callers may use that scope.

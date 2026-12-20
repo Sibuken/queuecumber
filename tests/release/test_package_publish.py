@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Release artifacts and permissions for the Python SDK."""
 
 import tomllib
@@ -5,11 +7,12 @@ from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
 
 from tools.check_package import validate_tag
 
 
-def test_release_tag():
+def test_release_tag() -> None:
     version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
     assert (
         version
@@ -19,11 +22,11 @@ def test_release_tag():
     )
     validate_tag(f"v{version}", version)
     for value in (version, f"v{version}.1", f"v{version}-rc1", f"v{version}\n"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Expected release tag"):
             validate_tag(value, version)
 
 
-def test_release_permissions():
+def test_release_permissions() -> None:
     data = yaml.safe_load(Path(".github/workflows/pypi.yml").read_text())
     assert data["permissions"] == {"contents": "read"}
     build = data["jobs"]["build"]
@@ -50,12 +53,10 @@ def test_release_permissions():
     )
 
 
-def test_postgres_is_optional():
-    from packaging.requirements import Requirement
-
+def test_postgres_is_optional() -> None:
     project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
 
-    def names(dependencies):
+    def names(dependencies: list[str]) -> set[str]:
         return {Requirement(item).name.lower() for item in dependencies}
 
     backend = {"psycopg", "sqlalchemy", "alembic"}

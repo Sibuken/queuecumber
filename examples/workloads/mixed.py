@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Prepare a cutting proposal from live demand without reserving inventory."""
 
 from examples.application import app
@@ -7,6 +9,7 @@ from queuecumber import WorkflowContext
 
 
 @app.workflow(name="mill.propose.v1")
-async def propose(ctx: WorkflowContext, grade: str) -> list[int]:
+async def propose(_ctx: WorkflowContext, grade: str) -> list[int]:
+    """Combine inventory reads with CPU-bound planning."""
     lengths = await read_stock(grade)
     return await optimize(lengths)

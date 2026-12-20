@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Capabilities and operational limits declared by each tested profile."""
 
 from dataclasses import dataclass
@@ -5,6 +7,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Capabilities:
+    """Describe the guarantees exercised by one backend profile."""
+
     name: str
     store: str
     transport: str

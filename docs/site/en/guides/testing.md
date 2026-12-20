@@ -2,6 +2,8 @@
 
 Test the calculation, the workflow's decisions and the running service separately. A passing calculation cannot tell you whether an existing history will still replay.
 
+Use the replay test below to check workflow decisions in memory. To check a transaction, a retry or the history written by a worker, [write an integration test with PostgreSQL](testing-postgres.md).
+
 ## Replay a saved result
 
 Save this as `test_order.py`. Install `pytest` next to the SDK and run `python -m pytest -q test_order.py`. The test should pass even though the activity would raise if called.

@@ -1,16 +1,18 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Generate Python bindings and Rust message definitions from protoc descriptors."""
 
 import sys
 from pathlib import Path
 
-from google.protobuf.descriptor_pb2 import FileDescriptorSet
+from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 
 file = FileDescriptorSet.FromString(Path(sys.argv[1]).read_bytes()).file[0]
 for msg in file.message_type:
     for field in msg.field:
         field.ClearField("json_name")
 Path(
-    "python/queuecumber/executor_pb2.py"
+    "python/queuecumber/executor_pb2.py",
 ).write_text(f"""# Generated from executor.proto
 from google.protobuf import descriptor_pool
 from google.protobuf.internal import builder
@@ -45,19 +47,23 @@ for msg in file.message_type:
             "#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]",
             "#[serde(default)]",
             f"pub struct {msg.name} {{",
-        ]
+        ],
     )
     checks = []
     for field in msg.field:
-        typ = types[field.type] if field.type != 11 else field.type_name.split(".")[-1]
-        many = field.label == 3
+        typ = (
+            types[field.type]
+            if field.type != FieldDescriptorProto.TYPE_MESSAGE
+            else field.type_name.split(".")[-1]
+        )
+        many = field.label == FieldDescriptorProto.LABEL_REPEATED
         mode = "repeated" if many else "optional"
         wrapper = "Vec" if many else "Option"
         lines.append(f'    #[prost({wire[field.type]}, {mode}, tag="{field.number}")]')
         lines.append(f"    pub {field.name}: {wrapper}<{typ}>,")
-        if field.type == 11:
+        if field.type == FieldDescriptorProto.TYPE_MESSAGE:
             checks.append(f"self.{field.name}.iter().all({typ}::valid)")
-    for i, group in enumerate(msg.oneof_decl):
+    for i, _group in enumerate(msg.oneof_decl):
         alternatives = [
             f"usize::from(self.{f.name}.is_some())"
             for f in msg.field

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Public Python API of Queuecumber."""
 
 from .activity import (

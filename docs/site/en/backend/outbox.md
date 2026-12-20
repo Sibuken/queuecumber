@@ -2,11 +2,7 @@
 
 A warehouse API can commit an order while the journal is unavailable. The application stores a start request beside the order. A relay delivers that request to the journal and writes the run ID back to the application database.
 
-```text
-API ──▶ orders + qc_starts ──▶ relay ──▶ journal ──▶ worker
-                     ▲           │
-                     └── run ID ─┘
-```
+![The relay stores a run ID after journal acceptance](../../assets/flows/outbox-en.svg)
 
 For a single database, including [separate schemas](../guides/databases.md), use a [shared SQLAlchemy transaction](../integrations/sqlalchemy.md). The outbox installer rejects any database containing the `queuecumber` schema.
 

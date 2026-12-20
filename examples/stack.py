@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Run a disposable example from the repository root."""
 
 import argparse
@@ -8,18 +10,27 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Generator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
+from http import HTTPStatus
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import httpx
 import psycopg
 
+from examples.application import client
+from examples.benchmark.run import measure
+from examples.fastapi_sqlalchemy.workflows import fulfill
 from examples.settings import BusinessSettings
+from examples.workloads.demo import run
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
 
 
 def port() -> int:
+    """Find a free local TCP port."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
@@ -27,6 +38,7 @@ def port() -> int:
 
 @contextmanager
 def server(log: Path, url: str, *args: str) -> Generator[int]:
+    """Run a subprocess until its endpoint is ready."""
     with log.open("w") as stream:
         process = subprocess.Popen(
             [sys.executable, "-m", *args],
@@ -45,7 +57,8 @@ def server(log: Path, url: str, *args: str) -> Generator[int]:
                         pass
                     time.sleep(0.25)
                 else:
-                    raise RuntimeError(f"Server unavailable. See {log}")
+                    msg = f"Server unavailable. See {log}"
+                    raise RuntimeError(msg)
             yield process.pid
         finally:
             if process.poll() is None:
@@ -57,7 +70,8 @@ def server(log: Path, url: str, *args: str) -> Generator[int]:
                     process.wait()
 
 
-def prefect(log: Path, dsn: str):
+def prefect(log: Path, dsn: str) -> AbstractContextManager[int]:
+    """Start a local Prefect server for the comparison."""
     for name in list(os.environ):
         if name.startswith("PREFECT_"):
             del os.environ[name]
@@ -67,7 +81,8 @@ def prefect(log: Path, dsn: str):
         PREFECT_HOME=str((log / "prefect").resolve()),
         PREFECT_API_URL=url,
         PREFECT_SERVER_DATABASE_CONNECTION_URL=dsn.replace(
-            "postgresql:", "postgresql+asyncpg:"
+            "postgresql:",
+            "postgresql+asyncpg:",
         ),
         PREFECT_SERVER_ANALYTICS_ENABLED="false",
         PREFECT_SERVER_EPHEMERAL_ENABLED="false",
@@ -89,6 +104,7 @@ def prefect(log: Path, dsn: str):
 
 @contextmanager
 def api(log: Path, module: str) -> Generator[str]:
+    """Serve an example API until the context closes."""
     address = port()
     url = f"http://127.0.0.1:{address}"
     with server(
@@ -103,35 +119,49 @@ def api(log: Path, module: str) -> Generator[str]:
         yield url
 
 
-async def check_orders(url: str) -> None:
-    from examples.application import client
-    from examples.fastapi_sqlalchemy.workflows import fulfill
+async def _check_rollback(http: httpx.AsyncClient, order: dict) -> None:
+    with psycopg.connect(
+        BusinessSettings().dsn.get_secret_value(),
+        autocommit=True,
+    ) as db:
+        # Refuse one outbox write. A partial commit would leave an orphan order.
+        db.execute(
+            "alter table qc_starts add constraint reject_test check "
+            "(request_key <> 'pack-refused')",
+        )
+        refused = await http.post(
+            "/orders",
+            headers={"Connection": "close"},
+            json={**order, "order_id": "refused"},
+        )
+        if refused.status_code != HTTPStatus.INTERNAL_SERVER_ERROR:
+            msg = "Outbox rejection did not fail the request"
+            raise RuntimeError(msg)
+        if (
+            db.execute("select id from orders where id='refused'").fetchone()
+            is not None
+        ):
+            msg = "Rejected order was not rolled back"
+            raise RuntimeError(msg)
+        db.execute("alter table qc_starts drop constraint reject_test")
 
+
+async def check_orders(url: str) -> None:
+    """Exercise rollback, duplicates and delivery through the order API."""
     order = {"order_id": "BOX-17", "units": 11}
     async with httpx.AsyncClient(base_url=url, trust_env=False) as http:
-        with psycopg.connect(
-            BusinessSettings().dsn.get_secret_value(), autocommit=True
-        ) as db:
-            # Refuse one outbox write. A partial commit would leave an orphan order.
-            db.execute(
-                "alter table qc_starts add constraint reject_test check (request_key <> 'pack-refused')"
-            )
-            refused = await http.post(
-                "/orders",
-                headers={"Connection": "close"},
-                json={**order, "order_id": "refused"},
-            )
-            assert refused.status_code == 500
-            assert (
-                db.execute("select id from orders where id='refused'").fetchone()
-                is None
-            )
-            db.execute("alter table qc_starts drop constraint reject_test")
+        await _check_rollback(http, order)
         for _ in range(2):
-            assert (await http.post("/orders", json=order)).status_code == 202
-        assert (
+            if (
+                await http.post("/orders", json=order)
+            ).status_code != HTTPStatus.ACCEPTED:
+                msg = "Order submission failed"
+                raise RuntimeError(msg)
+        if (
             await http.post("/orders", json={**order, "units": 12})
-        ).status_code == 409
+        ).status_code != HTTPStatus.CONFLICT:
+            msg = "Expected a conflict for a changed order"
+            raise RuntimeError(msg)
         for _ in range(100):
             row = (await http.get("/orders/BOX-17")).raise_for_status().json()
             if row["delivery"] == "accepted":
@@ -140,26 +170,40 @@ async def check_orders(url: str) -> None:
         else:
             raise TimeoutError(row)
     with psycopg.connect(BusinessSettings().dsn.get_secret_value()) as db:
-        assert db.execute("select count(*) from qc_starts").fetchone() == (1,)
+        if db.execute("select count(*) from qc_starts").fetchone() != (1,):
+            msg = "Expected one outbox row after duplicate delivery"
+            raise RuntimeError(msg)
     async with client() as sdk:
         run = await sdk.get_run(row["run_id"])
-        assert await run.result(timeout=15) == "BOX-17: 2 box(es)"
+        if await run.result(timeout=15) != "BOX-17: 2 box(es)":
+            msg = "Unexpected packing result"
+            raise RuntimeError(msg)
     async with httpx.AsyncClient(base_url=url, trust_env=False) as http:
         completed = (await http.get("/orders/BOX-17")).raise_for_status().json()
-        assert completed["boxes"] == 2 and completed["run_id"] == row["run_id"]
+        expected_boxes = 2
+        if completed["boxes"] != expected_boxes:
+            msg = "Unexpected number of boxes"
+            raise RuntimeError(msg)
+        if completed["run_id"] != row["run_id"]:
+            msg = "Order returned a different run ID"
+            raise RuntimeError(msg)
     print(fulfill.name, completed)
 
 
 def sample(module: str, expected: str) -> None:
+    """Execute an example and check its output."""
     output = subprocess.check_output(
-        [sys.executable, "-m", "examples." + module], text=True, timeout=90
+        [sys.executable, "-m", "examples." + module],
+        text=True,
+        timeout=90,
     )
     print(output.strip())
     if expected not in output.splitlines():
-        raise ValueError(f"{module} did not return {expected}")
+        msg = f"{module} did not return {expected}"
+        raise ValueError(msg)
 
 
-def main() -> None:
+def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "demo",
@@ -179,8 +223,107 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--delay-ms", type=int, default=10)
     args = parser.parse_args()
-    if not 1 <= args.concurrency <= args.count or not 0 <= args.delay_ms <= 5000:
+    max_delay_ms = 5000
+    if (
+        not 1 <= args.concurrency <= args.count
+        or not 0 <= args.delay_ms <= max_delay_ms
+    ):
         parser.error("require 1 <= concurrency <= count and 0 <= delay-ms <= 5000")
+    return args
+
+
+def _compare(stack: ExitStack, db: str, log: Path, args: argparse.Namespace) -> None:
+    check = args.demo == "check"
+    stack.enter_context(prefect(log, db))
+    if check or args.demo == "migrate":
+        for module in ("before", "after"):
+            sample("from_prefect." + module, "GROUND / BOX-17")
+    if check or args.demo == "bench":
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "prefect",
+                "work-pool",
+                "create",
+                "quotes",
+                "--type",
+                "process",
+            ],
+            check=True,
+            timeout=60,
+        )
+        health = port()
+        os.environ.update(
+            PREFECT_WORKER_QUERY_SECONDS="0.1",
+            PREFECT_WORKER_WEBSERVER_HOST="127.0.0.1",
+            PREFECT_WORKER_WEBSERVER_PORT=str(health),
+        )
+        worker = stack.enter_context(
+            server(
+                log / "worker.log",
+                f"http://127.0.0.1:{health}/health",
+                "prefect",
+                "worker",
+                "start",
+                "--pool",
+                "quotes",
+                "--type",
+                "process",
+                "--limit",
+                "2",
+                "--with-healthcheck",
+            ),
+        )
+        os.environ["DEMO_WORKER_PID"] = str(worker)
+        with api(log, "benchmark") as url:
+            asyncio.run(
+                measure(
+                    url,
+                    log,
+                    2 if check else args.count,
+                    args.concurrency,
+                    args.delay_ms,
+                ),
+            )
+    with psycopg.connect(db) as conn:
+        if not conn.execute("select 1 from flow_run limit 1").fetchone():
+            msg = "No Prefect flows recorded in PostgreSQL"
+            raise RuntimeError(msg)
+
+
+def _examples(
+    args: argparse.Namespace,
+    log: Path,
+    dsn: Callable[[str], str],
+    *,
+    orders: bool,
+) -> None:
+    check = args.demo == "check"
+    if check:
+        sample("hello.basic", "READY / BOX-17")
+    for name, result in [
+        ("retry", "BOX-17 found on attempt 2"),
+        ("approval", "BOX-17 approved"),
+    ]:
+        if check or args.demo == name:
+            sample("hello." + name, result)
+    if orders or args.demo in ("io", "mixed"):
+        os.environ["QUEUECUMBER_OUTBOX_DSN"] = dsn("orders")
+    if check or args.demo in ("io", "cpu", "mixed"):
+        asyncio.run(run(args.demo))
+    if orders:
+        with api(log, "fastapi_sqlalchemy") as url:
+            if check:
+                asyncio.run(check_orders(url))
+            else:
+                print(f"Open {url}/docs  (Ctrl+C to stop)", flush=True)
+                signal.pause()
+
+
+def main() -> None:
+    """Run the example with its configured dependencies."""
+    args = _arguments()
     project = "qcex" + uuid4().hex[:12]
     log = Path("reports") / project
     log.mkdir(parents=True)
@@ -198,7 +341,8 @@ def main() -> None:
 
     def dsn(service: str) -> str:
         host = subprocess.check_output(
-            [*compose, "port", service, "5432"], text=True
+            [*compose, "port", service, "5432"],
+            text=True,
         ).strip()
         return f"postgresql://qc:local-demo@{host}/qc"
 
@@ -234,90 +378,11 @@ def main() -> None:
         stack.callback(docker, "logs", required=False)
         docker("up", "-d", "--wait", "--wait-timeout", "120", *services)
         os.environ["QUEUECUMBER_DSN"] = dsn("journal")
-        if check:
-            sample("hello.basic", "READY / BOX-17")
-        for name, result in [
-            ("retry", "BOX-17 found on attempt 2"),
-            ("approval", "BOX-17 approved"),
-        ]:
-            if check or args.demo == name:
-                sample("hello." + name, result)
-        if orders or args.demo in ("io", "mixed"):
-            os.environ["QUEUECUMBER_OUTBOX_DSN"] = dsn("orders")
-        if check or args.demo in ("io", "cpu", "mixed"):
-            from examples.workloads.demo import run
-
-            asyncio.run(run(args.demo))
-        if orders:
-            with api(log, "fastapi_sqlalchemy") as url:
-                if check:
-                    asyncio.run(check_orders(url))
-                else:
-                    print(f"Open {url}/docs  (Ctrl+C to stop)", flush=True)
-                    signal.pause()
+        _examples(args, log, dsn, orders=orders)
         if compare:
-            db = dsn("prefect-db")
-            stack.enter_context(prefect(log, db))
-            if check or args.demo == "migrate":
-                for module in ("before", "after"):
-                    sample("from_prefect." + module, "GROUND / BOX-17")
-            if check or args.demo == "bench":
-                from examples.benchmark.run import measure
-
-                subprocess.run(
-                    [
-                        sys.executable,
-                        "-m",
-                        "prefect",
-                        "work-pool",
-                        "create",
-                        "quotes",
-                        "--type",
-                        "process",
-                    ],
-                    check=True,
-                    timeout=60,
-                )
-                health = port()
-                os.environ.update(
-                    PREFECT_WORKER_QUERY_SECONDS="0.1",
-                    PREFECT_WORKER_WEBSERVER_HOST="127.0.0.1",
-                    PREFECT_WORKER_WEBSERVER_PORT=str(health),
-                )
-                worker = stack.enter_context(
-                    server(
-                        log / "worker.log",
-                        f"http://127.0.0.1:{health}/health",
-                        "prefect",
-                        "worker",
-                        "start",
-                        "--pool",
-                        "quotes",
-                        "--type",
-                        "process",
-                        "--limit",
-                        "2",
-                        "--with-healthcheck",
-                    )
-                )
-                os.environ["DEMO_WORKER_PID"] = str(worker)
-                with api(log, "benchmark") as url:
-                    asyncio.run(
-                        measure(
-                            url,
-                            log,
-                            2 if check else args.count,
-                            args.concurrency,
-                            args.delay_ms,
-                        )
-                    )
-            with psycopg.connect(db) as conn:
-                if not conn.execute("select 1 from flow_run limit 1").fetchone():
-                    raise RuntimeError("No Prefect flows recorded in PostgreSQL")
+            _compare(stack, dsn("prefect-db"), log, args)
 
 
 if __name__ == "__main__":
-    try:
+    with suppress(KeyboardInterrupt):
         main()
-    except KeyboardInterrupt:
-        pass

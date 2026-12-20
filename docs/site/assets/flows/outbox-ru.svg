@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="588" viewBox="0 0 940 588" role="img"><title>outbox</title>
+<defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="#087e75" stroke-width="1.25"/></marker></defs>
+<rect width="100%" height="100%" rx="18" fill="#f3f7fa"/>
+<g font-family="Arial, sans-serif" font-size="19" text-anchor="middle" fill="#152d45">
+<rect x="12" y="16" width="166" height="44" rx="10" fill="#163249"/><text x="95" y="45" fill="#fff" font-weight="bold">API</text><path d="M95 60V564" stroke="#a9bfce" stroke-width="2" stroke-dasharray="5 6"/>
+<rect x="262" y="16" width="166" height="44" rx="10" fill="#163249"/><text x="345" y="45" fill="#fff" font-weight="bold">Заказы</text><path d="M345 60V564" stroke="#a9bfce" stroke-width="2" stroke-dasharray="5 6"/>
+<rect x="512" y="16" width="166" height="44" rx="10" fill="#163249"/><text x="595" y="45" fill="#fff" font-weight="bold">Relay</text><path d="M595 60V564" stroke="#a9bfce" stroke-width="2" stroke-dasharray="5 6"/>
+<rect x="762" y="16" width="166" height="44" rx="10" fill="#163249"/><text x="845" y="45" fill="#fff" font-weight="bold">Журнал</text><path d="M845 60V564" stroke="#a9bfce" stroke-width="2" stroke-dasharray="5 6"/>
+<path d="M95 120H345" stroke="#087e75" stroke-width="2.5" marker-end="url(#arrow)"/><circle cx="95" cy="120" r="5" fill="#087e75"/><rect x="56" y="82" width="328" height="31" rx="6" fill="#f3f7fa"/><text x="220" y="104">1. Заказ и qc_starts</text>
+<path d="M595 197H345" stroke="#087e75" stroke-width="2.5" marker-end="url(#arrow)"/><circle cx="595" cy="197" r="5" fill="#087e75"/><rect x="306" y="159" width="328" height="31" rx="6" fill="#f3f7fa"/><text x="470" y="181">2. Прочитать запрос</text>
+<path d="M595 274H845" stroke="#087e75" stroke-width="2.5" marker-end="url(#arrow)"/><circle cx="595" cy="274" r="5" fill="#087e75"/><rect x="556" y="236" width="328" height="31" rx="6" fill="#f3f7fa"/><text x="720" y="258">3. Старт по ключу</text>
+<path d="M845 351H595" stroke="#087e75" stroke-width="2.5" marker-end="url(#arrow)"/><circle cx="845" cy="351" r="5" fill="#087e75"/><rect x="556" y="313" width="328" height="31" rx="6" fill="#f3f7fa"/><text x="720" y="335">4. Вернуть ID запуска</text>
+<path d="M595 428H345" stroke="#087e75" stroke-width="2.5" marker-end="url(#arrow)"/><circle cx="595" cy="428" r="5" fill="#087e75"/><rect x="306" y="390" width="328" height="31" rx="6" fill="#f3f7fa"/><text x="470" y="412">5. Сохранить ID запуска</text>
+<path d="M95 505H345" stroke="#087e75" stroke-width="2.5" marker-end="url(#arrow)"/><circle cx="95" cy="505" r="5" fill="#087e75"/><rect x="56" y="467" width="328" height="31" rx="6" fill="#f3f7fa"/><text x="220" y="489">6. Проверить доставку</text>
+</g></svg>

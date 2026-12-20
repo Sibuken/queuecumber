@@ -16,16 +16,44 @@ items:
     href: tutorial/quickstart.md
   - name: Первый workflow с сохранением состояния
     href: tutorial/first-workflow.md
+  - name: Сервис склада с нуля
+    href: tutorial/application.md
   - name: Приём заказов через FastAPI
     href: integrations/fastapi.md
   - name: Подготовка к эксплуатации
     href: deployment/production.md
+- name: Примеры
+  items:
+  - name: Каталог примеров
+    href: examples/index.md
+  - name: Первый workflow, повторы и согласование
+    href: examples/hello.md
+  - name: FastAPI и SQLAlchemy
+    href: examples/orders.md
+  - name: I/O, CPU и смешанная нагрузка
+    href: examples/workloads.md
+  - name: Переход с Prefect
+    href: examples/prefect.md
+  - name: Сравнение задержек HTTP-запросов
+    href: examples/benchmark.md
+  - name: Снимки дисков, партии и квоты
+    href: examples/coordination.md
+  - name: Манифесты Compose и Kubernetes
+    href: examples/deployment.md
+  - name: Общее приложение и запуск примеров
+    href: examples/stack.md
 - name: Концепции и архитектура
   items:
+  - name: Сравнение движков workflow и очередей задач
+    href: concepts/comparison.md
   - name: Как связаны компоненты
     href: concepts/architecture.md
   - name: Выполнение и воспроизведение
     href: concepts/execution.md
+  - name: Жизненный цикл запуска
+    href: concepts/lifecycle.md
+  - name: Глоссарий
+    href: concepts/glossary.md
   - name: Гарантии доставки и идемпотентность
     href: concepts/guarantees.md
 - name: Разработка workflow
@@ -34,6 +62,18 @@ items:
     href: guides/start.md
   - name: Согласование и пакетная обработка
     href: guides/coordination.md
+  - name: Ключи запросов и доставка вебхуков
+    href: guides/keys.md
+  - name: Маршрутизация, приоритеты и лимиты
+    href: guides/admission.md
+  - name: Ошибки и ограничения повторов
+    href: guides/errors.md
+  - name: Отмена запуска
+    href: guides/cancellation.md
+  - name: Платежи и компенсации
+    href: guides/saga.md
+  - name: Версии workflow и данных
+    href: guides/evolution.md
   - name: Повторы и неизвестный результат
     href: guides/recovery.md
   - name: Режимы Auto, I/O и CPU
@@ -44,6 +84,20 @@ items:
     href: guides/schedule-policies.md
   - name: Тестирование workflow
     href: guides/testing.md
+  - name: Интеграционные тесты с PostgreSQL
+    href: guides/testing-postgres.md
+- name: Практические сценарии
+  items:
+  - name: Выбор сценария
+    href: recipes/index.md
+  - name: Обработка каталога файлов
+    href: recipes/files.md
+  - name: Синхронизация по страницам API
+    href: recipes/sync.md
+  - name: Расписание и согласование отчёта
+    href: recipes/reports.md
+  - name: Подготовка виртуальных машин
+    href: recipes/vms.md
 - name: Backend
   items:
   - name: Подключение клиента к PostgreSQL
@@ -56,6 +110,8 @@ items:
     href: backend/outbox.md
   - name: Тестирование клиента с подменой бэкенда
     href: backend/contract.md
+  - name: Рост базы и сроки хранения
+    href: backend/maintenance.md
 - name: Интеграции
   items:
   - name: Транзакции SQLAlchemy
@@ -64,6 +120,8 @@ items:
     href: integrations/redis.md
   - name: Переход с Prefect
     href: integrations/prefect.md
+  - name: Нагрузочный тест обработки заказов
+    href: guides/order-load.md
 - name: Развёртывание
   items:
   - name: Linux и systemd
@@ -74,6 +132,12 @@ items:
     href: deployment/kubernetes.md
   - name: Масштабирование и лимиты
     href: deployment/scaling.md
+  - name: Доступ операторов и аутентификация
+    href: deployment/access.md
+  - name: Отказ воркера и переключение БД
+    href: deployment/resilience.md
+  - name: Обновление SDK, воркера и журнала
+    href: deployment/upgrade.md
   - name: Плавная остановка
     href: deployment/shutdown.md
   - name: Обновление и откат
@@ -100,6 +164,12 @@ items:
   items:
   - name: Python SDK
     href: reference/python.md
+  - name: Client и RunHandle
+    href: reference/client.md
+  - name: Регистрация и контексты выполнения
+    href: reference/handlers.md
+  - name: HTTP API управления
+    href: reference/http.md
   - name: Конфигурация
     href: reference/configuration.md
   - name: Командная строка

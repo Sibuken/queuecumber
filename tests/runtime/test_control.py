@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Check worker activation, drain and claim barriers."""
+
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
@@ -10,36 +14,36 @@ from tests.support.postgres import connect
 from tests.support.runtime import op, start
 
 
-def test_ac204_ac205_commands():
+def test_ac204_ac205_commands() -> None:
     with connect() as db, db.transaction(force_rollback=True):
         sid = str(uuid4())
-        request = dict(group="cloud", build="next", generation=1, key="abc")
+        request = {"group": "cloud", "build": "next", "generation": 1, "key": "abc"}
         op(db, "register", session=sid, build="next", node="next", slots={})
         with pytest.raises(psycopg.Error), db.transaction():
             op(db, "activate", **request)
-        slots = dict(workflow=1, async_io=1, isolated=1, blocking_io=1)
+        slots = {"workflow": 1, "async_io": 1, "isolated": 1, "blocking_io": 1}
         op(db, "pulse", session=sid, slots=slots, ready=True)
         assert op(db, "activate", **request) == 2
         assert op(db, "activate", **request) == 2
         with pytest.raises(psycopg.Error), db.transaction():
-            op(db, "activate", **(request | dict(key="new")))
+            op(db, "activate", **(request | {"key": "new"}))
         with pytest.raises(psycopg.Error), db.transaction():
-            op(db, "activate", **(request | dict(build="other")))
+            op(db, "activate", **(request | {"build": "other"}))
         for _ in range(2):
             assert op(db, "drain", session=sid, generation=2) == "DRAINING"
         assert not apply(db, "claim", session=sid, pool="workflow")
 
 
-def test_ac204_claim_barrier():
+def test_ac204_claim_barrier() -> None:
     with connect() as c:
         sid, other = str(uuid4()), str(uuid4())
-        slots = dict(workflow=1, async_io=1, isolated=1, blocking_io=1)
+        slots = {"workflow": 1, "async_io": 1, "isolated": 1, "blocking_io": 1}
         for s, b in ((sid, "001"), (other, "other")):
             op(c, "register", session=s, build=b, node="race", slots=slots, ready=True)
         r = start(c)
         barrier = Barrier(2, timeout=4)
 
-        def switch():
+        def switch() -> object:
             with connect() as db:
                 barrier.wait()
                 return op(
@@ -65,7 +69,7 @@ def test_ac204_claim_barrier():
                 session=sid,
                 token=first["token"],
                 base=first["base"],
-                out=dict(success="ok"),
+                out={"success": "ok"},
             )["status"]
             == "COMMITTED"
         )
@@ -75,11 +79,12 @@ def test_ac204_claim_barrier():
         assert second["token"]["epoch"] == 1
         apply(c, "cancel", run=r)
         c.execute(
-            "update worker_sessions set active=false,expires_at=clock_timestamp() where node='race'"
+            "update worker_sessions set active=false,"
+            "expires_at=clock_timestamp() where node='race'",
         )
 
 
-def test_ac203_expired_and_deleted_registration():
+def test_ac203_expired_and_deleted_registration() -> None:
     with connect() as db, db.transaction(force_rollback=True):
         sid = str(uuid4())
         build = db.execute("select build from deployments").fetchone()[0]
@@ -101,5 +106,6 @@ def test_ac203_expired_and_deleted_registration():
         db.execute("delete from worker_sessions where id=%s", (sid,))
         assert not apply(db, "claim", session=sid, pool="workflow")
         assert db.execute(
-            "select epoch from steps where run_id=%s", (r,)
+            "select epoch from steps where run_id=%s",
+            (r,),
         ).fetchone() == (0,)

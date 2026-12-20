@@ -2,7 +2,7 @@
   "name": "queuecumber-docs",
   "private": true,
   "scripts": {
-    "build": "yfm build -i site -o dist --strict --static-content",
+    "build": "node build.mjs",
     "test": "node check.mjs"
   },
   "devDependencies": {

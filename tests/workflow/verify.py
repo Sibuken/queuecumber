@@ -1,14 +1,19 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Private Compose network and single-slot workers for the workflow contract."""
 
 from tests.support.compose import command, dc, project, reports
 
 
-def lab(*args):
+def lab(*args: str) -> str:
+    """Run a command in the isolated test environment."""
     return dc("exec", "-T", "-e", "QUEUECUMBER_APP=batch", "test", *args, timeout=240)
 
 
-def switch():
-    def start(build):
+def switch() -> None:
+    """Exercise a build switch during a running workflow."""
+
+    def start(build: str) -> str:
         name = project + "-" + build
         dc(
             "run",
@@ -39,7 +44,12 @@ def switch():
     assert (
         volume
         not in command(
-            "docker", "volume", "ls", "-q", "--filter", "name=" + volume
+            "docker",
+            "volume",
+            "ls",
+            "-q",
+            "--filter",
+            "name=" + volume,
         ).splitlines()
     )
     b = start("next")
@@ -64,7 +74,8 @@ def switch():
     print(report)
 
 
-def main():
+def main() -> None:
+    """Run the checks for this test environment."""
     print(reports, flush=True)
     try:
         dc("build", "test", timeout=900)
@@ -85,7 +96,7 @@ def main():
                 "tests/replay",
                 "tests/workflow",
                 "--junitxml=/tmp/results.xml",
-            )
+            ),
         )
         switch()
     finally:

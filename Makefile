@@ -115,3 +115,11 @@ test-examples:
 
 bench-examples:
 	uv run --project examples --locked python -m examples.stack bench $(BENCH_ARGS)
+
+.PHONY: bench-orders
+bench-orders:
+	uv run --project examples --locked python -m examples.benchmark.orders.run $(BENCH_ARGS)
+
+.PHONY: bench-orders-scale
+bench-orders-scale:
+	for processes in 1 2 4 8; do $(MAKE) bench-orders BENCH_ARGS="$(BENCH_ARGS) --processes $$processes" || exit 1; done

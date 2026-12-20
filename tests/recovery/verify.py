@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-111. Recovery fault matrix."""
 
 import json
@@ -6,6 +8,7 @@ from tests.support.compose import command, dc, project, reports, test
 
 
 def scenario(mode: str) -> None:
+    """Run a recovery scenario in isolation."""
     print(mode, flush=True)
     test("python", "tests/recovery/phase.py", "clean")
     dc("up", "-d", "--no-build", "a", "b")
@@ -21,7 +24,7 @@ def scenario(mode: str) -> None:
         == project
     )
     mounts = json.loads(
-        command("docker", "inspect", "--format", "{{json .Mounts}}", cid)
+        command("docker", "inspect", "--format", "{{json .Mounts}}", cid),
     )
     (volume,) = [
         m["Name"]
@@ -34,7 +37,8 @@ def scenario(mode: str) -> None:
             "-T",
             "a",
             "touch",
-            "/tmp/"
+            # Fixed marker shared with the isolated worker container.
+            "/tmp/"  # noqa: S108
             + {
                 "suppress": "suppress",
                 "commit": "lose-commit",
@@ -49,7 +53,12 @@ def scenario(mode: str) -> None:
     assert (
         volume
         not in command(
-            "docker", "volume", "ls", "-q", "--filter", "name=" + volume
+            "docker",
+            "volume",
+            "ls",
+            "-q",
+            "--filter",
+            "name=" + volume,
         ).splitlines()
     )
     report = test("python", "tests/recovery/phase.py", "end", mode, run)
@@ -64,6 +73,7 @@ def scenario(mode: str) -> None:
 
 
 def main() -> None:
+    """Run the checks for this test environment."""
     print(reports, flush=True)
     dc("config", "-q")
     command("docker", "version")
@@ -87,7 +97,7 @@ def main() -> None:
                 "tests/recovery",
                 "tests/integration",
                 "tests/replay",
-            )
+            ),
         )
         for mode in ("timer", "suppress", "commit", "before", "safe", "review"):
             scenario(mode)

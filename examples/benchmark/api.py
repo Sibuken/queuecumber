@@ -1,9 +1,11 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """One FastAPI server. All three endpoints wait for the real result."""
 
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import FastAPI, Request
 from prefect.client.orchestration import get_client
@@ -17,14 +19,20 @@ from examples.from_prefect.before import shipment_flow as flow
 from examples.from_prefect.job import Receipt, Shipment, quote
 from examples.settings import BenchmarkSettings
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
 
 class Payload(BaseModel):
+    """Validate the benchmark request body."""
+
     order_id: str = Field(min_length=1, max_length=64)
     delay_ms: int = Field(ge=0, le=5000)
 
 
 @asynccontextmanager
-async def lifespan(api: FastAPI):
+async def lifespan(api: FastAPI) -> AsyncIterator[None]:
+    """Open shared resources once per API process."""
     deployment = await flow.ato_deployment(
         name="process",
         work_pool_name="quotes",
@@ -47,6 +55,7 @@ async def run(
     payload: Payload,
     request: Request,
 ) -> Receipt:
+    """Return the same shipment quote through the requested execution engine."""
     job = Shipment(payload.order_id, payload.delay_ms)
     if engine == "direct":
         return await quote(job)
@@ -65,9 +74,12 @@ async def run(
             raise TimeoutError(str(run.id))
         receipt = await run.state.aresult()
         if receipt.pid in (os.getpid(), BenchmarkSettings().worker_pid):
-            raise RuntimeError("Expected a Prefect flow subprocess")
+            msg = "Expected a Prefect flow subprocess"
+            raise RuntimeError(msg)
         return receipt
     handle = await request.app.state.sdk.start(
-        workflow, job, idempotency_key=payload.order_id
+        workflow,
+        job,
+        idempotency_key=payload.order_id,
     )
     return await handle.result(timeout=60)

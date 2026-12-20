@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Generate pip inputs from uv.lock. CI only compares them."""
 
 import argparse
@@ -5,7 +7,8 @@ import subprocess
 from pathlib import Path
 
 
-def main():
+def main() -> None:
+    """Export pinned requirements from uv.lock or check for drift."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
@@ -24,12 +27,13 @@ def main():
                 "--no-header",
                 "--no-annotate",
                 *extra,
-            ]
+            ],
         )
         data = b"# Generated from uv.lock by make locks.\n" + data
         if args.check:
             if not path.exists() or path.read_bytes() != data:
-                raise SystemExit(f"stale {path}, run make locks")
+                msg = f"stale {path}, run make locks"
+                raise SystemExit(msg)
         else:
             path.write_bytes(data)
 

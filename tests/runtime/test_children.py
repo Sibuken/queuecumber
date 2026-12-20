@@ -1,24 +1,32 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Linux process ownership checks, run only in the disposable test container."""
 
 import os
 import subprocess
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tests.support.postgres import call as apply
 from tests.support.postgres import connect
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
-def wait(fn):
+
+def wait[T](fn: Callable[[], T | None]) -> T:
+    """Poll a condition until it succeeds or times out."""
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if result := fn():
             return result
         time.sleep(0.025)
-    raise TimeoutError("child process barrier")
+    msg = "child process barrier"
+    raise TimeoutError(msg)
 
 
-def test_ac206_parent_death_and_reaping():
+def test_ac206_parent_death_and_reaping() -> None:
     env = dict(
         os.environ,
         QUEUECUMBER_BUILD="probe",
@@ -30,15 +38,16 @@ def test_ac206_parent_death_and_reaping():
         subprocess.Popen(["queuecumber", "worker", "start"], env=env) as worker,
     ):
 
-        def children():
+        def children() -> set[int]:
             p = Path(f"/proc/{worker.pid}/task/{worker.pid}/children")
             return {int(pid) for pid in p.read_text().split()}
 
         try:
             sid = wait(
                 lambda: db.execute(
-                    "select id::text from worker_sessions where node='orphan' and ready"
-                ).fetchone()
+                    "select id::text from worker_sessions where node='orphan' "
+                    "and ready",
+                ).fetchone(),
             )[0]
             before = children()
             assert len(before) == 4

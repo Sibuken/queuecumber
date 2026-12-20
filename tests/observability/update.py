@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Host-side fixture. Install a distinct compatible release during a browser session."""
 
 import hashlib
@@ -11,7 +13,8 @@ from tools.publish_ui import install
 
 project = os.environ["QC_PROJECT"]
 if not re.fullmatch("qc[a-f0-9]{32}", project):
-    raise ValueError("isolated project required")
+    msg = "isolated project required"
+    raise ValueError(msg)
 root = Path("reports") / project / "panel"
 command = [
     "docker",
@@ -29,14 +32,16 @@ command = [
     "tests/observability/browser.py",
 ]
 if len(sys.argv) > 1:
-    assert sys.argv[1] in ("gap", "reconnect")
+    if sys.argv[1] not in ("gap", "reconnect"):
+        msg = "Expected gap or reconnect"
+        raise SystemExit(msg)
     subprocess.run([*command, *sys.argv[1:]], check=True)
     sys.exit(0)
 before = subprocess.check_output([*command, "identity"])
 subprocess.run(
     ["npm", "--prefix", "ui", "run", "build"],
     check=True,
-    env=os.environ | dict(VITE_UI_REVISION=os.urandom(8).hex()),
+    env=os.environ | {"VITE_UI_REVISION": os.urandom(8).hex()},
     capture_output=True,
 )
 source = Path("ui/dist")

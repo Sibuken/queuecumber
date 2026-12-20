@@ -57,7 +57,7 @@ extend-exclude = [".agents", "reports", "ui", "target", "spec", "executor_pb2.py
 [tool.pyrefly]
 project-includes = ["python", "examples"]
 # Checked in the isolated FastAPI and Prefect environment by make test-examples.
-project-excludes = ["examples/benchmark/api.py", "examples/benchmark/run.py", "examples/stack.py", "examples/fastapi_sqlalchemy/api.py", "examples/from_prefect/before.py", "examples/.venv/**"]
+project-excludes = ["examples/benchmark/api.py", "examples/benchmark/orders/api.py", "examples/benchmark/orders/deployment.py", "examples/benchmark/orders/run.py", "examples/benchmark/orders/resources.py", "examples/benchmark/run.py", "examples/stack.py", "examples/fastapi_sqlalchemy/api.py", "examples/from_prefect/before.py", "examples/.venv/**"]
 search-path = ["python", "."]
 
 [build-system]
@@ -86,7 +86,95 @@ queuecumber = ["*.pyi", "py.typed"]
 "queuecumber.backends.postgresql.sql" = ["**/*.sql"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I"]
+select = ["ALL"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["queuecumber", "examples", "tests", "tools", "bench"]
+
+[tool.ruff.lint.flake8-copyright]
+notice-rgx = "SPDX-FileCopyrightText: Queuecumber contributors"
+
+[tool.ruff.lint.flake8-type-checking]
+# Handler signatures and settings are resolved at runtime.
+runtime-evaluated-base-classes = [
+    "pydantic.BaseModel",
+    "pydantic_settings.BaseSettings",
+    "queuecumber.settings.Settings",
+    "sqlalchemy.orm.DeclarativeBase",
+]
+runtime-evaluated-decorators = [
+    "examples.application.app.workflow",
+    "examples.application.app.activity",
+    "dispatch.activities.app.workflow",
+    "dispatch.activities.app.activity",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Pytest rewrites assertions. Named test cases document the behavior and
+# compare measured results with literal expectations from their fixtures.
+"tests/**/test_*.py" = ["D103", "PLR2004", "S101"]
+"bench/test_*.py" = ["D103", "PLR2004", "S101"]
+"docs/site/assets/testing/postgres.py" = ["D103", "S101", "S603", "S607", "T201"]
+
+# The integration drivers are executable tests. They check invariants with
+# assertions and print progress or exchange JSON with their test harness.
+# S603 and S607 are limited to drivers that launch the binary under test
+# or installed tools from PATH using argument vectors without a shell.
+"tests/backends/postgres.py" = ["PLR2004", "S101", "S607"]
+"tests/backends/profiles.py" = ["T201"]
+"tests/backends/verify.py" = ["T201"]
+"tests/control/rollout.py" = ["S603", "S607", "T201"]
+"tests/control/test_live.py" = ["S603", "S607"]
+"tests/control/verify.py" = ["T201"]
+"tests/integration/test_storage.py" = ["S607"]
+"tests/observability/browser.py" = ["PLR2004", "S101", "T201"]
+"tests/observability/test_diagnostics.py" = ["S607"]
+"tests/observability/update.py" = ["S101", "S603", "S607"]
+"tests/observability/verify.py" = ["T201"]
+"tests/recovery/phase.py" = ["PLR2004", "S101", "T201"]
+"tests/recovery/test_build.py" = ["S603", "S607"]
+"tests/recovery/test_ipc.py" = ["S607"]
+"tests/recovery/test_sdk.py" = ["S607"]
+"tests/recovery/verify.py" = ["S101", "T201"]
+"tests/release/adapters.py" = ["PLR2004", "S101", "T201"]
+"tests/release/faults.py" = ["PLR2004", "S101", "T201"]
+"tests/release/lab.py" = ["S101", "S603", "T201"]
+"tests/release/pitr.py" = ["S101", "T201"]
+"tests/release/restore.py" = ["S101", "S603", "S607", "T201"]
+"tests/release/rollout.py" = ["PLR2004", "S101", "T201"]
+"tests/runtime/control.py" = ["S101", "T201"]
+"tests/runtime/test_children.py" = ["S607"]
+"tests/runtime/test_resources.py" = ["S603"]
+"tests/runtime/verify.py" = ["PLR2004", "S101", "T201"]
+"tests/scheduling/outage.py" = ["S101", "T201"]
+"tests/scheduling/test_scheduler.py" = ["S607", "T201"]
+"tests/scheduling/verify.py" = ["T201"]
+"tests/support/compose.py" = ["S603", "T201"]
+"tests/workflow/switch.py" = ["S101", "T201"]
+"tests/workflow/test_flow.py" = ["S607", "T201"]
+"tests/workflow/verify.py" = ["S101", "T201"]
+
+# CLI responses, gateway frames, tutorial results and benchmark progress
+# are deliberately written to stdout or stderr.
+"python/queuecumber/cli.py" = ["T201"]
+"python/queuecumber/backends/postgresql/outbox.py" = ["T201"]
+"python/queuecumber/management.py" = ["T201"]
+"python/queuecumber/watcher.py" = ["T201"]
+"examples/hello/*.py" = ["T201"]
+"examples/from_prefect/*.py" = ["T201"]
+"examples/lab/runtime.py" = ["T201"]
+"examples/benchmark/run.py" = ["S607", "T201"]
+"examples/labels.py" = ["T201"]
+"examples/stack.py" = ["S603", "T201"]
+"examples/workloads/demo.py" = ["T201"]
+"bench/cold.py" = ["T201"]
+"bench/load.py" = ["T201"]
+"bench/observers.py" = ["S607", "T201"]
+"bench/recovery.py" = ["T201"]
+"bench/report.py" = ["T201"]
+"bench/verify.py" = ["S603", "T201"]
+"tools/check_contracts.py" = ["T201"]
+"tools/check_package.py" = ["S603"]
+"tools/check_tutorial.py" = ["S603", "S607", "T201"]
+"tools/locks.py" = ["S603", "S607"]
+"tools/supply.py" = ["T201"]

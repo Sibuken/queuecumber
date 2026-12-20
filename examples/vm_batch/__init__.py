@@ -1,8 +1,11 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Small workflows used by the PostgreSQL acceptance suite."""
 
 import asyncio
 from dataclasses import dataclass
 
+from examples.lab.fakecloud import open_cloud
 from queuecumber import (
     ActivityContext,
     ActivityError,
@@ -19,11 +22,14 @@ app = App("cloud")
 
 @dataclass(frozen=True)
 class Approval:
+    """Identify the approved project."""
+
     project: str
 
 
 @app.activity(name="release", idempotent=True)
 async def release(value: str) -> str:
+    """Release the reservation for a failed operation."""
     return value
 
 
@@ -32,18 +38,21 @@ async def release(value: str) -> str:
     idempotent=True,
     retry=RetryPolicy(max_attempts=2, initial_delay_ms=10, jitter="full"),
 )
-async def delete(ctx: ActivityContext, value: str) -> str:
+async def delete(_ctx: ActivityContext, value: str) -> str:
+    """Delete the provisioned resource during compensation."""
     if value == "stop":
-        raise TemporaryFailure()
+        raise TemporaryFailure
     return value
 
 
 @app.activity(name="provision", attempt_timeout=2, heartbeat_timeout=0.5)
 async def provision(ctx: ActivityContext, value: str) -> str:
+    """Simulate a provider operation and report progress."""
     if value == "review":
-        raise UnknownEffect()
+        raise UnknownEffect
     if value == "fail":
-        raise ActivityError("REFUSED")
+        msg = "REFUSED"
+        raise ActivityError(msg)
     if value == "silent":
         await asyncio.sleep(4)
     for _ in range(40 if value in ("long", "cancel") else 7):
@@ -56,26 +65,29 @@ async def provision(ctx: ActivityContext, value: str) -> str:
 
 @app.workflow(name="vm", signals=(Approval,))
 async def vm(ctx: WorkflowContext, x: str) -> str:
+    """Process one virtual machine request."""
     if x == "bad":
-        raise ValueError()
+        raise ValueError
     if x == "wait":
         return (await ctx.wait_signal(Approval)).project
     if x == "review":
         return await provision(x)
     if x == "rollback":
         ctx.defer(release, x)
-        raise ValueError()
+        raise ValueError
     return x
 
 
 @app.workflow(name="batch")
 async def batch(ctx: WorkflowContext, x: list[str]) -> list[str]:
+    """Collect results from a bounded group of child workflows."""
     rows = await ctx.gather(*(vm(v) for v in x), concurrency=10)
     return [str(row.result) if row.error is None else "failed" for row in rows]
 
 
 @app.workflow(name="spawn")
 async def spawn(ctx: WorkflowContext, x: str) -> str:
+    """Start a child and optionally await its result."""
     handle = await ctx.spawn(vm(x))
     if x == "wait":
         return "done"
@@ -83,7 +95,8 @@ async def spawn(ctx: WorkflowContext, x: str) -> str:
 
 
 @app.workflow(name="approval", signals=(Approval,))
-async def approval(ctx: WorkflowContext, x: str) -> str:
+async def approval(ctx: WorkflowContext, _x: str) -> str:
+    """Wait for a project approval with a deadline."""
     try:
         return (await ctx.wait_signal(Approval, timeout=60)).project
     except TimeoutError:
@@ -92,6 +105,7 @@ async def approval(ctx: WorkflowContext, x: str) -> str:
 
 @app.workflow(name="saga")
 async def saga(ctx: WorkflowContext, x: str) -> str:
+    """Exercise compensation order and failure policies."""
     ctx.defer(release, x)
     if x == "continue":
         ctx.defer(delete, "stop", on_failure=OnFailure.CONTINUE)
@@ -111,14 +125,14 @@ async def saga(ctx: WorkflowContext, x: str) -> str:
     workflow_timeout=1200,
 )
 async def sync(ctx: WorkflowContext, x: str) -> str:
+    """Synchronize a resource under a deduplication key."""
     await ctx.now()
     return await provision(x)
 
 
 @app.activity(name="create", idempotent=True)
 async def create(ctx: ActivityContext, value: str) -> str:
-    from examples.lab.fakecloud import open_cloud
-
+    """Record an order and its workflow start together."""
     async with open_cloud() as cloud:
         return await cloud.create_snapshot(value, ctx.effect_id)
 
@@ -129,15 +143,15 @@ async def create(ctx: ActivityContext, value: str) -> str:
     retry=RetryPolicy(max_attempts=2, initial_delay_ms=60000, max_delay_ms=60000),
 )
 async def check(value: str) -> str:
-    from examples.lab.fakecloud import open_cloud
-
+    """Check the expected result or request a retry."""
     async with open_cloud() as cloud:
         if await cloud.get_snapshot_status(value) != "available":
-            raise TemporaryFailure()
+            raise TemporaryFailure
         return value
 
 
 @app.workflow(name="switch", workflow_timeout=1200)
 async def switch(ctx: WorkflowContext, x: str) -> str:
+    """Wait for snapshot readiness before switching."""
     await ctx.now()
     return await check(await create(x))

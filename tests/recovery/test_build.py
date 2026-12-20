@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Check the CLI version, import isolation and bundled operator SQL."""
+
 import subprocess
 import sys
 import tomllib
@@ -30,17 +34,23 @@ import queuecumber
     )
 
 
-def test_operator_sql_is_bundled(tmp_path):
+def test_operator_sql_is_bundled(tmp_path: Path) -> None:
     for name, marker in [
         ("roles", "create role qc_worker"),
         ("queue-waits", "BEGIN READ ONLY"),
         ("queue-locks", "pg_catalog.pg_locks"),
     ]:
         sql = subprocess.check_output(
-            ["queuecumber", "db", "sql", name], cwd=tmp_path, text=True
+            ["queuecumber", "db", "sql", name],
+            cwd=tmp_path,
+            text=True,
         )
         assert marker in sql
     rejected = subprocess.run(
-        ["queuecumber", "db", "sql", "../roles.sql"], cwd=tmp_path, capture_output=True
+        ["queuecumber", "db", "sql", "../roles.sql"],
+        check=False,
+        cwd=tmp_path,
+        capture_output=True,
     )
-    assert rejected.returncode and not rejected.stdout
+    assert rejected.returncode
+    assert not rejected.stdout

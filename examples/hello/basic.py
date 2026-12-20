@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """One local activation. No database or worker is needed."""
 
 import asyncio
@@ -8,11 +10,13 @@ app = App("cloud")
 
 
 @app.workflow(name="demo.label.v1")
-async def label(ctx: WorkflowContext, order: str) -> str:
+async def label(_ctx: WorkflowContext, order: str) -> str:
+    """Format a printable order label."""
     return f"READY / {order}"
 
 
 async def main() -> None:
+    """Run the example with its configured dependencies."""
     result = await activate(label, "BOX-17", [], "local")
     print(result["success"])
 

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """PostgreSQL fault controls for the shared AC-801 tests."""
 
 import os
@@ -5,6 +7,8 @@ import subprocess
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING, Self
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -16,29 +20,38 @@ from tests.support.queries import events, one, status
 from .capabilities import Capabilities
 from .catalog import app, echo
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
 
 class Postgres:
+    """Drive the PostgreSQL profile through the backend contract."""
+
     capabilities = Capabilities(
         "postgres",
         "PostgreSQL 15",
         "LISTEN/NOTIFY",
-        True,
-        (
+        shared_sql_session=True,
+        limits=(
             "Notifications are transient. Recovery reads durable commands.",
             "AsyncSession must use the same database as the journal.",
         ),
     )
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
+        """Acquire resources for this test environment."""
         if os.getenv("QC_BACKEND_LAB") != "postgres":
-            raise RuntimeError("Run make test-backends in a disposable project")
+            msg = "Run make test-backends in a disposable project"
+            raise RuntimeError(msg)
         self.db = connect()
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
+        """Release the test environment after execution."""
         self.db.close()
 
-    def start(self, workflow, key=None):
+    def start(self, workflow: str, key: str | None = None) -> str:
+        """Submit work to the test deployment."""
         return call(
             self.db,
             "start",
@@ -50,50 +63,62 @@ class Postgres:
             input="item",
         )
 
-    def claim(self, pool="workflow"):
+    def claim(self, pool: str = "workflow") -> dict:
+        """Claim the next eligible command."""
         return claim(self.db, session(self.db), pool)
 
-    def finish(self, job, **out):
+    def finish(self, job: dict, **out: object) -> str:
+        """Complete the claimed attempt."""
         return finish(self.db, job, **out)["status"]
 
-    def renew(self, job):
+    def renew(self, job: dict) -> bool:
+        """Extend the current lease."""
         return call(self.db, "renew", session=job["session"], token=job["token"])
 
-    def expire(self, job):
+    def expire(self, job: dict) -> None:
+        """Force a lease past its deadline."""
         result = self.db.execute(
             "update attempts set lease_until=clock_timestamp() where attempt_id=%s",
             (job["token"]["attempt_id"],),
         )
         assert result.rowcount == 1
 
-    def tick(self):
+    def tick(self) -> None:
+        """Advance the scheduler once."""
         call(self.db, "tick")
 
-    def fire_timer(self, run):
+    def fire_timer(self, run: str) -> None:
+        """Make the recorded timer eligible."""
         result = self.db.execute(
-            "update timers set due_at=clock_timestamp() where run_id=%s and state='ARMED'",
+            "update timers set due_at=clock_timestamp() where run_id=%s and "
+            "state='ARMED'",
             (run,),
         )
         assert result.rowcount == 1
         self.tick()
 
-    def events(self, run):
+    def events(self, run: str) -> list:
+        """Read the ordered workflow history."""
         return [event["event"] for event in events(self.db, run)]
 
-    def status(self, run):
+    def status(self, run: str) -> str:
+        """Read the status of a run."""
         return status(self.db, run)
 
-    def ready(self, run):
+    def ready(self, run: str) -> int:
+        """Count eligible commands."""
         return one(
             self.db,
             "select count(*) from commands where run_id=%s and state='READY'",
             run,
         )
 
-    def attempts(self, run):
+    def attempts(self, run: str) -> int:
+        """Count attempts for a run."""
         return one(self.db, "select count(*) from attempts where run_id=%s", run)
 
-    def resolve(self, run, decision):
+    def resolve(self, run: str, decision: object) -> object:
+        """Record a decision on the uncertain operation."""
         return call(
             self.db,
             "resolve",
@@ -107,15 +132,19 @@ class Postgres:
             tenant="lab",
         )
 
-    async def transactional_start(self, *, commit):
+    async def transactional_start(self, *, commit: bool) -> bool:
+        """Exercise submission in a caller-owned transaction."""
         dsn = os.environ["QUEUECUMBER_LISTEN_DSN"].replace(
-            "postgresql:", "postgresql+psycopg:"
+            "postgresql:",
+            "postgresql+psycopg:",
         )
         engine = create_async_engine(dsn)
         try:
             async with AsyncSession(engine) as tx:
                 handle = await Client(app, "cloud", "lab", engine).start(
-                    echo, "item", session=tx
+                    echo,
+                    "item",
+                    session=tx,
                 )
                 assert self.ready(handle.run_id) == 0
                 if commit:
@@ -126,7 +155,8 @@ class Postgres:
         finally:
             await engine.dispose()
 
-    def wait(self, predicate):
+    def wait(self, predicate: Callable) -> None:
+        """Poll a condition until it succeeds or times out."""
         end = time.monotonic() + 15
         while time.monotonic() < end and self.process.poll() is None:
             if predicate():
@@ -135,10 +165,15 @@ class Postgres:
         raise AssertionError(self.log.read_text()[-1500:])
 
     @contextmanager
-    def worker(self):
+    def worker(self) -> Iterator:
+        """Run a worker for the scope of the test."""
         node = str(uuid4())
-        self.log = Path(f"/tmp/backend-{node}.log")
-        with self.log.open("w") as log:
+        with NamedTemporaryFile(
+            mode="w",
+            prefix=f"backend-{node}-",
+            suffix=".log",
+        ) as log:
+            self.log = Path(log.name)
             self.process = subprocess.Popen(
                 ["queuecumber", "worker", "start"],
                 env=os.environ | {"NODE": node},
@@ -154,7 +189,7 @@ class Postgres:
                             "select exists(select from worker_sessions where node=%s)",
                             node,
                         )
-                    )
+                    ),
                 )
                 yield
             finally:
@@ -166,14 +201,18 @@ class Postgres:
                     self.process.wait()
                     raise
 
-    def wait_completed(self, run):
+    def wait_completed(self, run: str) -> None:
+        """Wait for the run to reach a terminal state."""
         self.wait(lambda: self.status(run) == "SUCCEEDED")
 
-    def notify_twice(self, run):
+    def notify_twice(self, _run: str) -> None:
         # Separate commits prevent PostgreSQL coalescing identical notifications.
+        """Send duplicate wake-up notifications."""
         for _ in range(2):
             before = self.log.read_text().splitlines().count("notified")
             self.db.execute("notify queuecumber_ready")
             self.wait(
-                lambda: self.log.read_text().splitlines().count("notified") > before
+                lambda before=before: (
+                    self.log.read_text().splitlines().count("notified") > before
+                ),
             )

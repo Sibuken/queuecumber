@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Resolve a trusted deployment setting once, separately from client imports."""
 
 from functools import cache
@@ -17,17 +19,21 @@ _EXAMPLES = {
 
 
 def load_app(target: str) -> App:
+    """Import a trusted application registry by module and attribute."""
     module, _, attribute = _EXAMPLES.get(target, target).partition(":")
     if not attribute.isidentifier() or not all(
         part.isidentifier() for part in module.split(".")
     ):
-        raise ValueError("QUEUECUMBER_APP must be module:attribute or an example name")
+        msg = "QUEUECUMBER_APP must be module:attribute or an example name"
+        raise ValueError(msg)
     application = getattr(import_module(module), attribute)
     if not isinstance(application, App):
-        raise TypeError("QUEUECUMBER_APP must reference a queuecumber.App")
+        msg = "QUEUECUMBER_APP must reference a queuecumber.App"
+        raise TypeError(msg)
     return application
 
 
 @cache
 def get_app() -> App:
+    """Resolve the configured application registry."""
     return load_app(application_settings().app)

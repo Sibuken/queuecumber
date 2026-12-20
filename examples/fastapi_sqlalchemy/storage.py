@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Business data shared by the API and the warehouse activity."""
 
 from sqlalchemy import Column, ForeignKey, Integer, MetaData, Table, Text
@@ -21,8 +23,9 @@ packing_slips = Table(
 
 
 def business_engine() -> AsyncEngine:
+    """Open the application database independently of the journal."""
     return create_async_engine(
         BusinessSettings()
         .dsn.get_secret_value()
-        .replace("postgresql://", "postgresql+psycopg://")
+        .replace("postgresql://", "postgresql+psycopg://"),
     )

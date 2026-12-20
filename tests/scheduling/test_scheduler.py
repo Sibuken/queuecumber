@@ -1,27 +1,46 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Exercise routing, rate limits and recurring starts in PostgreSQL."""
+
+import os
+import subprocess
+import time
 from collections import Counter
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
+from sqlalchemy.ext.asyncio import create_async_engine
 
-from examples.scheduler import batch
-from queuecumber import activate
+from examples.scheduler import Request, app, batch, make_disk, normal, reject
+from queuecumber import Client, activate
+from queuecumber.scheduling import schedule_definition
 from tests.support.postgres import call, claim, connect, finish, race, session
 from tests.support.queries import children, one, status
+from tests.support.runtime import op
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 
 @pytest.fixture
-def db():
+def db() -> Iterator[psycopg.Connection]:
+    """Open the test journal."""
     with connect() as db:
         db.execute(
-            "truncate runs,request_keys,worker_sessions,turns,buckets,activations cascade"
+            "truncate runs,request_keys,worker_sessions,turns,buckets,"
+            "activations cascade",
         )
         db.execute("delete from schedules where owner='api'")
         db.execute("update deployments set build='001',generation=1")
         yield db
 
 
-def submit(db, h, x):
+def submit(db: psycopg.Connection, h: str, x: object) -> str:
+    """Submit a workflow to the test journal."""
     return call(
         db,
         "start",
@@ -34,12 +53,13 @@ def submit(db, h, x):
     )
 
 
-def test_ac401_routing(db):
+def test_ac401_routing(db: psycopg.Connection) -> None:
     r = submit(db, "gpu", "a")
     sid = session(db)
     assert not claim(db, sid)
     assert db.execute(
-        "select queue,version,reason from waiting_commands where run_id=%s", (r,)
+        "select queue,version,reason from waiting_commands where run_id=%s",
+        (r,),
     ).fetchone() == ("gpu", "2", "SLEEPING_POOL")
     db.execute("update worker_sessions set queue='gpu',build='old'")
     assert one(db, "select reason from waiting_commands") == "UNAVAILABLE_BUILD"
@@ -51,8 +71,8 @@ def test_ac401_routing(db):
     print("gpu version 2 routed")
 
 
-def test_ac402_lock(db):
-    x = dict(project="p", disk="d")
+def test_ac402_lock(db: psycopg.Connection) -> None:
+    x = {"project": "p", "disk": "d"}
     r = submit(db, "reject", x)
     with pytest.raises(psycopg.Error):
         submit(db, "reject", x)
@@ -65,9 +85,9 @@ def test_ac402_lock(db):
     assert claim(db, sid)["token"]["run_id"] == w
 
 
-async def test_ac402_quota(db):
+async def test_ac402_quota(db: psycopg.Connection) -> None:
     sid = session(db)
-    inputs = [dict(project="p", disk=str(i)) for i in range(10)]
+    inputs = [{"project": "p", "disk": str(i)} for i in range(10)]
     parents = [submit(db, "batch", inputs) for _ in range(2)]
     for r in parents:
         j = claim(db, sid)
@@ -78,14 +98,18 @@ async def test_ac402_quota(db):
     jobs.extend(j for j in more if j)
     assert len(jobs) == 10
     for j in jobs[:3]:
-        finish(db, j, command=dict(step_id="s1", handler="make_disk", input=j["input"]))
+        finish(
+            db,
+            j,
+            command={"step_id": "s1", "handler": "make_disk", "input": j["input"]},
+        )
         finish(db, claim(db, sid, "async_io"), unknown="lost")
         assert status(db, j["token"]["run_id"]) == "NEEDS_REVIEW"
     for r in parents:
         assert sum(status(db, z) != "QUEUED" for z in children(db, r)) <= 6
     submit(db, "vm", inputs[0])
     assert not claim(db, session(db))
-    other = submit(db, "vm", dict(project="q", disk="one"))
+    other = submit(db, "vm", {"project": "q", "disk": "one"})
     assert claim(db, sid)["token"]["run_id"] == other
     z = jobs[0]["token"]["run_id"]
     call(
@@ -108,10 +132,15 @@ async def test_ac402_quota(db):
     print("10 reserved including 3 reviews, independent project admitted")
 
 
-def test_ac403_weights(db):
+def test_ac403_weights(db: psycopg.Connection) -> None:
     for h, n in [("high", 900), ("normal", 1000), ("low", 150)]:
         db.execute(
-            """select queuecumber.apply('start',jsonb_build_object('workflow',%s::text,'input','p','run',gen_random_uuid(),'namespace','cloud','tenant','t','key',gen_random_uuid())) from generate_series(1,%s)""",
+            """
+                select queuecumber.apply('start',jsonb_build_object('workflow',
+                    %s::text,'input','p','run',gen_random_uuid(),'namespace',
+                    'cloud','tenant','t','key',gen_random_uuid())) from
+                    generate_series(1,%s)
+                """,
             (h, n),
         )
     submit(db, "normal", "q")
@@ -125,16 +154,16 @@ def test_ac403_weights(db):
         if j["input"] == "q":
             small = i
         finish(db, j, success="ok")
-    assert counts == dict(high=800, normal=300, low=100) and small < 12
+    assert counts == {"high": 800, "normal": 300, "low": 100}
+    assert small < 12
     print("serial", counts, "small", small + 1)
 
-    def take(conn):
+    def take(conn: psycopg.Connection) -> object:
         s = session(conn)
         result = []
         for i in range(60):
             if i == 30:
                 s = session(conn)
-            import time
 
             deadline = time.monotonic() + 3
             while not (j := claim(conn, s)):
@@ -145,67 +174,74 @@ def test_ac403_weights(db):
         return result
 
     a, b = race(take, take)
-    assert Counter(a + b) == dict(high=80, normal=30, low=10)
+    assert Counter(a + b) == {"high": 80, "normal": 30, "low": 10}
     db.execute(
-        "update commands set due_at='infinity' where priority<>1 and state='READY'"
+        "update commands set due_at='infinity' where priority<>1 and state='READY'",
     )
     assert claim(db, sid)["handler"] == "normal"
     print("parallel", Counter(a + b))
 
 
-def test_ac404_permit(db):
+def test_ac404_permit(db: psycopg.Connection) -> None:
     sid = session(db)
     submit(db, "limited", "p")
-    finish(db, claim(db, sid), command=dict(step_id="s1", handler="call", input="p"))
-    j = claim(db, sid, "async_io")
-    data = dict(
-        session=sid, token=j["token"], policy="nova", key="p", correlation=str(uuid4())
+    finish(
+        db,
+        claim(db, sid),
+        command={"step_id": "s1", "handler": "call", "input": "p"},
     )
+    j = claim(db, sid, "async_io")
+    data = {
+        "session": sid,
+        "token": j["token"],
+        "policy": "nova",
+        "key": "p",
+        "correlation": str(uuid4()),
+    }
     for _ in range(2):
         assert call(db, "permit", **data) == 0
     assert one(db, "select count(*) from permits where charged") == 1
     with pytest.raises(psycopg.Error):
-        call(db, "permit", **(data | dict(key="q")))
-    assert call(db, "permit", **(data | dict(correlation=str(uuid4())))) == 0
+        call(db, "permit", **(data | {"key": "q"}))
+    assert call(db, "permit", **(data | {"correlation": str(uuid4())})) == 0
     assert one(db, "select count(*) from permits where charged") == 2
     db.execute("update buckets set balance=0")
     db.execute("update attempts set attempt_deadline=clock_timestamp()+interval '1 ms'")
-    assert call(db, "permit", **(data | dict(correlation=str(uuid4())))) == -1
+    assert call(db, "permit", **(data | {"correlation": str(uuid4())})) == -1
 
 
-def test_ac404_workers(db):
-    import os
-    import subprocess
-    import time
+def _until_ready(fn: Callable) -> None:
+    end = time.monotonic() + 25
+    while time.monotonic() < end:
+        if fn():
+            return
+        time.sleep(0.05)
+    raise TimeoutError
 
+
+def test_ac404_workers(db: psycopg.Connection) -> None:
     workers = []
     try:
-        for i in range(3):
-            workers.append(
-                subprocess.Popen(
-                    ["queuecumber", "worker", "start"],
-                    env={
-                        **os.environ,
-                        "QUEUECUMBER_HTTP": "127.0.0.1:0",
-                        "NODE": str(i),
-                    },
-                    stdout=subprocess.DEVNULL,
-                )
+        workers.extend(
+            subprocess.Popen(
+                ["queuecumber", "worker", "start"],
+                env={
+                    **os.environ,
+                    "QUEUECUMBER_HTTP": "127.0.0.1:0",
+                    "NODE": str(i),
+                },
+                stdout=subprocess.DEVNULL,
             )
+            for i in range(3)
+        )
 
-        def until(fn):
-            end = time.monotonic() + 25
-            while time.monotonic() < end:
-                if fn():
-                    return
-                time.sleep(0.05)
-            raise TimeoutError()
-
-        until(lambda: one(db, "select count(*) from worker_sessions where ready") == 3)
+        _until_ready(
+            lambda: one(db, "select count(*) from worker_sessions where ready") == 3,
+        )
         for _ in range(12):
             submit(db, "limited", "shared")
-        until(
-            lambda: one(db, "select count(*) from runs where status='SUCCEEDED'") == 12
+        _until_ready(
+            lambda: one(db, "select count(*) from runs where status='SUCCEEDED'") == 12,
         )
         assert (
             one(db, "select count(distinct session_id) from attempts where step_id<>''")
@@ -215,7 +251,7 @@ def test_ac404_workers(db):
         times = [
             r[0]
             for r in db.execute(
-                "select granted_at from permits where charged order by granted_at"
+                "select granted_at from permits where charged order by granted_at",
             )
         ]
         assert len(times) == 36
@@ -240,15 +276,16 @@ def test_ac404_workers(db):
                 w.wait()
 
 
-def test_ac405_dst(db):
-    def cron(expr, base):
+def test_ac405_dst(db: psycopg.Connection) -> None:
+    def cron(expr: str, base: str) -> str:
         return str(
             one(
                 db,
-                "select cron_time(jsonb_build_object('zone','America/New_York','fields',cron_spec(%s)),%s,1)",
+                "select cron_time(jsonb_build_object('zone','America/New_York',"
+                "'fields',cron_spec(%s)),%s,1)",
                 expr,
                 base,
-            )
+            ),
         )
 
     assert cron("30 2 * * *", "2026-03-08 00:00Z").startswith("2026-03-09 06:30")
@@ -260,35 +297,32 @@ def test_ac405_dst(db):
         one(db, "select cron_spec('bad')")
 
 
-def schedule(db, name, **opts):
-    from datetime import datetime
-
-    from examples.scheduler import normal
-    from queuecumber.scheduling import schedule_definition
-
-    config = dict(interval=300, start=datetime.fromisoformat("2026-01-01T10:05:00Z"))
+def schedule(db: psycopg.Connection, name: str, **opts: object) -> str:
+    """Install a test schedule."""
+    config = {"interval": 300, "start": datetime.fromisoformat("2026-01-01T10:05:00Z")}
     d = schedule_definition(name, normal, "s", tenant="t", **(config | opts))
     return call(db, "schedule", name=name, namespace="cloud", tenant="t", definition=d)
 
 
-def tick_at(db, when):
+def tick_at(db: psycopg.Connection, when: str) -> None:
+    """Run the scheduler at a controlled instant."""
     db.execute("select schedule_tick(%s)", ("2026-01-01 " + when + "Z",))
 
 
-def test_ac405_owner(db):
-    from psycopg.types.json import Jsonb
-
-    from examples.scheduler import app
-    from tests.support.runtime import op
-
+def test_ac405_owner(db: psycopg.Connection) -> None:
     old = app.schedules["hourly"]
     call(
-        db, "pause_schedule", namespace="cloud", tenant="t", name="hourly", paused=True
+        db,
+        "pause_schedule",
+        namespace="cloud",
+        tenant="t",
+        name="hourly",
+        paused=True,
     )
     schedule(db, "manual")
     with pytest.raises(psycopg.Error):
         schedule(db, "hourly")
-    updated = old | dict(interval_ms=7200000)
+    updated = old | {"interval_ms": 7200000}
     db.execute("select publish_schedule(%s,'B')", (Jsonb(updated),))
     sid = str(uuid4())
     op(
@@ -297,7 +331,7 @@ def test_ac405_owner(db):
         session=sid,
         build="B",
         node="b",
-        slots=dict(workflow=1, async_io=1, isolated=1),
+        slots={"workflow": 1, "async_io": 1, "isolated": 1},
         ready=True,
     )
 
@@ -307,29 +341,28 @@ def test_ac405_owner(db):
         session=str(uuid4()),
         build="B",
         queue="gpu",
-        slots=dict(workflow=1),
+        slots={"workflow": 1},
         ready=True,
     )
 
-    def activate_b(c):
+    def activate_b(c: psycopg.Connection) -> object:
         return op(c, "activate", group="cloud", build="B", generation=1, key="b")
 
-    def publish_a(c):
+    def publish_a(c: psycopg.Connection) -> None:
         c.execute("select publish_schedule(%s,'001')", (Jsonb(old),))
 
     race(activate_b, publish_a)
     publish_a(db)
     assert db.execute(
-        "select build,paused,definition->>'interval_ms' from schedules where name='hourly'"
+        "select build,paused,definition->>'interval_ms' from schedules where "
+        "name='hourly'",
     ).fetchone() == ("B", True, "7200000")
     assert one(db, "select owner from schedules where name='manual'") == "api"
     race(lambda c: tick_at(c, "10:17"), lambda c: tick_at(c, "10:17"))
     assert one(db, "select count(*) from schedule_slots") == 1
 
 
-def test_ac406_latest(db):
-    from datetime import datetime
-
+def test_ac406_latest(db: psycopg.Connection) -> None:
     schedule(db, "latest", start=datetime.fromisoformat("2026-01-01T10:00:00Z"))
     tick_at(db, "10:00")
     r = one(db, "select run_id::text from schedule_slots")
@@ -344,16 +377,15 @@ def test_ac406_latest(db):
     assert (
         one(
             db,
-            "select count(*) from schedule_slots join runs using(run_id) where scheduled_at_utc::time='10:20' and eligible_at::time='10:22'",
+            "select count(*) from schedule_slots join runs using(run_id) where "
+            "scheduled_at_utc::time='10:20' and eligible_at::time='10:22'",
         )
         == 1
     )
     print("latest 10:20 eligible 10:22")
 
 
-def test_ac406_policies(db):
-    from datetime import datetime
-
+def test_ac406_policies(db: psycopg.Connection) -> None:
     schedule(db, "skip", misfire="SKIP")
     schedule(db, "merge")
     schedule(db, "catch", misfire="CATCH_UP", catch_up=2, overlap="PARALLEL")
@@ -368,28 +400,27 @@ def test_ac406_policies(db):
     schedule(db, "cron", interval=None, cron="*/5 * * * *")
     tick_at(db, "10:17")
     assert dict(
-        db.execute("select name,count(*) from schedule_slots group by name").fetchall()
-    ) == dict(merge=1, catch=2, once=1, busy=1, cron=1)
+        db.execute("select name,count(*) from schedule_slots group by name").fetchall(),
+    ) == {"merge": 1, "catch": 2, "once": 1, "busy": 1, "cron": 1}
     assert one(db, "select merged from schedules where name='merge'") == 2
     assert one(
         db,
-        "select min(scheduled_at_utc)::time='10:10' from schedule_slots where name='catch'",
+        "select min(scheduled_at_utc)::time='10:10' from schedule_slots where "
+        "name='catch'",
     )
     tick_at(db, "10:20")
     assert one(db, "select skipped from schedules where name='busy'") == 1
     assert one(db, "select count(*) from schedule_slots where name='skip'") == 1
 
 
-def test_ac402_switch(db):
-    from tests.support.runtime import op
-
-    x = dict(project="p", disk="review")
+def test_ac402_switch(db: psycopg.Connection) -> None:
+    x = {"project": "p", "disk": "review"}
     old = session(db)
     for _ in range(11):
         submit(db, "vm", x)
     jobs = [claim(db, old) for _ in range(10)]
     for j in jobs[:3]:
-        finish(db, j, command=dict(step_id="s1", handler="make_disk", input=x))
+        finish(db, j, command={"step_id": "s1", "handler": "make_disk", "input": x})
         finish(db, claim(db, old, "async_io"), unknown="lost")
     new = str(uuid4())
     op(
@@ -398,10 +429,10 @@ def test_ac402_switch(db):
         session=new,
         build="next",
         node="B",
-        slots=dict(workflow=1, async_io=1, isolated=1),
+        slots={"workflow": 1, "async_io": 1, "isolated": 1},
         ready=True,
     )
-    req = dict(group="cloud", build="next", generation=1, key="switch")
+    req = {"group": "cloud", "build": "next", "generation": 1, "key": "switch"}
     with pytest.raises(psycopg.Error):
         op(db, "activate", **req)
     op(
@@ -410,54 +441,53 @@ def test_ac402_switch(db):
         session=str(uuid4()),
         build="next",
         queue="gpu",
-        slots=dict(workflow=1),
+        slots={"workflow": 1},
         ready=True,
     )
     assert op(db, "activate", **req) == 2
-    assert not claim(db, old) and not claim(db, new)
+    assert not claim(db, old)
+    assert not claim(db, new)
     finish(db, jobs[-1], success="ok")
     assert claim(db, new)["handler"] == "vm"
     assert one(db, "select count(*) from reservations") == 10
     assert (
         one(
             db,
-            "select count(*) from reservations join runs using(run_id) where status='NEEDS_REVIEW'",
+            "select count(*) from reservations join runs using(run_id) where "
+            "status='NEEDS_REVIEW'",
         )
         == 3
     )
 
 
-def test_ac404_wait_replay(db):
+def test_ac404_wait_replay(db: psycopg.Connection) -> None:
     sid = session(db)
     submit(db, "limited", "p")
-    finish(db, claim(db, sid), command=dict(step_id="s1", handler="call", input="p"))
-    j = claim(db, sid, "async_io")
-    data = dict(
-        session=sid,
-        token=j["token"],
-        policy="nova",
-        key="other",
-        correlation=str(uuid4()),
+    finish(
+        db,
+        claim(db, sid),
+        command={"step_id": "s1", "handler": "call", "input": "p"},
     )
+    j = claim(db, sid, "async_io")
+    data = {
+        "session": sid,
+        "token": j["token"],
+        "policy": "nova",
+        "key": "other",
+        "correlation": str(uuid4()),
+    }
     db.execute("insert into buckets values('cloud','nova','other',0,clock_timestamp())")
     assert call(db, "permit", **data) > 0
     with pytest.raises(psycopg.Error):
-        call(db, "permit", **(data | dict(key="changed")))
+        call(db, "permit", **(data | {"key": "changed"}))
 
 
-async def test_ac405_client(db):
-    import os
-    from datetime import UTC, datetime, timedelta
-
-    from sqlalchemy.ext.asyncio import create_async_engine
-
-    from examples.scheduler import app, normal
-    from queuecumber import Client
-
+async def test_ac405_client(db: psycopg.Connection) -> None:
     engine = create_async_engine(
         os.environ["QUEUECUMBER_LISTEN_DSN"].replace(
-            "postgresql://", "postgresql+psycopg://"
-        )
+            "postgresql://",
+            "postgresql+psycopg://",
+        ),
     )
     try:
         c = Client(app, "cloud", "t", engine)
@@ -471,26 +501,25 @@ async def test_ac405_client(db):
         assert await c.pause_schedule("night")
         call(db, "tick")
         assert not one(db, "select count(*) from schedule_slots where name='night'")
-        assert await c.pause_schedule("night", False)
+        assert await c.pause_schedule("night", paused=False)
         assert one(db, "select next_at>now() from schedules where name='night'")
     finally:
         await engine.dispose()
 
 
-def test_ac402_compensation(db):
+def test_ac402_compensation(db: psycopg.Connection) -> None:
     sid = session(db)
-    x = dict(project="disk", disk="unknown")
+    x = {"project": "disk", "disk": "unknown"}
     r = submit(db, "vm", x)
-    from examples.scheduler import make_disk
 
-    defer = dict(
-        kind="defer_compensation",
-        step_id="s1",
-        handler=make_disk.name,
-        registration=make_disk.registration,
-        input=x,
-        on_failure="STOP",
-    )
+    defer = {
+        "kind": "defer_compensation",
+        "step_id": "s1",
+        "handler": make_disk.name,
+        "registration": make_disk.registration,
+        "input": x,
+        "on_failure": "STOP",
+    }
     finish(db, claim(db, sid), deferred=[defer], failure="initial")
     j = claim(db, sid, "async_io")
     finish(db, j, unknown="disconnect")
@@ -512,16 +541,19 @@ def test_ac402_compensation(db):
     assert not one(db, "select count(*) from reservations where run_id=%s", r)
 
 
-def test_ac404_retry(db):
+def test_ac404_retry(db: psycopg.Connection) -> None:
     sid = session(db)
     r = submit(db, "limited", "budget")
     finish(
-        db, claim(db, sid), command=dict(step_id="s1", handler="call", input="budget")
+        db,
+        claim(db, sid),
+        command={"step_id": "s1", "handler": "call", "input": "budget"},
     )
     j = claim(db, sid, "async_io")
     finish(db, j, failure="temporary", retryable=True)
     db.execute(
-        "update commands set due_at=now() where run_id=%s and state='READY'", (r,)
+        "update commands set due_at=now() where run_id=%s and state='READY'",
+        (r,),
     )
     db.execute("update buckets set balance=0,updated=now()+interval '1 second'")
     assert not claim(db, sid, "async_io")
@@ -534,33 +566,34 @@ def test_ac404_retry(db):
     assert one(db, "select count(*) from permits where charged") == 2
 
 
-def test_ac402_reject_isolated(db):
-    from examples.scheduler import reject
-
-    x = dict(project="p", disk="busy")
+def test_ac402_reject_isolated(db: psycopg.Connection) -> None:
+    x = {"project": "p", "disk": "busy"}
     submit(db, "reject", x)
     sid = session(db)
     claim(db, sid)
     parent = submit(db, "batch", [x])
-    branch = dict(
-        step_id="s1/b0", handler="reject", registration=reject.registration, input=x
-    )
+    branch = {
+        "step_id": "s1/b0",
+        "handler": "reject",
+        "registration": reject.registration,
+        "input": x,
+    }
     finish(
         db,
         claim(db, sid),
-        command=dict(kind="gather", step_id="s1", concurrency=1, branches=[branch]),
+        command={
+            "kind": "gather",
+            "step_id": "s1",
+            "concurrency": 1,
+            "branches": [branch],
+        },
     )
     call(db, "tick")
     assert status(db, children(db, parent)[0]) == "FAILED"
 
 
-def test_ac406_reject_isolated(db):
-    from datetime import datetime
-
-    from examples.scheduler import Request, reject
-    from queuecumber.scheduling import schedule_definition
-
-    submit(db, "reject", dict(project="p", disk="busy"))
+def test_ac406_reject_isolated(db: psycopg.Connection) -> None:
+    submit(db, "reject", {"project": "p", "disk": "busy"})
     d = schedule_definition(
         "blocked",
         reject,

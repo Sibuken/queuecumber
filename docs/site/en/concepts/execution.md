@@ -2,6 +2,10 @@
 
 A workflow can take days even though each visit to Python takes milliseconds. To see why, follow the order from [the tutorial](../tutorial/first-workflow.md).
 
+![Replay resumes after the timer and activity](../../assets/flows/execution-en.svg)
+
+[Follow the run states](lifecycle.md) for each step.
+
 ## One order, several visits to Python
 
 1. The client commits a start request. PostgreSQL stores the request key, a run, its first event and a command.

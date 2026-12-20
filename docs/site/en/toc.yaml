@@ -16,16 +16,44 @@ items:
     href: tutorial/quickstart.md
   - name: Your first durable workflow
     href: tutorial/first-workflow.md
+  - name: Build a warehouse service from scratch
+    href: tutorial/application.md
   - name: Build an order API with FastAPI
     href: integrations/fastapi.md
   - name: Prepare for production
     href: deployment/production.md
+- name: Examples
+  items:
+  - name: Browse examples
+    href: examples/index.md
+  - name: First workflow, retries and approval
+    href: examples/hello.md
+  - name: FastAPI and SQLAlchemy
+    href: examples/orders.md
+  - name: I/O, CPU and mixed workloads
+    href: examples/workloads.md
+  - name: Migrate a Prefect flow
+    href: examples/prefect.md
+  - name: Compare request latency
+    href: examples/benchmark.md
+  - name: Snapshots, batches and quotas
+    href: examples/coordination.md
+  - name: Compose and Kubernetes manifests
+    href: examples/deployment.md
+  - name: Shared application and launcher
+    href: examples/stack.md
 - name: Concepts and architecture
   items:
+  - name: Compare workflow engines and task queues
+    href: concepts/comparison.md
   - name: How the components fit together
     href: concepts/architecture.md
   - name: Execution and replay
     href: concepts/execution.md
+  - name: Run lifecycle
+    href: concepts/lifecycle.md
+  - name: Glossary
+    href: concepts/glossary.md
   - name: Delivery and idempotency
     href: concepts/guarantees.md
 - name: Writing workflows
@@ -34,6 +62,18 @@ items:
     href: guides/start.md
   - name: Wait for approval and process a batch
     href: guides/coordination.md
+  - name: Request keys and webhook delivery
+    href: guides/keys.md
+  - name: Routing, priorities and limits
+    href: guides/admission.md
+  - name: Errors and retry budgets
+    href: guides/errors.md
+  - name: Cancel a run
+    href: guides/cancellation.md
+  - name: Payments and compensation
+    href: guides/saga.md
+  - name: Version workflows and payloads
+    href: guides/evolution.md
   - name: Retries and uncertain outcomes
     href: guides/recovery.md
   - name: Auto, I/O and CPU execution
@@ -44,6 +84,20 @@ items:
     href: guides/schedule-policies.md
   - name: Test a workflow
     href: guides/testing.md
+  - name: Integration tests with PostgreSQL
+    href: guides/testing-postgres.md
+- name: Practical recipes
+  items:
+  - name: Choose a scenario
+    href: recipes/index.md
+  - name: Process a directory of files
+    href: recipes/files.md
+  - name: Sync a paginated API
+    href: recipes/sync.md
+  - name: Schedule and approve a report
+    href: recipes/reports.md
+  - name: Provision virtual machines
+    href: recipes/vms.md
 - name: Backend
   items:
   - name: Connect a PostgreSQL client
@@ -56,6 +110,8 @@ items:
     href: backend/outbox.md
   - name: Test the client with a backend
     href: backend/contract.md
+  - name: Storage growth and retention
+    href: backend/maintenance.md
 - name: Integrations
   items:
   - name: SQLAlchemy transactions
@@ -64,6 +120,8 @@ items:
     href: integrations/redis.md
   - name: Migrate from Prefect
     href: integrations/prefect.md
+  - name: Load test background orders
+    href: guides/order-load.md
 - name: Deployment
   items:
   - name: Linux and systemd
@@ -74,6 +132,12 @@ items:
     href: deployment/kubernetes.md
   - name: Scaling and limits
     href: deployment/scaling.md
+  - name: Operator access and authentication
+    href: deployment/access.md
+  - name: Worker and database failover
+    href: deployment/resilience.md
+  - name: Upgrade the SDK, worker and journal
+    href: deployment/upgrade.md
   - name: Graceful shutdown
     href: deployment/shutdown.md
   - name: Switch builds and roll back
@@ -100,6 +164,12 @@ items:
   items:
   - name: Python SDK
     href: reference/python.md
+  - name: Client and RunHandle
+    href: reference/client.md
+  - name: Registration and execution contexts
+    href: reference/handlers.md
+  - name: Management HTTP API
+    href: reference/http.md
   - name: Configuration
     href: reference/configuration.md
   - name: Command line

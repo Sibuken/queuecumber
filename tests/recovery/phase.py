@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """One bounded barrier in an isolated Compose project. No Docker access here."""
 
 import asyncio
@@ -6,6 +8,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, LiteralString
 from uuid import uuid4
 
 import psycopg
@@ -17,12 +20,16 @@ from examples.lab.fakecloud import FakeCloud
 from examples.snapshot import SnapshotRequest, app, prepare_snapshot, recover, review
 from queuecumber import Client
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 fixture = json.loads(Path("tests/recovery/snapshot.json").read_text())
 dsn = os.environ["QUEUECUMBER_LISTEN_DSN"]
 cloud = FakeCloud()
 
 
-def until(fn, seconds: float = 15):
+def until(fn: Callable, seconds: float = 15) -> object:
+    """Poll until the condition holds or the deadline expires."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         result = fn()
@@ -32,11 +39,14 @@ def until(fn, seconds: float = 15):
     raise TimeoutError(fn.__name__)
 
 
-def scalar(query: str, *params):
+# The selected SQL column determines the type.
+def scalar(query: LiteralString, *params: object) -> Any:  # noqa: ANN401
+    """Read one scalar from the journal."""
     return db.execute(query, params).fetchone()[0]
 
 
-async def submit(mode: str, rollback: bool = False) -> str:
+async def submit(mode: str, *, rollback: bool = False) -> str:
+    """Submit a workflow to the test journal."""
     engine = create_async_engine(dsn.replace("postgresql:", "postgresql+psycopg:"))
     params = fixture["start"]
     client = Client(app, params["namespace"], params["tenant_id"], engine)
@@ -44,7 +54,8 @@ async def submit(mode: str, rollback: bool = False) -> str:
     key = params["idempotency_key"] if mode == "timer" else str(uuid4())
     async with AsyncSession(engine) as session:
         await session.execute(
-            text("insert into public.business values (:key)"), {"key": key}
+            text("insert into public.business values (:key)"),
+            {"key": key},
         )
         h = await client.start(
             fn,
@@ -61,17 +72,19 @@ async def submit(mode: str, rollback: bool = False) -> str:
     return h.run_id
 
 
-def begin(mode: str):
+def begin(mode: str) -> None:
+    """Prepare the initial recovery state."""
     until(
         lambda: scalar(
-            "select count(distinct node)=2 from worker_sessions where node in ('a','b') and expires_at>clock_timestamp()"
-        )
+            "select count(distinct node)=2 from worker_sessions where node in "
+            "('a','b') and expires_at>clock_timestamp()",
+        ),
     )
     cloud.request("reset", hold=mode in ("safe", "review"))
     if mode == "timer":
         with psycopg.connect(dsn, autocommit=True) as observer:
             observer.execute("listen queuecumber_ready")
-            r = asyncio.run(submit(mode, True))
+            r = asyncio.run(submit(mode, rollback=True))
             assert not list(observer.notifies(timeout=0.25, stop_after=1))
             assert not scalar("select count(*) from runs where run_id=%s", r)
             assert not scalar("select count(*) from commands where run_id=%s", r)
@@ -81,34 +94,40 @@ def begin(mode: str):
     if mode in ("safe", "review"):
         until(lambda: cloud.request("stats")["create_calls"] == 1)
         assert scalar(
-            "select state='RUNNING' from attempts where run_id=%s and step_id='s1'", run
+            "select state='RUNNING' from attempts where run_id=%s and step_id='s1'",
+            run,
         )
         assert not scalar(
-            "select count(*) from history where run_id=%s and data->>'event'='ActivitySucceeded'",
+            "select count(*) from history where run_id=%s and "
+            "data->>'event'='ActivitySucceeded'",
             run,
         )
     else:
         until(
             lambda: scalar(
-                "select exists(select from timers where run_id=%s and step_id='s3' and state='ARMED' and due_at>clock_timestamp())",
+                "select exists(select from timers where run_id=%s and "
+                "step_id='s3' and state='ARMED' and due_at>clock_timestamp())",
                 run,
-            )
+            ),
         )
         if mode == "timer":
             assert time.monotonic() - before < 5
     print(run)
 
 
-def end(mode: str, r: str):
+def end(mode: str, r: str) -> None:
+    """Verify the final recovery state."""
     if mode in ("safe", "review"):
         cloud.request("release")
     else:
         assert scalar(
-            "select due_at>clock_timestamp() from timers where run_id=%s and step_id='s3'",
+            "select due_at>clock_timestamp() from timers where run_id=%s and "
+            "step_id='s3'",
             r,
         )
     db.execute(
-        "update worker_sessions set active=true where node='b' and expires_at>clock_timestamp()"
+        "update worker_sessions set active=true where node='b' and "
+        "expires_at>clock_timestamp()",
     )
     db.execute("notify queuecumber_ready")
     if mode == "review":
@@ -117,28 +136,32 @@ def end(mode: str, r: str):
             42,
         )
         assert cloud.request("stats")["create_calls"] == 1
-        decision = dict(
-            run=r,
-            step="s1",
-            namespace="cloud",
-            tenant="project-1",
-            reason="provider receipt",
-            decision=str(uuid4()),
-            revision=scalar("select revision from runs where run_id=%s", r),
-            value="snap-42",
-        )
+        decision = {
+            "run": r,
+            "step": "s1",
+            "namespace": "cloud",
+            "tenant": "project-1",
+            "reason": "provider receipt",
+            "decision": str(uuid4()),
+            "revision": scalar("select revision from runs where run_id=%s", r),
+            "value": "snap-42",
+        }
         for _ in range(2):
             assert scalar("select apply('resolve',%s)", Jsonb(decision))
         assert scalar("select count(*) from audit where run_id=%s", r) == 1
     until(lambda: scalar("select status='SUCCEEDED' from runs where run_id=%s", r), 45)
     status, result, revision = db.execute(
-        "select status,result,revision from runs where run_id=%s", (r,)
+        "select status,result,revision from runs where run_id=%s",
+        (r,),
     ).fetchone()
     history = db.execute(
-        "select seq,data,at from history where run_id=%s order by seq", (r,)
+        "select seq,data,at from history where run_id=%s order by seq",
+        (r,),
     ).fetchall()
     attempts = db.execute(
-        "select token,session_id,node,base_revision,state from attempts join worker_sessions on id=session_id where run_id=%s order by base_revision,epoch",
+        "select token,session_id,node,base_revision,state from attempts join "
+        "worker_sessions on id=session_id where run_id=%s order by "
+        "base_revision,epoch",
         (r,),
     ).fetchall()
     stats = cloud.request("stats")
@@ -151,46 +174,54 @@ def end(mode: str, r: str):
             e["event"] == "WorkflowSucceeded" for _, e, _ in history
         ),
         live_leases=scalar(
-            "select count(*) from attempts where run_id=%s and state='RUNNING'", r
+            "select count(*) from attempts where run_id=%s and state='RUNNING'",
+            r,
         ),
         open_commands=scalar(
-            "select count(*) from commands where run_id=%s and state in ('READY','CLAIMED')",
+            "select count(*) from commands where run_id=%s and state in "
+            "('READY','CLAIMED')",
             r,
         ),
     )
     print(
         json.dumps(
-            dict(
-                run=r,
-                attempts=attempts,
-                history=history,
-                observed=observed,
-                calls=calls,
-                due_at=scalar("select min(due_at) from timers where run_id=%s", r),
-                audit=scalar("select count(*) from audit where run_id=%s", r),
-            ),
+            {
+                "run": r,
+                "attempts": attempts,
+                "history": history,
+                "observed": observed,
+                "calls": calls,
+                "due_at": scalar("select min(due_at) from timers where run_id=%s", r),
+                "audit": scalar("select count(*) from audit where run_id=%s", r),
+            },
             default=str,
-        )
+        ),
     )
     assert [s for s, _, _ in history] == list(range(1, revision + 1))
     assert {node for _, _, node, _, _ in attempts} == {"a", "b"}
     if mode in ("review", "safe"):
         assert observed == dict(
-            fixture["expected"], status_calls=0, create_calls=2 if mode == "safe" else 1
+            fixture["expected"],
+            status_calls=0,
+            create_calls=2 if mode == "safe" else 1,
         )
         if mode == "safe":
-            assert calls[0]["key"] and calls[0]["key"] == calls[1]["key"]
+            assert calls[0]["key"]
+            assert calls[0]["key"] == calls[1]["key"]
         else:
             assert calls[0]["key"] is None
     else:
         assert observed == fixture["expected"]
         assert [e for _, e, _ in history] == fixture["expected_projection"]
         assert scalar(
-            "select h.at>=t.due_at from history h join timers t using(run_id) where h.run_id=%s and data->>'event'='TimerFired'",
+            "select h.at>=t.due_at from history h join timers t using(run_id) "
+            "where h.run_id=%s and data->>'event'='TimerFired'",
             r,
         )
         assert scalar(
-            "select h.at>=t.due_at from history h join timers t using(run_id) where h.run_id=%s and data->>'step_id'='s4' and data->>'event'='CommandRecorded'",
+            "select h.at>=t.due_at from history h join timers t using(run_id) "
+            "where h.run_id=%s and data->>'step_id'='s4' and "
+            "data->>'event'='CommandRecorded'",
             r,
         )
         assert [
@@ -215,7 +246,9 @@ if __name__ == "__main__":
                 end(mode, run)
             case ["clean"]:
                 db.execute(
-                    "update worker_sessions set expires_at=clock_timestamp(),active=false"
+                    "update worker_sessions set expires_at=clock_timestamp(),"
+                    "active=false",
                 )
             case _:
-                raise ValueError("phase")
+                msg = "phase"
+                raise ValueError(msg)

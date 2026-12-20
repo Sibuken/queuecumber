@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-404. Observe the SDK through independent DB and HTTP connections."""
 
 import json
@@ -13,7 +15,8 @@ with connect() as db:
     cloud = FakeCloud()
     if sys.argv[1] == "begin":
         db.execute(
-            "truncate runs,request_keys,worker_sessions,turns,buckets,activations cascade"
+            "truncate runs,request_keys,worker_sessions,turns,buckets,"
+            "activations cascade",
         )
         db.execute("update deployments set build='001',generation=1")
         db.execute("update schedules set paused=true")
@@ -28,7 +31,7 @@ with connect() as db:
                 tenant="t",
                 namespace="cloud",
                 key="offline",
-            )
+            ),
         )
     elif sys.argv[1] == "offline":
         time.sleep(1.2)
@@ -39,7 +42,7 @@ with connect() as db:
         end = time.monotonic() + 15
         while status(db, sys.argv[2]) != "SUCCEEDED":
             if time.monotonic() > end:
-                raise TimeoutError()
+                raise TimeoutError
             time.sleep(0.05)
         assert one(db, "select count(*) from permits where charged") == 1
         stats = cloud.request("stats")

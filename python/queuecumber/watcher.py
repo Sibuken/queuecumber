@@ -1,24 +1,31 @@
-"""Optional host adapter for the worker service in an operator-supplied Compose project."""
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Wake a worker in an operator-supplied Compose project."""
 
 import argparse
 import re
 import subprocess
 import time
-from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import psycopg
 
 from .backends.postgresql.demand import poll, registered
 from .settings import ComposeSettings, WatcherSettings
 
+if TYPE_CHECKING:
+    from datetime import datetime
+
 
 def validate(minimum: int, watcher: str | None) -> None:
+    """Require a watcher when no worker stays online."""
     if minimum < 0 or (minimum == 0 and watcher not in ("compose", "keda")):
-        raise ValueError("scale-to-zero requires a watcher")
+        msg = "scale-to-zero requires a watcher"
+        raise ValueError(msg)
 
 
-def watch(
+def watch(  # noqa: PLR0913 - Keep the documented keyword options explicit.
     db: psycopg.Connection,
     project: str,
     service: str,
@@ -28,25 +35,31 @@ def watch(
     once: bool = False,
     timeout: float | None = None,
 ) -> datetime:
+    """Start a Compose worker when the journal reports demand."""
     if (
         service != "worker"
         or not re.fullmatch("[a-z0-9][a-z0-9_-]*", project)
         or build != ComposeSettings().build
     ):
-        raise ValueError("worker project or build")
+        msg = "worker project or build"
+        raise ValueError(msg)
     path = compose_file.resolve(strict=True)
     if not path.is_file():
-        raise ValueError("Expected a Compose file")
+        msg = "Expected a Compose file"
+        raise ValueError(msg)
     end = time.monotonic() + timeout if timeout else None
     command = ["docker", "compose", "-p", project, "-f", str(path)]
     while end is None or time.monotonic() < end:
         detected = poll(db, project, build)
         if detected is not None:
             then = time.monotonic()
-            if not subprocess.check_output(
-                [*command, "ps", "--status", "running", "-q", service], timeout=10
+            # Validated Compose project and service, no shell.
+            if not subprocess.check_output(  # noqa: S603
+                [*command, "ps", "--status", "running", "-q", service],
+                timeout=10,
             ).strip():
-                subprocess.run(
+                # Validated Compose project and service, no shell.
+                subprocess.run(  # noqa: S603
                     [*command, "up", "--no-recreate", "--no-deps", "-d", service],
                     check=True,
                     timeout=60,
@@ -55,7 +68,8 @@ def watch(
                 if once:
                     return detected
         time.sleep(1)
-    raise TimeoutError("no demand")
+    msg = "no demand"
+    raise TimeoutError(msg)
 
 
 if __name__ == "__main__":
@@ -82,7 +96,9 @@ if __name__ == "__main__":
         while True:
             try:
                 with psycopg.connect(
-                    settings.dsn.get_secret_value(), autocommit=True, connect_timeout=3
+                    settings.dsn.get_secret_value(),
+                    autocommit=True,
+                    connect_timeout=3,
                 ) as db:
                     watch(db, args.project, "worker", build, compose_file=path)
             except psycopg.OperationalError, subprocess.SubprocessError:

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Load the management API contract for control tests."""
+
 from pathlib import Path
 
 import yaml

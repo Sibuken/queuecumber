@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Private databases for two execution clusters and an independent identity store."""
 
 from tests.support.compose import command, compose, dc, project, reports, test
@@ -32,7 +34,7 @@ try:
             "--tb=short",
             "tests/control",
             "--junitxml=/tmp/results.xml",
-        )
+        ),
     )
 finally:
     dc("cp", "test:/tmp/results.xml", str(reports / "results.xml"), check=False)

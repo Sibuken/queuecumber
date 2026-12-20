@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Measure commit to a rendered revision in isolated Chromium contexts."""
 
 import hashlib
@@ -6,8 +8,9 @@ import secrets
 import select
 import subprocess
 import time
+from contextlib import closing
+from http.client import HTTPConnection
 from pathlib import Path
-from urllib.request import urlopen
 
 from bench.load import clock, profile, quantiles, record, resources
 from queuecumber import schema_id
@@ -16,18 +19,27 @@ from tests.support.postgres import call as apply
 from tools.publish_ui import install
 
 
-def panel(lab):
+def _version(port: int) -> str:
+    with closing(HTTPConnection("localhost", port, timeout=2)) as conn:
+        conn.request("GET", "/ui-version")
+        with conn.getresponse() as response:
+            return response.read().decode()
+
+
+def panel(lab: Lab) -> None:
+    """Measure an update reaching the management panel."""
     dist = Path("ui/dist")
     root = (lab.path / "panel").resolve()
     digest = hashlib.sha256((dist / "bundle.json").read_bytes()).hexdigest()
     install(dist, root, digest)
     perms = ["clusters.read", "runs.read", "catalog.read"]
     lab.db.execute(
-        "insert into grants values('viewer','demo','cloud','test',%s,'{}')", (perms,)
+        "insert into grants values('viewer','demo','cloud','test',%s,'{}')",
+        (perms,),
     )
     lab.env["QC_AUTH"] = lab.env["QUEUECUMBER_LISTEN_DSN"]
     lab.env["QUEUECUMBER_CLUSTERS"] = json.dumps(
-        {"demo": dict(dsn_env="QC_AUTH", permissions=perms)}
+        {"demo": {"dsn_env": "QC_AUTH", "permissions": perms}},
     )
     name = lab.name + "-ui"
     lab.cmd(
@@ -71,22 +83,24 @@ def panel(lab):
         "ui",
     )
 
-    def ready():
+    def ready() -> bool:
         try:
-            return urlopen(origin + "/ui-version", timeout=2).read().decode() == digest
+            return _version(int(port)) == digest
         except OSError:
             return False
 
     wait(ready)
 
 
-def observe(lab, n):
+def observe(lab: Lab, n: int) -> None:
+    """Measure commit visibility in isolated browser contexts."""
     run = lab.start("watch", workflow="cloud.observe.v1")
     wait(lambda: lab.one("select status from runs where run_id=%s", run) == "WAITING")
     codes = [secrets.token_urlsafe(32) for _ in range(n)]
     for code in codes:
         lab.db.execute(
-            "insert into login_codes(digest,subject) values(sha256(convert_to(%s,'UTF8')),'viewer')",
+            "insert into login_codes(digest,subject) "
+            "values(sha256(convert_to(%s,'UTF8')),'viewer')",
             (code,),
         )
     proc = subprocess.Popen(
@@ -94,16 +108,19 @@ def observe(lab, n):
         text=True,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        env=lab.env | dict(QC_RUN=run, QC_CODES=json.dumps(codes)),
+        env=lab.env | {"QC_RUN": run, "QC_CODES": json.dumps(codes)},
     )
 
-    def read():
-        if not select.select([proc.stdout], [], [], 60)[0]:
-            raise TimeoutError("Chromium")
+    def read() -> str:
+        if proc.stdout is None or not select.select([proc.stdout], [], [], 60)[0]:
+            msg = "Chromium"
+            raise TimeoutError(msg)
         return proc.stdout.readline().strip()
 
     try:
-        assert read() == "ready"
+        if read() != "ready":
+            msg = "Observer failed to become ready"
+            raise RuntimeError(msg)
         uncertainty, offset = clock(lab)
         samples = []
         for i in range(25):
@@ -119,33 +136,37 @@ def observe(lab, n):
             )
             commit = float(
                 lab.one(
-                    "select extract(epoch from pg_xact_commit_timestamp(xmin)) from history where run_id=%s and seq=%s",
+                    "select extract(epoch from pg_xact_commit_timestamp(xmin)) "
+                    "from history where run_id=%s and seq=%s",
                     run,
                     rev,
-                )
+                ),
             )
             print(rev, file=proc.stdin, flush=True)
             samples.extend(
                 stamp + (offset - commit) * 1000 for stamp in json.loads(read())
             )
             time.sleep(0.2)
-        assert len(samples) == n * 25
+        if len(samples) != n * 25:
+            msg = "Incomplete series of observer samples"
+            raise RuntimeError(msg)
         record(
             lab,
             "visibility.jsonl",
-            dict(
-                observers=n,
-                ms=quantiles(samples),
-                clock_error_ms=uncertainty * 1000,
-                samples=samples,
-            ),
+            {
+                "observers": n,
+                "ms": quantiles(samples),
+                "clock_error_ms": uncertainty * 1000,
+                "samples": samples,
+            },
         )
         print(n, quantiles(samples), flush=True)
         apply(lab.db, "cancel", run=run, namespace="cloud", tenant="test")
         wait(lambda: lab.one("select closed_at from runs where run_id=%s", run))
         profile(lab, f"observers-{n}", 4, 80)
     finally:
-        proc.stdin.close()
+        if proc.stdin is not None:
+            proc.stdin.close()
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:

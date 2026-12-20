@@ -1,6 +1,6 @@
 # Compare three FastAPI request paths
 
-[Examples](../README.md) · [Results and system comparison](comparison.md)
+[Examples](../README.md) · [Background order load test](orders/README.md) · [Results and system comparison](comparison.md)
 
 ```sh
 make bench-examples

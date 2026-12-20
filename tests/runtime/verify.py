@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """Two independent worker Compose projects share the disposable database network."""
 
 import json
@@ -5,11 +7,13 @@ import os
 import re
 import subprocess
 import time
+from typing import Any
 
 from tests.support.compose import command, dc, project, reports, test
 
 
 def worker(build: str, *args: str, check: bool = True) -> str:
+    """Run a Compose command against the specified worker build."""
     os.environ.update(LAB=project, BUILD=build)
     return command(
         "docker",
@@ -24,20 +28,25 @@ def worker(build: str, *args: str, check: bool = True) -> str:
 
 
 def lab(*args: str) -> str:
+    """Run a command in the isolated test environment."""
     return dc("exec", "-T", "-e", "QUEUECUMBER_APP=runtime", "test", *args)
 
 
-def phase(action, *args):
+# Each worker phase emits a different JSON value.
+def phase(action: str, *args: str) -> Any:  # noqa: ANN401
+    """Run one phase of the worker scenario."""
     return json.loads(
-        lab("python", "tests/runtime/control.py", action, *args).splitlines()[-1]
+        lab("python", "tests/runtime/control.py", action, *args).splitlines()[-1],
     )
 
 
-def cli(*args):
+def cli(*args: str) -> str:
+    """Run a management CLI command."""
     return lab("python", "tests/control/rollout.py", *args)
 
 
-def activate(build, gen):
+def activate(build: str, gen: int) -> str:
+    """Activate a build using the observed generation."""
     return cli(
         "deployment",
         "activate",
@@ -52,11 +61,14 @@ def activate(build, gen):
     )
 
 
-def touch(build, name):
-    worker(build, "exec", "-T", "worker", "touch", "/tmp/" + name)
+def touch(build: str, name: str) -> None:
+    """Create a marker observed by the test activity."""
+    # Fixed marker shared with the isolated worker container.
+    worker(build, "exec", "-T", "worker", "touch", "/tmp/" + name)  # noqa: S108
 
 
-def logs_until(build, pattern, count=1):
+def logs_until(build: str, pattern: str, count: int = 1) -> str:
+    """Wait for the expected log message."""
     end = time.monotonic() + 14
     while time.monotonic() < end:
         logs = worker(build, "logs", "--no-color")
@@ -66,32 +78,7 @@ def logs_until(build, pattern, count=1):
     raise TimeoutError(pattern)
 
 
-def run():
-    measurements = {}
-    then = time.monotonic()
-    worker("a", "up", "-d")
-    phase("health", "a", "200")
-    phase("health", "a", "200", "startupz")
-    measurements["warmup_seconds"] = time.monotonic() - then
-    gen = phase("generation")
-    assert int(activate("a", gen)) == gen + 1
-    gen += 1
-    print("AC-202", flush=True)
-    mixed = phase("mixed")
-    measurements.update(mixed)
-    logs_until("a", "Python loop heartbeat timeout")
-    print("AC-203", flush=True)
-    owner = phase("running", "hold-outage")
-    then = time.monotonic()
-    dc("stop", "-t", "0", "pool")
-    queued = phase("offline", owner)
-    measurements["outage_seconds"] = time.monotonic() - then
-    dc("start", "pool")
-    phase("health", "a", "200")
-    touch("a", "hold-outage")
-    phase("success", queued, "a")
-    for r in (owner, mixed["stuck"]):
-        phase("stale", r)
+def _failed_warmup(gen: int) -> None:
     print("AC-201/204 warm-up failure", flush=True)
     os.environ["FAIL_WARM"] = "yes"
     worker("b", "up", "-d")
@@ -106,9 +93,11 @@ def run():
     try:
         activate("b", gen)
     except subprocess.CalledProcessError as e:
-        assert "no ready compatible capacity" in e.stdout
+        rejection = e.stdout
     else:
-        raise AssertionError("unready build activated")
+        msg = "unready build activated"
+        raise AssertionError(msg)
+    assert "no ready compatible capacity" in rejection
     assert phase("generation") == gen
     phase("success", phase("start", "still-a"), "a")
     (reports / "failed-b.log").write_text(failed)
@@ -116,6 +105,9 @@ def run():
     os.environ["FAIL_WARM"] = "no"
     worker("b", "up", "-d")
     phase("health", "b", "200")
+
+
+def _drain(gen: int) -> None:
     print("AC-204/205 activation and planned drain", flush=True)
     sid = phase("session", "a")
     slow = phase("running", "hold-rollout")
@@ -128,7 +120,7 @@ def run():
     for _ in range(2):
         assert (
             json.loads(
-                cli("worker", "drain", "--session", sid, "--generation", str(gen))
+                cli("worker", "drain", "--session", sid, "--generation", str(gen)),
             )
             == "DRAINING"
         )
@@ -160,6 +152,9 @@ def run():
     worker("a", "up", "-d", "--force-recreate")
     phase("health", "a", "200")
     phase("success", phase("start", "old-restarted"), "b")
+
+
+def _shutdown(measurements: dict) -> None:
     print("AC-205 SIGTERM and SIGKILL", flush=True)
     sid = phase("session", "b")
     job = phase("running", "hold-term")
@@ -190,6 +185,9 @@ def run():
     worker("b", "up", "-d", "--force-recreate")
     phase("health", "b", "200")
     phase("stale", interrupted)
+
+
+def _restart_limit(measurements: dict) -> None:
     print("AC-206", flush=True)
     then = time.monotonic()
     for i in range(4):
@@ -205,11 +203,45 @@ def run():
     phase("success", phase("start", "survivor"), "b")
     measurements["metrics"] = phase("health", "b", "200", "metrics")
     measurements["sessions"] = phase("sessions")
+
+
+def run() -> None:
+    """Measure worker recovery and rollout behavior across two builds."""
+    measurements: dict = {}
+    then = time.monotonic()
+    worker("a", "up", "-d")
+    phase("health", "a", "200")
+    phase("health", "a", "200", "startupz")
+    measurements["warmup_seconds"] = time.monotonic() - then
+    gen = phase("generation")
+    assert int(activate("a", gen)) == gen + 1
+    gen += 1
+    print("AC-202", flush=True)
+    mixed = phase("mixed")
+    measurements.update(mixed)
+    logs_until("a", "Python loop heartbeat timeout")
+    print("AC-203", flush=True)
+    owner = phase("running", "hold-outage")
+    then = time.monotonic()
+    dc("stop", "-t", "0", "pool")
+    queued = phase("offline", owner)
+    measurements["outage_seconds"] = time.monotonic() - then
+    dc("start", "pool")
+    phase("health", "a", "200")
+    touch("a", "hold-outage")
+    phase("success", queued, "a")
+    for r in (owner, mixed["stuck"]):
+        phase("stale", r)
+    _failed_warmup(gen)
+    _drain(gen)
+    _shutdown(measurements)
+    _restart_limit(measurements)
     (reports / "measurements.json").write_text(json.dumps(measurements, indent=2))
     print({k: v for k, v in measurements.items() if k != "sessions"}, flush=True)
 
 
 def main() -> None:
+    """Run the checks for this test environment."""
     print(reports, flush=True)
     try:
         dc("build", "test", timeout=900)

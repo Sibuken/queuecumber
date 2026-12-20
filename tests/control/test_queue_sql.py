@@ -1,14 +1,21 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-502. Read-only diagnostics under real contention in PostgreSQL 15."""
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from queuecumber.backends.postgresql.sql import script
 from tests.support.postgres import call, connect
 
+if TYPE_CHECKING:
+    import psycopg
 
-def submit(c):
+
+def submit(c: psycopg.Connection) -> str:
+    """Submit a workflow to the test journal."""
     return call(
         c,
         "start",
@@ -21,7 +28,7 @@ def submit(c):
     )
 
 
-def test_ac502_database_wait():
+def test_ac502_database_wait() -> None:
     query = script("queue-locks")
     with (
         connect() as holder,
@@ -50,17 +57,18 @@ def test_ac502_database_wait():
             call(holder, "cancel", run=run)
 
 
-def test_ac502_admission_waits():
+def test_ac502_admission_waits() -> None:
     query = script("queue-waits")
     with connect() as c:
         holder, waiter = submit(c), submit(c)
         try:
             c.execute(
-                "update runs set resource_key=%s, lock_ticket=case when run_id=%s then 1 else 2 end where run_id in (%s,%s)",
+                "update runs set resource_key=%s, lock_ticket=case when "
+                "run_id=%s then 1 else 2 end where run_id in (%s,%s)",
                 (holder, holder, holder, waiter),
             )
 
-            def read():
+            def read() -> list[tuple[str, str, str]]:
                 cur = c.execute(query)
                 result = []
                 while cur.nextset():
@@ -70,7 +78,8 @@ def test_ac502_admission_waits():
 
             assert ("LOCK", waiter, holder) in read()
             c.execute(
-                "update runs set resource_key=null,quota_name='test',quota_key=%s where run_id=%s",
+                "update runs set resource_key=null,quota_name='test',"
+                "quota_key=%s where run_id=%s",
                 (holder, waiter),
             )
             c.execute("insert into quotas values('cloud','test',%s,1)", (holder,))

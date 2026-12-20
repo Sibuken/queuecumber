@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-201. Exercise the same lifespan manager as the IPC executor."""
 
 import asyncio
@@ -5,17 +7,25 @@ import json
 import os
 import subprocess
 import sys
+from typing import TYPE_CHECKING
 
 import pytest
 
-from queuecumber import App
+from examples.lab.runtime import app, short
+from queuecumber import ActivityContext, App
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
-def test_ac201_two_processes():
+def test_ac201_two_processes() -> None:
     env = dict(os.environ, QUEUECUMBER_DSN=os.environ["QUEUECUMBER_LISTEN_DSN"])
     processes = [
         subprocess.Popen(
-            [sys.executable, __file__], env=env, stdout=subprocess.PIPE, text=True
+            [sys.executable, __file__],
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
         )
         for _ in range(2)
     ]
@@ -29,12 +39,12 @@ def test_ac201_two_processes():
         assert len({x["session"] for x in events[1:-1]}) == 100
 
 
-async def test_ac201_partial_failure():
+async def test_ac201_partial_failure() -> None:
     app = App("test")
     events = []
 
     @app.lifespan(pool="blocking_io")
-    async def first():
+    async def first() -> AsyncIterator:
         events.append("first")
         try:
             yield "client"
@@ -42,10 +52,11 @@ async def test_ac201_partial_failure():
             events.append("close first")
 
     @app.lifespan(pool="blocking_io")
-    async def second():
+    async def second() -> AsyncIterator:
         events.append("second")
         try:
-            raise RuntimeError("unavailable")
+            msg = "unavailable"
+            raise RuntimeError(msg)
             yield
         finally:
             events.append("close second")
@@ -56,13 +67,11 @@ async def test_ac201_partial_failure():
     assert events == ["first", "second", "close second", "close first"]
 
 
-async def exercise():
-    from examples.lab.runtime import app, short
-    from queuecumber import ActivityContext
-
+async def exercise() -> None:
+    """Exercise the selected resource lifecycle."""
     async with app.resources("async_io") as resources:
 
-        async def run(i):
+        async def run(i: int) -> None:
             ctx = ActivityContext(resources, "run", "s1", str(i), "effect", 0)
             assert await short.invoke(ctx, "ping") == "ping"
 
@@ -74,7 +83,7 @@ if __name__ == "__main__":
     asyncio.run(exercise())
 
 
-def test_ac202_routing():
+def test_ac202_routing() -> None:
     app = App("test")
 
     def sync(x: str) -> str:
@@ -98,5 +107,5 @@ def test_ac202_routing():
         (asynchronous, "blocking_io"),
         (sync, "other"),
     ]:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="incompatible activity pool"):
             app.activity(fn, name=pool, pool=pool)

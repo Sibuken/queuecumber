@@ -1,26 +1,38 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
 """AC-801. Assertions shared by each storage and transport profile."""
 
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import pytest
 
 from tests.backends.profiles import FACTORIES
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from tests.backends.postgres import Postgres
+
 
 @pytest.fixture(params=FACTORIES, ids=lambda factory: factory.capabilities.name)
-def backend(request):
+def backend(request: pytest.FixtureRequest) -> Iterator[Postgres]:
+    """Provide a fresh instance of the selected backend profile."""
     with request.param() as profile:
         yield profile
 
 
-def test_ac801_restart_and_duplicate_notifications(backend):
+def test_ac801_restart_and_duplicate_notifications(backend: Postgres) -> None:
     with backend.worker():
         pass
     # A timer continuation becomes runnable while the consumer is offline.
     run = backend.start("pause")
     job = backend.claim()
     assert (
-        backend.finish(job, command=dict(kind="sleep", duration_ms=60000, step_id="s1"))
+        backend.finish(
+            job,
+            command={"kind": "sleep", "duration_ms": 60000, "step_id": "s1"},
+        )
         == "COMMITTED"
     )
     backend.tick()
@@ -41,7 +53,7 @@ def test_ac801_restart_and_duplicate_notifications(backend):
     assert backend.attempts(run) == 2
 
 
-def test_ac801_lease_and_replay(backend):
+def test_ac801_lease_and_replay(backend: Postgres) -> None:
     key = str(uuid4())
     run = backend.start("echo", key=key)
     assert backend.start("echo", key=key) == run
@@ -59,10 +71,10 @@ def test_ac801_lease_and_replay(backend):
     assert backend.events(run) == ["WorkflowStarted", "WorkflowSucceeded"]
 
 
-def test_ac801_review_and_causal_order(backend):
+def test_ac801_review_and_causal_order(backend: Postgres) -> None:
     run = backend.start("review")
     job = backend.claim()
-    step = dict(handler="external", input="item", step_id="s1")
+    step = {"handler": "external", "input": "item", "step_id": "s1"}
     assert backend.finish(job, command=step) == "COMMITTED"
     assert backend.finish(job, command=step) == "DUPLICATE"
     activity = backend.claim("async_io")
@@ -86,7 +98,7 @@ def test_ac801_review_and_causal_order(backend):
     ]
 
 
-def test_ac801_limit(backend):
+def test_ac801_limit(backend: Postgres) -> None:
     first = backend.start("limited")
     job = backend.claim()
     second = backend.start("limited")
@@ -98,7 +110,7 @@ def test_ac801_limit(backend):
     assert backend.finish(next_job, success="item") == "COMMITTED"
 
 
-async def test_ac801_sql_session(backend):
+async def test_ac801_sql_session(backend: Postgres) -> None:
     if backend.capabilities.shared_sql_session:
         assert await backend.transactional_start(commit=False) is False
         assert await backend.transactional_start(commit=True) is True

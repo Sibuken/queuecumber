@@ -1,6 +1,6 @@
 # Test the client with a backend
 
-Use a test double when you want to check which workflow an HTTP handler submits or which tenant it reads. The `Backend` interface covers client commands and reads. To test transaction boundaries, leasing and recovery, use a real [PostgreSQL journal](migrations.md) and a worker.
+Use a test double when you want to check which workflow an HTTP handler submits or which tenant it reads. The `Backend` interface covers client commands and reads. For transaction boundaries and worker retries, use an [integration test with PostgreSQL](../guides/testing-postgres.md).
 
 ## Check the request and its scope
 
