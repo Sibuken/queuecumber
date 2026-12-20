@@ -20,7 +20,7 @@ jobs:
       - run: make verify-003
       - run: make verify-004
       - run: make verify-005
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: ui/.nvmrc
       - run: npm install --global npm@11.20.0
