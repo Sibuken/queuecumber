@@ -13,7 +13,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 requires-python = ">=3.14,<3.15"
-dependencies = ["PyYAML==6.0.5", "jsonschema==4.26.0", "sqlalchemy[asyncio]==2.1.10", "psycopg[binary]==3.3.2", "protobuf==6.33.5"]
+dependencies = ["PyYAML==6.0.5", "jsonschema==4.26.0", "sqlalchemy[asyncio]==2.1.10", "psycopg[binary]==3.3.2", "protobuf==7.37.0"]
 
 [project.urls]
 Documentation = "https://sibuken.github.io/queuecumber/en/"
