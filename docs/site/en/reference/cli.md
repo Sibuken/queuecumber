@@ -7,6 +7,9 @@ The `queuecumber` binary is built by Cargo and included in the Docker image. The
 | Command | Purpose |
 | --- | --- |
 | `queuecumber db migrate` | Apply migrations and publish the selected application catalog |
+| `queuecumber outbox migrate` | Install only qc_starts and its index in the application database |
+| `queuecumber outbox relay [--watch]` | Forward one batch to Queuecumber or keep polling with --watch |
+| `queuecumber outbox status` | Show pending and review counts and delivery lag |
 | `queuecumber worker start` | Start the supervisor and executors |
 | `queuecumber ui` | Start the management API and optionally serve an installed panel |
 | `queuecumber --version` | Show the binary version |
@@ -33,3 +36,7 @@ queuecumber deployment activate cloud --build-id b \
 ```
 
 The accepted generation is 4. If the response is lost, repeat the original request with a fresh login code and the same idempotency key. A stale generation on a new operation means another change occurred. Read the deployment again before deciding how to proceed.
+
+## queue list
+
+[Diagnose a growing queue](../guides/queues.md)

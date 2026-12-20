@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 
-def resource(folder: Literal["contracts", "migrations"], name: str) -> str:
+def resource(folder: Literal["contracts", "migrations", "deploy"], name: str) -> str:
     data = files("queuecumber").joinpath(folder).joinpath(name)
     if data.is_file():
         return data.read_text(encoding="utf-8")

@@ -286,8 +286,17 @@ def execute(c, user, scope, op, path, q, b, key, workflows, rights):
         return 200, item
     elif op == "listQueues":
         rows = c.execute(
-            """select w.queue,w.pool,w.reason,count(*) depth,greatest(0,extract(epoch from now()-min(q.due_at)))::bigint age_seconds
-        from waiting_commands w join commands q using(command_id) where q.namespace=%s group by 1,2,3""",
+            """with pending as (
+                select w.queue, w.pool, w.reason, greatest(q.due_at, q.retry_at) as due
+                from waiting_commands w join commands q using(command_id)
+                where q.namespace = %s
+            )
+            select queue, pool, reason, count(*) as depth,
+                coalesce(floor(extract(epoch from statement_timestamp() -
+                    min(due) filter (where isfinite(due) and due <= statement_timestamp()))), 0)::bigint as age_seconds,
+                min(due) filter (where isfinite(due) and due > statement_timestamp()) as next_due_at
+            from pending group by queue, pool, reason
+            order by age_seconds desc, depth desc, queue, pool, reason""",
             (ns,),
         )
     elif op == "listLimits":

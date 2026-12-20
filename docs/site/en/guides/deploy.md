@@ -29,6 +29,6 @@ Use [deployment activate](../reference/cli.md) with the observed generation. Rea
 2. Confirm that the old sessions entered `DRAINING`. They keep renewing leases for work already accepted.
 3. Remove A only after every old session reports `DRAINED`. A warning about a slow drain is a reason to inspect the attempt.
 
-To roll back, warm a compatible previous build and request a new activation with the latest generation. If the check fails, keep the current build active. For database recovery, stop admission and reconcile external effects before allowing retries.
+To roll back, warm a compatible previous build and request a new activation with the latest generation. If the check fails, keep the current build active. For database recovery, stop admission and [reconcile external effects](restore.md) before allowing retries.
 
 The repository contains [deployment templates](https://github.com/Sibuken/queuecumber/tree/master/deploy). Review secrets, network isolation and role grants for your environment.

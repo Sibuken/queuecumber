@@ -29,6 +29,7 @@ COPY --from=release-build /src/target/release/queuecumber /usr/local/bin/
 COPY python/queuecumber python/queuecumber
 COPY examples examples
 COPY migrations python/queuecumber/migrations
+COPY deploy/application.sql python/queuecumber/deploy/application.sql
 COPY spec/contracts/openapi.yaml python/queuecumber/contracts/openapi.yaml
 ENV PYTHONPATH=/app/python:/app PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001

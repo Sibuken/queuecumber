@@ -350,6 +350,7 @@ pub async fn worker() -> Result<()> {
     let warn = duration("QUEUECUMBER_DRAIN_WARN_MS", 300000)?;
     let budget = duration("QUEUECUMBER_TERMINATION_MS", 50000)?;
     let mut shutdown = signal(SignalKind::terminate())?;
+    let connecting = Instant::now();
     let mut db = loop {
         tokio::select! {
         _=shutdown.recv()=>return Ok(()),
@@ -358,6 +359,10 @@ pub async fn worker() -> Result<()> {
         health.send_modify(|h| h.updated = Instant::now());
         sleep(Duration::from_millis(500)).await;
     };
+    eprintln!(
+        "worker db_connected elapsed_us={}",
+        connecting.elapsed().as_micros()
+    );
     let init = db.init().await?;
     let mut scheduler = Scheduler {
         slots: vec![],

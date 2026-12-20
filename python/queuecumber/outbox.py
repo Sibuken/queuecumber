@@ -1,8 +1,12 @@
 """Transactional workflow starts for a separate business database."""
 
+import argparse
 import json
+import os
+import sys
+import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, LiteralString, cast
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -11,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .activity import InputT, T
 from .client import Client
+from .resources import resource
 from .workflow import Handler
 
 
@@ -119,3 +124,73 @@ def relay(
         if accepted:
             delivered += updated.rowcount
     return delivered
+
+
+def migrate(source: psycopg.Connection) -> None:
+    """Install only the transactional outbox in the application's search path."""
+    with source.transaction():
+        source.execute("select pg_advisory_xact_lock(17439001)")
+        check_source(source)
+        source.execute(cast(LiteralString, resource("deploy", "application.sql")))
+        source.execute("""select namespace,tenant,workflow,request_key,request,created,
+            deadline,due,attempts,accepted,review,last_error from qc_starts limit 0""")
+
+
+def check_source(source: psycopg.Connection) -> None:
+    if source.execute(
+        "select 1 from pg_namespace where nspname='queuecumber'"
+    ).fetchone():
+        raise ValueError("QUEUECUMBER_OUTBOX_DSN points to a Queuecumber database")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="queuecumber outbox")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("migrate", help="Install qc_starts in the business database")
+    commands.add_parser("status", help="Print pending, review and lag_seconds")
+    delivery = commands.add_parser("relay", help="Forward a batch of at most 32 starts")
+    delivery.add_argument(
+        "--watch", action="store_true", help="Keep polling for new requests"
+    )
+    args = parser.parse_args(argv)
+    src = os.getenv("QUEUECUMBER_OUTBOX_DSN")
+    dst = os.getenv("QUEUECUMBER_DSN")
+    if not src or not src.strip():
+        print("Set QUEUECUMBER_OUTBOX_DSN for the business database", file=sys.stderr)
+        return 1
+    if args.command == "relay" and (not dst or not dst.strip()):
+        print("Set QUEUECUMBER_DSN for the workflow database", file=sys.stderr)
+        return 1
+    try:
+        with psycopg.connect(src, autocommit=True, connect_timeout=5) as source:
+            if args.command == "migrate":
+                migrate(source)
+                return 0
+            check_source(source)
+            if args.command == "status":
+                print(json.dumps(metrics(source)))
+                return 0
+            assert dst
+            with psycopg.connect(dst, autocommit=True, connect_timeout=5) as target:
+                if not target.execute(
+                    "select 1 where to_regprocedure('queuecumber.apply(text,jsonb)') is not null"
+                ).fetchone():
+                    raise ValueError("Missing workflow schema on QUEUECUMBER_DSN")
+                while True:
+                    count = relay(source, target)
+                    if count or not args.watch:
+                        print(json.dumps(dict(delivered=count)), flush=True)
+                    if not args.watch:
+                        return 0
+                    if count < 32:
+                        time.sleep(1)
+    except psycopg.Error, ValueError:
+        print(
+            "Outbox command failed. Check database roles, separate DSNs and migrations.",
+            file=sys.stderr,
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

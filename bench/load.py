@@ -167,13 +167,14 @@ async def feed(lab, name, rate, count, io=False):
             if minute == 90:
                 await asyncio.to_thread(lab.up, "b", False, 2)
                 await asyncio.to_thread(lab.activate, "b", 2)
+                record(lab, "rollout.jsonl", dict(at=time.time(), build="b"))
             if minute == 180:
                 cid = (
                     await asyncio.to_thread(lab.compose, "b", "ps", "-q", "worker")
                 ).split()[0]
                 await asyncio.to_thread(lab.cmd, "docker", "kill", cid)
                 record(lab, "faults.jsonl", dict(at=time.time(), lost=cid))
-            await asyncio.to_thread(sample, lab)
+            await asyncio.to_thread(sample, lab, minute)
 
     async def send(i):
         start = time.time()
@@ -212,6 +213,10 @@ def resources(lab):
         "config.jsonl",
         dict(
             pools=lab.env["QUEUECUMBER_POOLS"],
+            host_python=sys.version.split()[0],
+            image=lab.cmd("docker", "image", "inspect", "-f", "{{.Id}}", lab.image),
+            db_version=lab.one("show server_version"),
+            connections=lab.one("select count(*) from pg_stat_activity"),
             clock=clock(lab),
             topology="host SDK, isolated bridge, PostgreSQL 15, one Docker VM",
         ),
@@ -248,7 +253,21 @@ def bench(lab):
             profile(lab, label + "-burst", rate * 2, rate * 120, io)
 
 
-def sample(lab):
+def rss_kib(output: str) -> int:
+    """Sum process RSS. BusyBox ps abbreviates large KiB values with m/g."""
+    rows = output.splitlines()[1:]
+    if not rows:
+        raise ValueError("no worker processes")
+    total = 0
+    for row in rows:
+        value = row.split()[1].lower()
+        unit = value[-1]
+        scale = {"k": 1, "m": 1024, "g": 1024**2}
+        total += round(float(value[:-1]) * scale[unit]) if unit in scale else int(value)
+    return total
+
+
+def sample(lab, minute: int = 0):
     containers = lab.compose(
         "b" if lab.one("select build from deployments") == "b" else "a",
         "ps",
@@ -260,12 +279,17 @@ def sample(lab):
     stats = lab.cmd(
         "docker", "stats", "--no-stream", "--format", "{{json .}}", *containers
     ).splitlines()
+    workers = [json.loads(line) for line in stats]
+    for worker in workers:
+        output = lab.cmd("docker", "top", worker["Container"], "-eo", "pid,rss,comm")
+        worker["rss_kib"] = rss_kib(output)
     record(
         lab,
         "resources.jsonl",
         dict(
             at=time.time(),
-            workers=[json.loads(line) for line in stats],
+            minute=minute,
+            workers=workers,
             connections=lab.one("select count(*) from pg_stat_activity"),
             queue=lab.one("select count(*) from commands where state='READY'"),
         ),

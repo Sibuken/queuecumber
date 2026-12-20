@@ -14,6 +14,7 @@ Start with [Your first workflow](tutorial/first-workflow.md). You will submit a 
 | How can I wait for approval or process a batch? | [Signals and child workflows](guides/coordination.md) |
 | How do I find a stalled order? | [Inspect a run](guides/inspect.md) |
 | How do I replace a worker without breaking a long operation? | [Deploy and drain](guides/deploy.md) |
+| What should I check before restarting workers after restoring the database? | [Restore PostgreSQL and reconcile operations](guides/restore.md) |
 
 ## Look up a detail
 

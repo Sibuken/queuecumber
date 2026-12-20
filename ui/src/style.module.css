@@ -475,3 +475,24 @@ details[open] > *:not(summary) {
     font-size: 26px;
   }
 }
+
+.queues {
+  margin-top: 12px;
+}
+.queues p,
+.queues small,
+.queues code {
+  color: var(--mute);
+  font-size: 13px;
+}
+.queues p {
+  margin-bottom: 12px;
+}
+.queues small {
+  display: block;
+  margin-top: 4px;
+}
+.queues td:last-child {
+  min-width: 260px;
+  white-space: normal;
+}

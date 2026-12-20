@@ -1,13 +1,13 @@
 """AC-704. The external-effect matrix is exercised by verify-001 and verify-002."""
 
 import json
-import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
 from examples.release import empty
 from queuecumber.scheduling import schedule_definition
 from tests.release.lab import Lab, wait
+from tests.release.restore import restore
 from tests.support.postgres import call as apply
 
 
@@ -17,58 +17,6 @@ def inventory(lab, stage):
     ).fetchall()
     (lab.path / (stage + ".json")).write_text(json.dumps(rows))
     return {r[0] for r in rows}
-
-
-def restore(lab):
-    before = inventory(lab, "backup")
-    dump = subprocess.check_output(
-        ["docker", "exec", lab.name, "pg_dump", "-U", "postgres", "-Fc", "postgres"],
-        timeout=60,
-    )
-    # No worker or outbound network on the recovery instance.
-    node = lab.name + "-restore"
-    lab.cmd(
-        "docker",
-        "run",
-        "-d",
-        "--rm",
-        "--network",
-        "none",
-        "--name",
-        node,
-        "-e",
-        "POSTGRES_PASSWORD",
-        "postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd",
-    )
-    lab.callback(lab.cmd, "docker", "stop", "-t", "2", node)
-    run = ["docker", "exec", "-i", node]
-    wait(
-        lambda: (
-            "accepting connections"
-            in lab.cmd(*run, "pg_isready", "-h", "127.0.0.1", check=False)
-        )
-    )
-    subprocess.run(
-        [
-            *run,
-            "pg_restore",
-            "-U",
-            "postgres",
-            "--no-owner",
-            "--no-acl",
-            "--exit-on-error",
-            "-d",
-            "postgres",
-        ],
-        input=dump,
-        check=True,
-        timeout=60,
-    )
-    data = lab.cmd(
-        *run, "psql", "-U", "postgres", "-Atc", "select run_id from queuecumber.runs"
-    )
-    assert set(data.splitlines()) == before
-    print("restore", len(before), flush=True)
 
 
 def faults(lab):

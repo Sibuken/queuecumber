@@ -36,6 +36,15 @@ def seed(db):
         }
         | {"traces.read"}
     )
+    queued = db.execute(
+        """select apply('start',jsonb_build_object('run',gen_random_uuid(),
+        'namespace','cloud','tenant','queue-test','key','deferred',
+        'workflow','cloud.prepare_snapshot.v1','input',jsonb_build_object('volume_id','pending')))"""
+    ).fetchone()[0]
+    db.execute(
+        "update commands set retry_at=now()+interval '1 hour' where run_id=%s",
+        (queued,),
+    )
     malicious = "<img src=x onerror=alert(1)>"
     for browser in ("chromium", "firefox"):
         for tenant in ("", browser):

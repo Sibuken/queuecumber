@@ -274,6 +274,7 @@ impl Executor {
                 });
             }
         }
+        let spawning = std::time::Instant::now();
         let process = command
             .args(["-m", "queuecumber.executor", pool, &session, &id])
             .stdin(Stdio::from(OwnedFd::from(child)))
@@ -336,7 +337,12 @@ impl Executor {
         ex.send(reply).await?;
         let ready = ex.read().await?;
         check(ready.correlation_id == Some(corr) && required(ready.ready)?.slots == Some(1))?;
-        eprintln!("executor ready pool={pool} id={} pid={}", ex.id, ex.pid());
+        eprintln!(
+            "executor ready pool={pool} id={} pid={} startup_us={}",
+            ex.id,
+            ex.pid(),
+            spawning.elapsed().as_micros()
+        );
         Ok(ex)
     }
     pub fn pid(&self) -> u32 {

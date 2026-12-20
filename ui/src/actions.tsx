@@ -491,6 +491,94 @@ function Review({ item }: { item: Item }) {
     </form>
   );
 }
+const queueReasons: Record<string, [string, string]> = {
+  LOCK: [
+    "Блокировка ресурса",
+    "Проверьте более ранние запуски с тем же ресурсом и открытые сверки.",
+  ],
+  QUOTA: ["Достигнут лимит", "Сравните занятые места с лимитом параллелизма."],
+  DELAY: ["Отложенная команда", "Дождитесь срока выдачи команды."],
+  RATE: [
+    "Ограничение частоты",
+    "Проверьте срок следующего допуска и политику частоты.",
+  ],
+  WINDOW: ["Ожидание окна", "Проверьте доступность окна выполнения."],
+  UNKNOWN_ROUTE: [
+    "Неизвестный маршрут",
+    "Проверьте регистрацию обработчика, версию и очередь.",
+  ],
+  SLEEPING_POOL: [
+    "Пул не запущен",
+    "Проверьте число исполнителей и механизм пробуждения.",
+  ],
+  UNAVAILABLE_BUILD: [
+    "Нет подходящей сборки",
+    "Сверьте активную сборку с каталогом воркеров.",
+  ],
+  WAITING_SLOT: [
+    "Ожидание выдачи",
+    "Проверьте свободные слоты и скорость разбора очереди.",
+  ],
+};
+
+function QueueRows({ rows }: { rows: Item[] }) {
+  return (
+    <div className={s.queues}>
+      <p>
+        Возраст считается с разрешённого срока выдачи. Блокировки ресурса
+        относятся к запускам Queuecumber.
+      </p>
+      <div
+        className={s.scroll}
+        tabIndex={0}
+        role="region"
+        aria-label="Очереди по пулам"
+      >
+        <table aria-label="Диагностика очередей">
+          <thead>
+            <tr>
+              <th>Очередь и пул</th>
+              <th>Команд</th>
+              <th>Возраст</th>
+              <th>Ближайший срок</th>
+              <th>Причина и проверка</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((item) => {
+              const reason = String(item.reason);
+              const [name, hint] = queueReasons[reason] ?? [reason, ""];
+              return (
+                <tr key={JSON.stringify([item.queue, item.pool, reason])}>
+                  <td>
+                    <strong>{String(item.queue)}</strong>
+                    <small>{String(item.pool)}</small>
+                  </td>
+                  <td>{String(item.depth)}</td>
+                  <td>
+                    {typeof item.age_seconds === "number"
+                      ? item.age_seconds + " с"
+                      : "—"}
+                  </td>
+                  <td>
+                    {typeof item.next_due_at === "string"
+                      ? date(item.next_due_at)
+                      : "—"}
+                  </td>
+                  <td>
+                    <strong>{name}</strong> <code>{reason}</code>
+                    <small>{hint}</small>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function List({
   path,
   title,
@@ -536,6 +624,8 @@ function List({
         <p role={error ? "alert" : undefined}>{error || "Загрузка…"}</p>
       ) : !rows.length ? (
         "Нет записей"
+      ) : path === "queues" ? (
+        <QueueRows rows={rows} />
       ) : (
         rows.map((item, i) => (
           <div

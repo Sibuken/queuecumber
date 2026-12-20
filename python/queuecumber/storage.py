@@ -20,6 +20,15 @@ def migrate() -> None:
         conn.transaction(),
     ):
         conn.execute("select pg_advisory_xact_lock(17439001)")
+        # Share the install lock with outbox.migrate even when roles use different search paths.
+        if conn.execute("""select 1 from pg_catalog.pg_tables
+            where tablename='qc_starts' and not exists (
+                select from pg_catalog.pg_tables
+                where schemaname='queuecumber' and tablename='schema_version'
+            ) limit 1""").fetchone():
+            raise ValueError(
+                "Refusing to install worker tables in the business outbox database"
+            )
         for revision in range(1, 8):
             sql = resource("migrations", f"{revision:03d}.sql")
             conn.execute(cast(LiteralString, sql))

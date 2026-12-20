@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import time
+from datetime import datetime
 
 import psycopg
 
@@ -22,7 +23,7 @@ def watch(
     *,
     once: bool = False,
     timeout: float | None = None,
-) -> None:
+) -> datetime:
     if (
         service != "worker"
         or not re.fullmatch("[a-z0-9][a-z0-9_-]*", project)
@@ -40,7 +41,7 @@ def watch(
             (project, build),
         )
         row = db.execute(
-            """select queuecumber.wake_demand('default',null) from queuecumber.deployments
+            """select queuecumber.wake_demand('default',null),clock_timestamp() from queuecumber.deployments
          where namespace='cloud' and worker_group='cloud' and build=%s""",
             (build,),
         ).fetchone()
@@ -56,7 +57,7 @@ def watch(
                 )
                 print("wake_seconds", time.monotonic() - then, flush=True)
                 if once:
-                    return
+                    return row[1]
         time.sleep(1)
     raise TimeoutError("no demand")
 

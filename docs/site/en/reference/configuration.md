@@ -9,6 +9,7 @@ Configure the environment of each process. Keep database credentials in a secret
 | `QUEUECUMBER_APP` | Trusted import target such as `examples.labels:app`. Use the same target in the migrator, worker and management API |
 | `QUEUECUMBER_LISTEN_DSN` | Direct PostgreSQL connection for migrations and session-based listening |
 | `QUEUECUMBER_DSN` | Worker queries. May use a transaction pool |
+| `QUEUECUMBER_OUTBOX_DSN` | Application database for outbox commands. The relay uses QUEUECUMBER_DSN for delivery. See [two databases](../guides/start.md) |
 | `QUEUECUMBER_BUILD` | Immutable build ID. The initial local deployment uses `001` |
 | `QUEUECUMBER_QUEUE` | Worker queue. Default `default` |
 | `QUEUECUMBER_POOLS` | Process counts, for example `{"workflow":1,"async_io":2}` |

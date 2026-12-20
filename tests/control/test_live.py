@@ -601,6 +601,39 @@ def test_ac503_schedule():
         assert item["paused"] == (i == 1) and item["version"] == i + 1
 
 
+def test_ac502_queue_timing():
+    c = Http("operator")
+    run = start(c)["run_id"]
+    path = BASE + "/queues?namespace=cloud"
+    with db() as conn:
+
+        def update(retry_minutes):
+            conn.execute(
+                """update commands
+                   set due_at=case when %s then 'infinity' else now()-interval '1 hour' end,
+                       retry_at=now()+%s::int*interval '1 minute'
+                   where run_id=%s""",
+                (retry_minutes is None, retry_minutes, run),
+            )
+            return c.request(path)["items"]
+
+        try:
+            rows = update(10)
+            rate = next(row for row in rows if row["reason"] == "RATE")
+            assert rate["age_seconds"] == 0 and rate["next_due_at"]
+            output = cli("queue", "list", "--cluster", "east", "--namespace", "cloud")
+            assert rate in output["items"]
+            rows = update(None)
+            window = next(row for row in rows if row["reason"] == "WINDOW")
+            assert window["age_seconds"] == 0 and "next_due_at" not in window
+            rows = update(-5)
+            assert any(300 <= row["age_seconds"] < 315 for row in rows)
+        finally:
+            conn.execute(
+                "select apply('cancel', jsonb_build_object('run',%s::uuid))", (run,)
+            )
+
+
 def test_ac502_infrastructure():
     c = Http("operator")
     q = "?namespace=cloud"

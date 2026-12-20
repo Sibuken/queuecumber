@@ -26,17 +26,19 @@ requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["queuecumber", "queuecumber.contracts", "queuecumber.migrations"]
+packages = ["queuecumber", "queuecumber.contracts", "queuecumber.migrations", "queuecumber.deploy"]
 
 [tool.setuptools.package-dir]
 queuecumber = "python/queuecumber"
 "queuecumber.contracts" = "spec/contracts"
 "queuecumber.migrations" = "migrations"
+"queuecumber.deploy" = "deploy"
 
 [tool.setuptools.package-data]
 queuecumber = ["*.pyi", "py.typed"]
 "queuecumber.contracts" = ["openapi.yaml"]
 "queuecumber.migrations" = ["*.sql"]
+"queuecumber.deploy" = ["application.sql"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]

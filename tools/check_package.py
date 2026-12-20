@@ -26,6 +26,7 @@ def main():
                 "py.typed",
                 "executor_pb2.pyi",
                 "contracts/openapi.yaml",
+                "deploy/application.sql",
                 *("migrations/" + p.name for p in (root / "migrations").glob("*.sql")),
             ]:
                 package.getinfo("queuecumber/" + name)
@@ -52,6 +53,7 @@ from queuecumber.registry import load_app
 from queuecumber.resources import resource
 app=App('cloud')
 assert load_app('__main__:app') is app
+assert 'qc_starts' in resource('deploy','application.sql')
 assert 'create schema' in resource('migrations','001.sql')
 assert management.API['openapi'].startswith('3.')
 """,

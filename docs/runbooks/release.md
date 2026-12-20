@@ -2,6 +2,22 @@
 
 Исходный каталог команд — корень репозитория. Сборка `docker build -t queuecumber:local .` содержит пример `release` для локального стенда. Для поставки задавайте разные неизменяемые идентификаторы сборок и ссылки на проверенные образы по digest. Во время перехода обе сборки должны иметь ёмкость для обслуживаемых маршрутов. Сохраните поколение, список сессий, открытые запуски и резервную копию.
 
+## Клиентская база и outbox
+
+Для раздельной установки направьте мигратор Queuecumber на техническую БД. В клиентской БД создайте только таблицу qc_starts и индекс. Сначала передайте в QUEUECUMBER_OUTBOX_DSN реквизиты мигратора клиентской БД.
+
+```sh
+docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN "$QC_IMAGE" queuecumber outbox migrate
+```
+
+После подготовки технической БД и регистрации обработчиков используйте отдельные рабочие логины. Приложению нужны SELECT, INSERT и UPDATE для qc_starts, процессу доставки нужны SELECT и UPDATE. Задайте одинаковую схему поиска таблицы. Для доставки QUEUECUMBER_OUTBOX_DSN ведёт в клиентскую БД, QUEUECUMBER_DSN — в техническую БД с правами вызова функции старта и доступа к её данным. Проверьте конфигурацию разовой отправкой и статусом, затем запустите доставку под супервизором.
+
+```sh
+docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN -e QUEUECUMBER_DSN "$QC_IMAGE" queuecumber outbox relay
+docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN "$QC_IMAGE" queuecumber outbox status
+docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN -e QUEUECUMBER_DSN "$QC_IMAGE" queuecumber outbox relay --watch
+```
+
 ## Compose
 
 1. Создайте отдельную сеть и базу. Передайте через хранилище секретов прямой `QUEUECUMBER_LISTEN_DSN` владельца схемы и отдельный `WORKER_DSN`. Воркерам не нужны права владельца БД, доступ к Docker, токенам панели и назначениям пользователей. Разворачивайте доверенный код в пределах одной базы. SQL-функции работают с правами вызывающей стороны, поэтому рабочая роль имеет доступ к данным всех арендаторов. Не используйте её для внешних клиентов.

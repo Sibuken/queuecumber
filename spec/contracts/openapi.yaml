@@ -888,6 +888,7 @@ paths:
                       - pool
                       - depth
                       - reason
+                      - age_seconds
                       properties:
                         queue:
                           $ref: '#/components/schemas/Name'
@@ -895,6 +896,10 @@ paths:
                           $ref: '#/components/schemas/Name'
                         depth:
                           $ref: '#/components/schemas/Counter'
+                        age_seconds:
+                          $ref: '#/components/schemas/Counter'
+                        next_due_at:
+                          $ref: '#/components/schemas/Timestamp'
                         reason:
                           $ref: '#/components/schemas/Name'
               example:
@@ -903,6 +908,7 @@ paths:
                   pool: workflow
                   depth: 1
                   reason: WAITING_SLOT
+                  age_seconds: 12
         default:
           $ref: '#/components/responses/Error'
       x-permission: queues.read

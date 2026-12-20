@@ -28,6 +28,13 @@ async fn main() -> std::io::Result<()> {
             }
             runtime::worker().await
         }
+        _ if args.first().is_some_and(|arg| arg == "outbox") => {
+            use std::os::unix::process::CommandExt;
+            Err(std::process::Command::new("python")
+                .args(["-m", "queuecumber.outbox"])
+                .args(&args[1..])
+                .exec())
+        }
         _ if args.len() >= 2 => control::command(&args).await,
         _ => Err(std::io::Error::other("invalid command")),
     }

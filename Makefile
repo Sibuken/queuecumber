@@ -52,7 +52,7 @@ bench-smoke:
 test-supply:
 	mkdir -p reports
 	.venv/bin/python tools/supply.py > reports/inventory.json
-	PYTHONPATH=python:. .venv/bin/python -m pytest -q tests/release/test_supply.py bench/test_load.py
+	PYTHONPATH=python:. .venv/bin/python -m pytest -q tests/release/test_supply.py tests/release/test_restore.py tests/release/test_outbox.py bench
 
 test-observers:
 	PYTHONPATH=python:. .venv/bin/python -m bench.observers
@@ -60,13 +60,7 @@ test-recovery-latency:
 	PYTHONPATH=python:. .venv/bin/python -m bench.recovery
 
 verify-007:
-	python3 spec/tools/check_specs.py
-	$(MAKE) test-supply
-	$(MAKE) soak
-	$(MAKE) bench
-	$(MAKE) verify-001 verify-002 verify-003 verify-004 verify-005 verify-006
-	$(MAKE) test-compose test-k8s test-adapters test-faults
-	$(MAKE) test-observers test-recovery-latency
+	PYTHONPATH=python:. .venv/bin/python -m bench.verify
 
 .PHONY: locks check-locks lint format check-package
 locks:
@@ -93,3 +87,19 @@ test-tutorial:
 docs:
 	npm --prefix docs run build
 	npm --prefix docs test
+
+.PHONY: test-backends
+test-backends:
+	python3 -m tests.backends.verify
+
+.PHONY: test-restore
+test-restore:
+	PYTHONPATH=python:. .venv/bin/python -m tests.release.restore
+
+.PHONY: test-pitr
+test-pitr:
+	PYTHONPATH=python:. .venv/bin/python -m tests.release.pitr
+
+.PHONY: bench-cold
+bench-cold:
+	PYTHONPATH=python:. .venv/bin/python -m bench.cold

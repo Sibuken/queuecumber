@@ -15,6 +15,8 @@ import yaml
 
 from tests.support.postgres import call as apply
 
+POSTGRES_IMAGE = "postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd"
+
 
 def wait(fn, seconds=35, interval=0.2):
     end = time.monotonic() + seconds
@@ -31,7 +33,7 @@ class Lab(ExitStack):
         self.k8s = platform == "k8s"
         self.name = "qc" + uuid4().hex[:16]
         self.image = self.name + ":local"
-        self.path = Path("reports") / self.name
+        self.path = Path(os.environ.get("QC_LAB_DIR", f"reports/{self.name}"))
         self.path.mkdir(parents=True)
         self.network = "kind" if self.k8s else self.name
         self.env = os.environ | dict(
@@ -70,6 +72,12 @@ class Lab(ExitStack):
         except BaseException:
             self.close()
             raise
+
+    def postgres_mounts(self) -> tuple[str, ...]:
+        return ()
+
+    def postgres_settings(self) -> tuple[str, ...]:
+        return ()
 
     def setup(self):
         self.cmd("git", "rev-parse", "HEAD")
@@ -124,7 +132,9 @@ class Lab(ExitStack):
             "POSTGRES_PASSWORD",
             "-p",
             "127.0.0.1::5432",
-            "postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd",
+            *self.postgres_mounts(),
+            POSTGRES_IMAGE,
+            *self.postgres_settings(),
             "-c",
             "max_connections=250",
             "-c",

@@ -28,8 +28,12 @@ items:
     href: guides/coordination.md
   - name: Диагностика запуска
     href: guides/inspect.md
+  - name: Почему растёт очередь
+    href: guides/queues.md
   - name: Обновление без прерывания работы
     href: guides/deploy.md
+  - name: Восстановление PostgreSQL и сверка операций
+    href: guides/restore.md
 - name: Справочники
   items:
   - name: Python SDK

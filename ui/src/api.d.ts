@@ -1755,7 +1755,8 @@ export interface operations {
                      *           "queue": "default",
                      *           "pool": "workflow",
                      *           "depth": 1,
-                     *           "reason": "WAITING_SLOT"
+                     *           "reason": "WAITING_SLOT",
+                     *           "age_seconds": 12
                      *         }
                      *       ]
                      *     }
@@ -1765,6 +1766,8 @@ export interface operations {
                             queue: components["schemas"]["Name"];
                             pool: components["schemas"]["Name"];
                             depth: components["schemas"]["Counter"];
+                            age_seconds: components["schemas"]["Counter"];
+                            next_due_at?: components["schemas"]["Timestamp"];
                             reason: components["schemas"]["Name"];
                         }[];
                     };

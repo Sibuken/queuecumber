@@ -28,8 +28,12 @@ items:
     href: guides/coordination.md
   - name: Inspect a run
     href: guides/inspect.md
+  - name: Diagnose a growing queue
+    href: guides/queues.md
   - name: Deploy a new build while work is running
     href: guides/deploy.md
+  - name: Restore PostgreSQL and reconcile operations
+    href: guides/restore.md
 - name: Reference
   items:
   - name: Python SDK

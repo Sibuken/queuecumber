@@ -83,9 +83,13 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   const fresh = page.waitForResponse(
     (r) => r.url().includes("/graph?") && r.status() === 200,
   );
-  execFileSync("python3", ["-m", "tests.observability.update", "gap", browser], {
-    cwd: "..",
-  });
+  execFileSync(
+    "python3",
+    ["-m", "tests.observability.update", "gap", browser],
+    {
+      cwd: "..",
+    },
+  );
   await fresh;
   await expect(page.getByText(/Ревизия 10 ·/)).toBeVisible();
   const afterReconnect = page.waitForResponse(
@@ -143,6 +147,15 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   await button("Подтвердить").click();
   await expect(page.getByRole("status").first()).toContainText("Создан");
   await button("Инфраструктура").click();
+  const queues = page.getByRole("table", { name: "Диагностика очередей" });
+  const delayed = queues
+    .getByRole("row")
+    .filter({ hasText: "Ограничение частоты" });
+  await expect(
+    delayed.getByRole("cell", { name: "0 с", exact: true }),
+  ).toBeVisible();
+  await expect(delayed).toContainText("RATE");
+  await queues.screenshot({ animations: "disabled", path: out + "-queues.png" });
   await expect(
     page.getByText("Поколение", { exact: false }).first(),
   ).toBeVisible();

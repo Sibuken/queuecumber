@@ -9,6 +9,7 @@
 | `QUEUECUMBER_APP` | Доверенный путь импорта, например `examples.labels:app`. Используйте одно значение в миграторе, воркере и API управления |
 | `QUEUECUMBER_LISTEN_DSN` | Прямое подключение к PostgreSQL для миграций и подписки в постоянной сессии |
 | `QUEUECUMBER_DSN` | Запросы воркера. Допустим пул в режиме transaction |
+| `QUEUECUMBER_OUTBOX_DSN` | Клиентская БД для команд outbox. Получатель relay задаётся через QUEUECUMBER_DSN. См. [две базы](../guides/start.md) |
 | `QUEUECUMBER_BUILD` | Неизменяемый ID сборки. Первое локальное развёртывание использует `001` |
 | `QUEUECUMBER_QUEUE` | Очередь воркера. По умолчанию `default` |
 | `QUEUECUMBER_POOLS` | Количество процессов, например `{"workflow":1,"async_io":2}` |
