@@ -79,7 +79,7 @@ class PostgreSQLBackend(Backend):
             """),
                 _params(key),
             )
-            return dict(rows)
+            return dict(rows.all())
 
     async def failed_children(self, key: RunKey) -> list[str]:
         """List child IDs eligible for a failed-only rerun."""

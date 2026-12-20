@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version from pyproject.toml (e.g. 0.2.0). Leave empty for build only."
+        description: "Release version from pyproject.toml (e.g. 0.3.0). Leave empty for build only."
         type: string
         required: false
         default: ''

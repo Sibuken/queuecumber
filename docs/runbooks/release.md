@@ -29,7 +29,7 @@ docker run --rm "$QC_IMAGE" queuecumber db sql roles > roles.sql
 psql -X -v ON_ERROR_STOP=1 -1 -f roles.sql
 ```
 
-Use PGHOST, PGDATABASE and a separate administrator role for psql. Assign qc_worker to the worker login and qc_watcher to the observer. Configure identity as described in the [README](../../README.md#control). Reserve connections for management, migration, overlapping groups, Python, metrics, LISTEN and lease renewal. Restrict port 8080 to monitoring.
+Use PGHOST, PGDATABASE and a separate administrator role for psql. Assign qc_worker to the worker login and qc_watcher to the observer. Configure identity as described in the [management setup](development.md#management). Reserve connections for management, migration, overlapping groups, Python, metrics, LISTEN and lease renewal. Restrict port 8080 to monitoring.
 
 3. Start the first group and verify its health. Use distinct project names. Even initial activation needs the current generation. For upgrades supply a new QC_IMAGE and repeat migration with B's QUEUECUMBER_BUILD before bringing up B.
 
@@ -38,7 +38,7 @@ QC_BUILD=a docker compose -p cloud-a -f examples/deployment/compose/compose.yaml
 QC_BUILD=b docker compose -p cloud-b -f examples/deployment/compose/compose.yaml up -d --wait
 ```
 
-4. Keep A if migration, warmup or compatibility checks fail. Otherwise use the [activation commands](../../README.md#002--processes-and-rolling-upgrades) with the expected generation and a unique operation key. PostgreSQL grants admission separately from readiness. Wait until all recorded A sessions report DRAINED before removal. After an interruption inspect the journal and retry the original command with the same key.
+4. Keep A if migration, warmup or compatibility checks fail. Otherwise use the [activation commands](development.md#processes-and-rolling-upgrades) with the expected generation and a unique operation key. PostgreSQL grants admission separately from readiness. Wait until all recorded A sessions report DRAINED before removal. After an interruption inspect the journal and retry the original command with the same key.
 
 ```sql
 select namespace, worker_group, build, generation from queuecumber.deployments;

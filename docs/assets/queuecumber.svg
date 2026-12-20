@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="230" viewBox="0 0 1120 230" role="img" aria-labelledby="title description">
+  <title id="title">Queuecumber</title>
+  <desc id="description">Durable workflows for Python. A workflow waits on a timer and resumes to completion.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2=".25">
+      <stop stop-color="#0b2233"/>
+      <stop offset="1" stop-color="#083f40"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.25" fill="#98eedb" opacity=".19"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <mask id="mesh">
+      <rect x="525" width="320" height="230" fill="url(#fade)"/>
+      <rect x="845" width="275" height="230" fill="white"/>
+    </mask>
+    <g id="seed">
+      <path d="M-5-21Q0-39 5-21Q5-15 0-10Q-5-15-5-21Z" fill="#12846c"/>
+    </g>
+  </defs>
+  <rect width="1120" height="230" rx="22" fill="url(#background)"/>
+  <rect width="1120" height="230" rx="22" fill="url(#grid)" mask="url(#mesh)"/>
+  <g transform="translate(107,112)">
+    <circle r="51" fill="#1cd0a6"/>
+    <circle r="42" fill="#cefa8b"/>
+    <circle r="34" fill="#e1ffb3"/>
+    <use href="#seed"/><use href="#seed" transform="rotate(60)"/>
+    <use href="#seed" transform="rotate(120)"/><use href="#seed" transform="rotate(180)"/>
+    <use href="#seed" transform="rotate(240)"/><use href="#seed" transform="rotate(300)"/>
+    <path d="M26 26L49 49" stroke="#0c2534" stroke-width="24" stroke-linecap="round"/>
+    <path d="M26 26L49 49" stroke="#1cd0a6" stroke-width="13" stroke-linecap="round"/>
+  </g>
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <text x="192" y="115" font-weight="700" font-size="68" letter-spacing="-2.6" fill="#f3fffb">Queuecumber</text>
+    <text x="196" y="158" font-size="28" fill="#a5e9d8">Durable workflows for Python</text>
+  </g>
+  <g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M688 79H811Q839 79 839 107V123Q839 151 867 151H1010" stroke="#3cd9af"/>
+    <circle cx="709" cy="79" r="12" fill="#0c3c42" stroke="#93f3d9"/>
+    <circle cx="709" cy="79" r="4" fill="#93f3d9"/>
+    <circle cx="839" cy="115" r="32" fill="#0a3b40" stroke="#71e7c7"/>
+    <path d="M839 97V115L851 122" stroke="#c6ffeb"/>
+    <path d="M891 145L898 151L891 157" stroke="#bafcde"/>
+    <circle cx="1003" cy="151" r="27" fill="#c7fa87" stroke="#c7fa87"/>
+    <path d="M990 151L999 160L1017 141" stroke="#093b39" stroke-width="5"/>
+  </g>
+</svg>
