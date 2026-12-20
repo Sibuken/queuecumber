@@ -65,9 +65,11 @@ verify-007:
 .PHONY: locks check-locks lint format check-package
 locks:
 	uv lock
+	uv lock --project examples
 	python3 tools/locks.py
 check-locks:
 	uv lock --check
+	uv lock --project examples --check
 	python3 tools/locks.py --check
 lint:
 	.venv/bin/ruff check .

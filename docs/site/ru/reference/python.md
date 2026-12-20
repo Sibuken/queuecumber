@@ -2,6 +2,17 @@
 
 Импортируйте публичные имена из `queuecumber`. Используйте Python 3.14 и зависимости из репозитория. Готовое приложение показано в [первом уроке](../tutorial/first-workflow.md).
 
+## Бэкенд клиента
+
+Для постоянного хранения установите `queuecumber[postgres]`. Передайте асинхронный движок в `Client(app, "cloud", "shop", engine)` или укажите тот же бэкенд явно. Приложение управляет пулом и закрывает его при завершении работы.
+
+```python
+from queuecumber import Client
+from queuecumber.backends.postgresql import PostgreSQLBackend
+
+client = Client(app, "cloud", "shop", backend=PostgreSQLBackend(engine))
+```
+
 ## Регистрация
 
 | API | Назначение |
@@ -16,7 +27,7 @@
 
 ## Клиент
 
-`Client(app, namespace, tenant_id, engine, authorize=...)` принимает асинхронный движок SQLAlchemy. Функция авторизации получает пространство, арендатора, действие и цель. Без неё предполагается, что вызывающему коду можно доверять.
+Выберите один способ [подключения клиента](../backend/client.md) через `engine` или `backend=`. Для изолированных тестов используйте [контракт Backend](../backend/contract.md). Функция авторизации получает пространство, арендатора, действие и цель. Без неё предполагается, что вызывающему коду можно доверять.
 
 | Вызов с await | Результат |
 | --- | --- |
@@ -44,3 +55,7 @@
 Внутри асинхронной activity используйте `await ctx.heartbeat()`, в синхронной — `ctx.heartbeat_sync()`. Продление аренды воркером и сообщение activity о прогрессе решают разные задачи.
 
 О командах workflow читайте в разделе [Сигналы и дочерние запуски](../guides/coordination.md).
+
+## Связанные руководства
+
+[Пулы activity](../guides/pools.md) · [Lifespan и ресурсы](../integrations/redis.md) · [Расписания и пауза](../guides/scheduling.md) · [Тестирование](../guides/testing.md)

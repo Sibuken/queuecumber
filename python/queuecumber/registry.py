@@ -1,10 +1,10 @@
 """Resolve a trusted deployment setting once, separately from client imports."""
 
-import os
 from functools import cache
 from importlib import import_module
 
 from .app import App
+from .settings import application_settings
 
 _EXAMPLES = {
     "batch": "examples.vm_batch:app",
@@ -30,4 +30,4 @@ def load_app(target: str) -> App:
 
 @cache
 def get_app() -> App:
-    return load_app(os.environ.get("QUEUECUMBER_APP", "snapshot"))
+    return load_app(application_settings().app)

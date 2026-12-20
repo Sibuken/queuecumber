@@ -1,11 +1,11 @@
 """One order, one printable label. Run with examples/labels.compose.yaml."""
 
 import asyncio
-import os
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from queuecumber import App, Client, WorkflowContext
+from queuecumber.settings import JournalSettings
 
 app = App("cloud")
 
@@ -22,7 +22,11 @@ async def pack(ctx: WorkflowContext, order: str) -> str:
 
 
 async def main() -> None:
-    dsn = os.environ["QUEUECUMBER_DSN"].replace("postgresql:", "postgresql+psycopg:")
+    dsn = (
+        JournalSettings()
+        .dsn.get_secret_value()
+        .replace("postgresql:", "postgresql+psycopg:")
+    )
     engine = create_async_engine(dsn)
     try:
         client = Client(app, "cloud", "shop", engine)

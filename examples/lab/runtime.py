@@ -12,7 +12,9 @@ from uuid import uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from examples.settings import LabSettings
 from queuecumber import ActivityContext, App, WorkflowContext
+from queuecumber.settings import JournalSettings
 
 app = App("cloud")
 
@@ -33,7 +35,9 @@ def event(kind: str, resource: str, **fields: str) -> None:
 @app.lifespan(pool="async_io")
 async def services() -> AsyncGenerator[Services]:
     engine = create_async_engine(
-        os.environ["QUEUECUMBER_DSN"].replace("postgresql:", "postgresql+psycopg:"),
+        JournalSettings()
+        .dsn.get_secret_value()
+        .replace("postgresql:", "postgresql+psycopg:"),
         connect_args={"prepare_threshold": None},
         pool_size=2,
         pool_pre_ping=True,
@@ -42,7 +46,7 @@ async def services() -> AsyncGenerator[Services]:
     resource = str(uuid4())
     try:
         event("open", resource)
-        if os.getenv("FAIL_WARM") == "yes":
+        if LabSettings().fail_warm == "yes":
             raise RuntimeError("initialization rejected")
         yield Services(resource, async_sessionmaker(engine))
     finally:

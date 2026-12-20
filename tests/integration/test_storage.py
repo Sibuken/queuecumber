@@ -32,12 +32,41 @@ def test_ac102(db):
     with db.transaction():
         db.execute("create table sentinel(x int)")
     subprocess.run(["queuecumber", "db", "migrate"], check=True, timeout=10)
+    from alembic.script import ScriptDirectory
+
+    from queuecumber.backends.postgresql.migrations import configuration
+
+    head = ScriptDirectory.from_config(configuration()).get_current_head()
+    assert db.execute(
+        "select version_num from queuecumber.alembic_version"
+    ).fetchall() == [(head,)]
+    # Simulate the released pre-Alembic journal. Adoption must preserve user data.
+    db.execute("insert into sentinel values (42)")
+    db.execute("drop table queuecumber.alembic_version")
+    db.execute("alter table queuecumber.watchers rename to missing_watchers")
+    try:
+        assert (
+            subprocess.run(["queuecumber", "db", "migrate"], timeout=10).returncode != 0
+        )
+        assert db.execute(
+            "select to_regclass('queuecumber.alembic_version')"
+        ).fetchone() == (None,)
+    finally:
+        db.execute("alter table queuecumber.missing_watchers rename to watchers")
+    subprocess.run(["queuecumber", "db", "migrate"], check=True, timeout=10)
+    assert db.execute(
+        "select version_num from queuecumber.alembic_version"
+    ).fetchall() == [(head,)]
+    assert db.execute("select * from sentinel").fetchall() == [(42,)]
     db.execute("drop table sentinel")
     db.execute("update schema_version set version=99")
     try:
         assert (
             subprocess.run(["queuecumber", "worker", "start"], timeout=8).returncode
             != 0
+        )
+        assert (
+            subprocess.run(["queuecumber", "db", "migrate"], timeout=10).returncode != 0
         )
         assert db.execute("select count(*) from worker_sessions").fetchone() == (0,)
     finally:

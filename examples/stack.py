@@ -16,6 +16,8 @@ from uuid import uuid4
 import httpx
 import psycopg
 
+from examples.settings import BusinessSettings
+
 
 def port() -> int:
     with socket.socket() as sock:
@@ -108,7 +110,7 @@ async def check_orders(url: str) -> None:
     order = {"order_id": "BOX-17", "units": 11}
     async with httpx.AsyncClient(base_url=url, trust_env=False) as http:
         with psycopg.connect(
-            os.environ["QUEUECUMBER_OUTBOX_DSN"], autocommit=True
+            BusinessSettings().dsn.get_secret_value(), autocommit=True
         ) as db:
             # Refuse one outbox write. A partial commit would leave an orphan order.
             db.execute(
@@ -137,7 +139,7 @@ async def check_orders(url: str) -> None:
             await asyncio.sleep(0.2)
         else:
             raise TimeoutError(row)
-    with psycopg.connect(os.environ["QUEUECUMBER_OUTBOX_DSN"]) as db:
+    with psycopg.connect(BusinessSettings().dsn.get_secret_value()) as db:
         assert db.execute("select count(*) from qc_starts").fetchone() == (1,)
     async with client() as sdk:
         run = await sdk.get_run(row["run_id"])

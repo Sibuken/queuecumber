@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import re
 from dataclasses import MISSING, fields, is_dataclass
 from datetime import UTC, datetime
@@ -15,6 +14,7 @@ from psycopg.types.json import Jsonb
 from . import schema_id, typed
 from .problems import Problem, require
 from .registry import get_app
+from .settings import management_settings
 
 
 def schema(t) -> dict[str, Any]:
@@ -187,8 +187,11 @@ def page(c, scope, user, op, path, q, run, workflows, rights):
                         ("trace", "trace_id", "traces.read"),
                         ("logs", "attempt_id", "logs.read"),
                     ):
-                        template = os.getenv(
-                            "QUEUECUMBER_" + field.upper() + "_URL", ""
+                        settings = management_settings()
+                        template = (
+                            settings.trace_url
+                            if field == "trace"
+                            else settings.logs_url
                         )
                         ident = interval.get(key, "")
                         if (

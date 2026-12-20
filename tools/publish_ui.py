@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 import re
 import tempfile
 from pathlib import Path
@@ -48,7 +47,9 @@ def install(source: Path, root: Path, expected: str, critical: bool = False):
         if critical:
             import psycopg
 
-            with psycopg.connect(os.environ["QC_AUTH"]) as conn:
+            from queuecumber.settings import IdentitySettings
+
+            with psycopg.connect(IdentitySettings().dsn.get_secret_value()) as conn:
                 conn.execute("delete from queuecumber.sessions")
                 pointer.replace(root / "current")
         else:

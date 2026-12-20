@@ -8,11 +8,22 @@ const pages = (lang) => readdirSync("site/" + lang, {recursive: true})
   .filter((name) => name.endsWith(".md")).sort();
 
 assert.deepEqual(pages("en"), pages("ru"));
+const navigation = (lang) => read(`site/${lang}/toc.yaml`).split("\n")
+  .filter((line) => /^\s+(?:href:|items:)/.test(line));
+assert.deepEqual(navigation("en"), navigation("ru"), "navigation differs by language");
+const calendarDate = /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})(?!\d)/;
 assert.match(read("dist/index.html"), /url=.\/en\/index.html/);
 let links = 0;
 for (const lang of locales) {
   const toc = read("site/" + lang + "/toc.yaml");
   for (const page of pages(lang)) {
+    const source = `site/${lang}/${page}`;
+    const markdown = read(source);
+    assert.doesNotMatch(markdown, calendarDate, "fixed calendar date: " + source);
+    assert.doesNotMatch(markdown, /(?:\bADR-\d+|\/adr\/|release acceptance|приёмка релиза)/i, source);
+    for (const [, json] of markdown.matchAll(/^```json\n([\s\S]*?)^```/gm)) {
+      assert.doesNotThrow(() => JSON.parse(json), "invalid JSON: " + source);
+    }
     assert(toc.includes("href: " + page), "missing from TOC: " + page);
     const path = lang + "/" + page.replace(/\.md$/, ".html");
     const html = read("dist/" + path);

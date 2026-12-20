@@ -1,6 +1,6 @@
 # Restore PostgreSQL and reconcile external operations
 
-A printer accepted a shipping label at 10:04 UTC. You restore the workflow database to 10:03. The receipt is missing from Queuecumber, but the printer still has the job. Keep workers offline until you can account for that job.
+A printer accepted a shipping label. You restore the workflow database to the point just before that request. The receipt is missing from Queuecumber, but the printer still has the job. Keep workers offline until you can account for that job.
 
 Use this guide when the database itself must be restored. If a worker stopped and PostgreSQL is healthy, start with [Inspect a run](inspect.md).
 
@@ -56,13 +56,7 @@ make test-restore
 make test-pitr
 ```
 
-Each command prints its own report directory. The logical drill compares table counts and content hashes and records discrepancies in `reconciliation.json`. The WAL drill creates a base backup, runs `pg_verifybackup` and writes `pitr.json`. Check the following example from a drill, in UTC.
-
-| Event | Time | Expected result |
-| --- | --- | --- |
-| Third commit | 13:09:31.292242 | Included in `retained` |
-| Recovery target | 13:09:31.297807 | Three runs restored |
-| Fourth commit | 13:09:31.298769 | Listed in `excluded` |
+Each command prints its own report directory. The logical drill compares table counts and content hashes and records discrepancies in `reconciliation.json`. The WAL drill creates a base backup, runs `pg_verifybackup` and writes `pitr.json`. The recovery target falls between the third and fourth commits. Expect three restored runs, the third commit in `retained` and the fourth in `excluded`.
 
 The drill compares every Queuecumber table at the pause and again after recovery. In a separate transaction it expires an uncertain operation's lease and runs two recovery passes. Expect one attempt, one review event and zero ready commands in `simulated_expiry`. The transaction rolls back. The temporary backup and WAL are deleted when the drill exits. Test access to your production backup storage separately.
 

@@ -7,7 +7,6 @@ import dis
 import hashlib
 import inspect
 import json
-import os
 import types
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -22,6 +21,7 @@ from typing import (
 
 from .activity import ActivityError, InputT, T, WorkflowFailed
 from .codec import encode, schema_id, typed
+from .settings import application_settings
 
 
 class OnFailure(StrEnum):
@@ -206,7 +206,7 @@ class WorkflowContext:
                 "seq": seq,
                 "expected": summary(old),
                 "actual": summary(new),
-                "location": f"{os.getenv('QUEUECUMBER_BUILD', '001')}/s{self.pos + 1}",
+                "location": f"{application_settings().build}/s{self.pos + 1}",
             }
         }
         raise Diverged

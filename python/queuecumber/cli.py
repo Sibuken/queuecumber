@@ -1,12 +1,13 @@
 """Management CLI. Session credentials live only in this process."""
 
 import json
-import os
 import sys
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
+
+from .settings import ClientSettings
 
 ROUTES = {
     "auth status": "session",
@@ -56,7 +57,8 @@ def read_json(path: str):
 
 class Client:
     def __init__(self):
-        api = os.getenv("QUEUECUMBER_API", "http://127.0.0.1:8170")
+        settings = ClientSettings()
+        api = settings.api
         self.url = urlsplit(api)
         if (
             not self.url.hostname
@@ -73,7 +75,7 @@ class Client:
             raise ValueError()
         self.headers = {
             "Content-Type": "application/json",
-            "Origin": os.getenv("QUEUECUMBER_ORIGIN", api),
+            "Origin": settings.origin if settings.origin is not None else api,
         }
 
     def request(self, method, path, body=None, key=None):

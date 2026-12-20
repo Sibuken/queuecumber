@@ -2,6 +2,17 @@
 
 Import public names from `queuecumber`. Use Python 3.14 and the dependencies from the repository. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
 
+## Client backend
+
+Install `queuecumber[postgres]` for persistent execution. Pass an existing async engine to `Client(app, "cloud", "shop", engine)` or select the same backend explicitly. The application owns the pool and disposes it at shutdown.
+
+```python
+from queuecumber import Client
+from queuecumber.backends.postgresql import PostgreSQLBackend
+
+client = Client(app, "cloud", "shop", backend=PostgreSQLBackend(engine))
+```
+
 ## Registration
 
 | API | Contract |
@@ -16,7 +27,7 @@ Choose explicit, stable handler names. A function rename can change an implicit 
 
 ## Client
 
-`Client(app, namespace, tenant_id, engine, authorize=...)` takes an async SQLAlchemy engine. The authorisation callback receives namespace, tenant, action and target. Omitting it assumes a trusted caller.
+Supply exactly one [client backend](../backend/client.md) through `engine` or `backend=`. For isolated tests, use the [Backend contract](../backend/contract.md). The authorisation callback receives namespace, tenant, action and target. Omitting it assumes a trusted caller.
 
 | Await this call | Result |
 | --- | --- |
@@ -44,3 +55,7 @@ All values below are seconds.
 Use `await ctx.heartbeat()` inside an async activity or `ctx.heartbeat_sync()` in synchronous code. A worker's lease renewal and an activity's progress report serve different purposes.
 
 For workflow operations see [signals and child workflows](../guides/coordination.md).
+
+## Related guides
+
+[Activity pools](../guides/pools.md) · [Lifespan and resources](../integrations/redis.md) · [Scheduling and pause](../guides/scheduling.md) · [Testing](../guides/testing.md)

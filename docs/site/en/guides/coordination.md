@@ -30,6 +30,10 @@ async def batch(ctx: WorkflowContext, orders: list[str]) -> int:
 
 Each order gets its own run and history. The window allows up to four concurrent branches in this batch. Results follow input order even if the last order finishes first.
 
-The parent returns a count. A successful parent can therefore contain failed children. Open the parent in the panel and inspect the failed positions before requesting a rerun with `failed_only=True`. This option requires the parent's input list to match the child inputs in order.
+The parent returns a count. It can succeed even if a child fails. In **Runs → Requests**, enable **Failed** and expand `orders.batch.v1`. Here three orders succeeded and one failed. The filter shows just the failed order under the parent.
+
+![Successful batch with three successes and one failure, expanded to show the failed orders.pack.v1 run](../../assets/panel/failed-child.png)
+
+Open `orders.pack.v1` and [inspect its history](inspect.md) before requesting a rerun with `failed_only=True`. This option requires the parent's input list to match the child inputs in order.
 
 See the [SDK reference](../reference/python.md) for handles, cancellation and timeout scopes.

@@ -3,13 +3,15 @@
 import pytest
 
 from queuecumber.outbox import main
-from queuecumber.resources import resource
 
 
-def test_ac703_sql_is_separate():
-    sql = resource("deploy", "application.sql").lower()
-    assert sql.count("create table") == 1 and "qc_starts" in sql
-    assert "create schema" not in sql
+def test_ac703_business_migration():
+    from queuecumber.backends.postgresql.migrations.outbox import render
+
+    ddl = render().lower()
+    assert ddl.count("create table") == 1 and "qc_starts" in ddl
+    assert "qc_starts_due" in ddl
+    assert "create schema" not in ddl and "alembic_version" not in ddl
 
 
 @pytest.mark.parametrize("command", ["migrate", "relay", "status"])

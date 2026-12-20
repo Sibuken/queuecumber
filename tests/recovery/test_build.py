@@ -23,3 +23,19 @@ import queuecumber
         ],
         check=True,
     )
+
+
+def test_operator_sql_is_bundled(tmp_path):
+    for name, marker in [
+        ("roles", "create role qc_worker"),
+        ("queue-waits", "BEGIN READ ONLY"),
+        ("queue-locks", "pg_catalog.pg_locks"),
+    ]:
+        sql = subprocess.check_output(
+            ["queuecumber", "db", "sql", name], cwd=tmp_path, text=True
+        )
+        assert marker in sql
+    rejected = subprocess.run(
+        ["queuecumber", "db", "sql", "../roles.sql"], cwd=tmp_path, capture_output=True
+    )
+    assert rejected.returncode and not rejected.stdout

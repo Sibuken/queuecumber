@@ -23,13 +23,11 @@ RUN queuecumber --version && python -c "import queuecumber"
 CMD ["queuecumber","worker","start"]
 
 FROM base AS runtime
-COPY deploy/runtime.lock .
-RUN pip install --no-cache-dir --require-hashes -r runtime.lock
+COPY requirements-runtime.lock .
+RUN pip install --no-cache-dir --require-hashes -r requirements-runtime.lock
 COPY --from=release-build /src/target/release/queuecumber /usr/local/bin/
 COPY python/queuecumber python/queuecumber
 COPY examples examples
-COPY migrations python/queuecumber/migrations
-COPY deploy/application.sql python/queuecumber/deploy/application.sql
 COPY contracts/openapi.yaml python/queuecumber/contracts/openapi.yaml
 ENV PYTHONPATH=/app/python:/app PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001

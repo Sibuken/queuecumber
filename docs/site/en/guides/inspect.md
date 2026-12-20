@@ -2,12 +2,21 @@
 
 Start with the run ID returned by the client. The same order may have several deliberate reruns. Searching by the order number alone can lead you to the wrong history.
 
+## Find the run
+
+Open **Runs** in the [management panel](cli.md). Select the cluster, namespace and tenant in the top bar. Check the last sync time next to **Online** before taking action.
+
+![Runs in demo / cloud / shop showing a batch and a single order](../../assets/panel/runs.png)
+
+In this example, both runs succeeded. Expand **+** next to `orders.batch.v1` to [find the failed child](coordination.md). To investigate why the single order took seven seconds, click `orders.fulfill.v1` and check the full run ID.
+
 ## Follow the timeline
 
-1. Open the management panel, select the cluster, namespace and tenant, and open the run. Check the last synchronisation time before taking action.
-2. Expand the parent to see child runs. A green parent can still have failed branches.
-3. On the timeline, select an attempt with the mouse or keyboard. Compare queue time with execution time. A gap between attempts can be a retry delay.
-4. Check the attempt's worker, epoch and logs. A missing log may indicate expired retention, insufficient access or dropped messages. Consult the history for the committed outcome.
+On **Graph**, compare the time spent waiting with the time spent running. Step `s1` waited 0.30 seconds in the queue. Step `s2` took 4.20 seconds, including a two-second **Retry** delay between attempts.
+
+![Timeline showing two attempts to read stock followed by one attempt to prepare the label](../../assets/panel/timeline.png)
+
+Select **Attempt 1** under `s2` to investigate the first failure. Compare its [logs and trace](../observability/traces.md) with **Attempt 2**. A missing log may indicate expired retention, insufficient access or dropped messages. Check **History** for the committed outcome.
 
 ## Diagnose the wait
 

@@ -12,26 +12,88 @@ items:
   href: index.md
 - name: С чего начать
   items:
-  - name: Первый workflow
+  - name: Установка и первый запуск SDK
+    href: tutorial/quickstart.md
+  - name: Первый workflow с сохранением состояния
     href: tutorial/first-workflow.md
-- name: Основные понятия
+  - name: Приём заказов через FastAPI
+    href: integrations/fastapi.md
+  - name: Подготовка к эксплуатации
+    href: deployment/production.md
+- name: Концепции и архитектура
   items:
+  - name: Как связаны компоненты
+    href: concepts/architecture.md
   - name: Выполнение и воспроизведение
     href: concepts/execution.md
-- name: Практические руководства
+  - name: Гарантии доставки и идемпотентность
+    href: concepts/guarantees.md
+- name: Разработка workflow
   items:
   - name: Безопасный запуск
     href: guides/start.md
-  - name: Решите, можно ли повторить операцию
-    href: guides/recovery.md
-  - name: Дождитесь согласования и обработайте партию
+  - name: Согласование и пакетная обработка
     href: guides/coordination.md
+  - name: Повторы и неизвестный результат
+    href: guides/recovery.md
+  - name: Режимы Auto, I/O и CPU
+    href: guides/pools.md
+  - name: Разовые и периодические запуски
+    href: guides/scheduling.md
+  - name: Пропуски и пересечения запусков
+    href: guides/schedule-policies.md
+  - name: Тестирование workflow
+    href: guides/testing.md
+- name: Backend
+  items:
+  - name: Подключение клиента к PostgreSQL
+    href: backend/client.md
+  - name: Выбор структуры БД
+    href: guides/databases.md
+  - name: Миграции журнала через Alembic
+    href: backend/migrations.md
+  - name: Транзакционный outbox и relay
+    href: backend/outbox.md
+  - name: Тестирование клиента с подменой бэкенда
+    href: backend/contract.md
+- name: Интеграции
+  items:
+  - name: Транзакции SQLAlchemy
+    href: integrations/sqlalchemy.md
+  - name: Пулы соединений Redis
+    href: integrations/redis.md
+  - name: Переход с Prefect
+    href: integrations/prefect.md
+- name: Развёртывание
+  items:
+  - name: Linux и systemd
+    href: deployment/host.md
+  - name: Docker и Compose
+    href: deployment/compose.md
+  - name: Kubernetes и KEDA
+    href: deployment/kubernetes.md
+  - name: Масштабирование и лимиты
+    href: deployment/scaling.md
+  - name: Плавная остановка
+    href: deployment/shutdown.md
+  - name: Обновление и откат
+    href: guides/deploy.md
+- name: Наблюдаемость
+  items:
+  - name: Подключение Prometheus и Grafana
+    href: observability/metrics.md
+  - name: Логи и трассировка OpenTelemetry
+    href: observability/traces.md
+  - name: Метрики и блокировка event loop
+    href: guides/monitoring.md
+- name: Эксплуатация
+  items:
+  - name: Диагностика заказа через CLI
+    href: guides/cli.md
   - name: Диагностика запуска
     href: guides/inspect.md
   - name: Почему растёт очередь
     href: guides/queues.md
-  - name: Обновление без прерывания работы
-    href: guides/deploy.md
   - name: Восстановление PostgreSQL и сверка операций
     href: guides/restore.md
 - name: Справочники
@@ -42,3 +104,5 @@ items:
     href: reference/configuration.md
   - name: Командная строка
     href: reference/cli.md
+  - name: Поиск неисправностей
+    href: reference/troubleshooting.md

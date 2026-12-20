@@ -18,6 +18,7 @@ from . import (
 )
 from . import executor_pb2 as p
 from .registry import get_app
+from .settings import application_settings
 
 MAX = 8 << 20
 
@@ -318,7 +319,7 @@ async def main(pool: str, session: str, executor: str) -> None:
     await send(
         correlation,
         register_executor=p.RegisterExecutor(
-            build_id=os.getenv("QUEUECUMBER_BUILD", "001"),
+            build_id=application_settings().build,
             pool=pool,
             handlers=handlers,
             slots=1,

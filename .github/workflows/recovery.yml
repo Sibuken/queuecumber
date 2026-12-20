@@ -12,7 +12,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           version: '0.7.2'
-      - run: uv sync --locked
+      - run: uv sync --locked --extra postgres
       - run: make lint check-locks check-package test-supply
       - run: make test-tutorial
       - run: make test-examples

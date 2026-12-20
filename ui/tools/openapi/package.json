@@ -1,0 +1,11 @@
+{
+  "name": "@queuecumber/openapi",
+  "private": true,
+  "scripts": {
+    "generate": "openapi-typescript ../../../contracts/openapi.yaml -o ../../src/api.d.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

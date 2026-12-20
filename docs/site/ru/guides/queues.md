@@ -4,7 +4,11 @@
 
 ## Найдите самую старую группу
 
-Откройте **Инфраструктура → Очереди** или выполните команду с правом `queues.read` в пространстве `cloud`. Подставьте имя настроенного кластера. Введите одноразовый код в стандартный ввод.
+Откройте **Infrastructure → Queues** и сравните столбцы **Age** и **Cause and checks**. Начните с 14 команд в пуле `isolated`. Самая старая ждёт уже 34 секунды, поэтому проверьте свободные слоты этого пула. Ещё 200 команд в `async_io` ждут из-за ограничения частоты.
+
+![В очереди 14 команд ждут назначения, три ждут освобождения ресурса и 200 ждут из-за ограничения частоты](../../assets/panel/queues.png)
+
+Чтобы увидеть те же группы в CLI, выполните команду с правом `queues.read` в пространстве `cloud`. Подставьте имя настроенного кластера. Введите одноразовый код в стандартный ввод.
 
 ```bash
 queuecumber queue list --cluster demo --namespace cloud --token-stdin --json
@@ -20,8 +24,7 @@ queuecumber queue list --cluster demo --namespace cloud --token-stdin --json
       "pool": "async_io",
       "reason": "RATE",
       "depth": 200,
-      "age_seconds": 0,
-      "next_due_at": "2026-12-20T12:50:00Z"
+      "age_seconds": 0
     }
   ]
 }
@@ -39,11 +42,11 @@ queuecumber queue list --cluster demo --namespace cloud --token-stdin --json
 
 ## Найдите удерживающую операцию
 
-Администратор БД может выполнить следующие запросы из корня репозитория в отдельной сессии psql. Выберите нужную базу через настройки подключения PostgreSQL. Результаты охватывают все пространства и арендаторов этой БД.
+Администратор БД может выполнить следующие запросы с помощью установленных CLI и psql. Выберите нужную базу через настройки подключения PostgreSQL. Результаты охватывают все пространства и арендаторов этой БД.
 
 ```bash
-psql -X -v ON_ERROR_STOP=1 -f deploy/queue_waits.sql
-psql -X -v ON_ERROR_STOP=1 -f deploy/queue_locks.sql
+queuecumber db sql queue-waits | psql -X -v ON_ERROR_STOP=1
+queuecumber db sql queue-locks | psql -X -v ON_ERROR_STOP=1
 ```
 
 Первый запрос показывает, какие запуски стоят перед `waiting_run` в очереди за ресурсом или занимают квоту. Для одного ожидающего запуска возможны несколько строк. Если `holding_status` равен `NEEDS_REVIEW`, [сверьте внешний эффект](recovery.md).

@@ -2,9 +2,9 @@
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from uuid import uuid4
 
+from queuecumber.backends.postgresql.sql import script
 from tests.support.postgres import call, connect
 
 
@@ -22,7 +22,7 @@ def submit(c):
 
 
 def test_ac502_database_wait():
-    query = Path("deploy/queue_locks.sql").read_text()
+    query = script("queue-locks")
     with (
         connect() as holder,
         connect() as waiter,
@@ -51,7 +51,7 @@ def test_ac502_database_wait():
 
 
 def test_ac502_admission_waits():
-    query = Path("deploy/queue_waits.sql").read_text()
+    query = script("queue-waits")
     with connect() as c:
         holder, waiter = submit(c), submit(c)
         try:

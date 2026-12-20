@@ -1,17 +1,17 @@
 """Read outstanding cut requests from two warehouse queues."""
 
 import asyncio
-import os
 
 import psycopg
 
 from examples.application import app
+from examples.settings import BusinessSettings
 from queuecumber import WorkflowContext
 
 
 async def lengths(warehouse: str, grade: str) -> list[int]:
     async with await psycopg.AsyncConnection.connect(
-        os.environ["QUEUECUMBER_OUTBOX_DSN"], connect_timeout=3
+        BusinessSettings().dsn.get_secret_value(), connect_timeout=3
     ) as db:
         rows = await db.execute(
             """select length_mm from cut_requests

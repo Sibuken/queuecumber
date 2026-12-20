@@ -6,7 +6,7 @@ Queuecumber runs Python workflows backed by a PostgreSQL journal. A Rust worker 
 
 ## Python package
 
-The [SDK](python/README.md) targets CPython 3.14. The wheel includes executors, PostgreSQL migrations, OpenAPI and a client outbox. Persistent execution also needs a Rust worker. See [building and publishing to PyPI](docs/runbooks/pypi.md).
+The [SDK](python/README.md) targets CPython 3.14. For local workflows install `queuecumber`. For persistent workflows with PostgreSQL install `'queuecumber[postgres]'`. The wheel includes executors, PostgreSQL migrations, OpenAPI and a client outbox. Persistent execution also needs a Rust worker. See [building and publishing to PyPI](docs/runbooks/pypi.md).
 
 ## Examples
 
@@ -21,23 +21,26 @@ uv run --locked python -m examples.hello.basic
 Use Python 3.14, uv, the Rust toolchain pinned in rust-toolchain.toml and Docker Compose. Run commands from the repository root.
 
 ```sh
-uv sync --locked
+uv sync --locked --extra postgres
 make lint
 make check-locks
 make check-package
-uv run --locked pytest --collect-only -q
+uv run --locked --extra postgres pytest --collect-only -q
 ```
 
-Run `make format` for Ruff formatting, import sorting and rustfmt. Run `make locks` after changing dependencies. The Python source of truth is uv.lock. Both requirements.lock and deploy/runtime.lock contain hashed pip exports. The latter includes only runtime dependencies. Run `make test-examples` for the isolated example environment. The verify targets below exercise PostgreSQL.
+Run `make format` for Ruff formatting, import sorting and rustfmt. Run `make locks` after changing dependencies. Direct Python dependencies use compatible releases. For example, `psycopg[binary]~=3.3.10` accepts releases from 3.3.10 up to 3.4, excluding 3.4. The root and example projects have separate `uv.lock` files. Docker installs exact versions with hashes from `requirements.lock` for tests and `requirements-runtime.lock` for the PostgreSQL runtime. Run `make test-examples` for the isolated example environment. The verify targets below exercise PostgreSQL.
 
 | Directory | Contents |
 | --- | --- |
 | [python/queuecumber](python/queuecumber) | Python SDK, executors and API handlers |
+| [backends](python/queuecumber/backends) | Client backend interface and PostgreSQL implementation |
 | [crates/queuecumber](crates/queuecumber) | Rust binary, scheduling, IPC and HTTP |
-| [migrations](migrations) and [contracts](contracts) | PostgreSQL, OpenAPI and Protobuf |
+| [migrations](python/queuecumber/backends/postgresql/migrations) and [contracts](contracts) | PostgreSQL, OpenAPI and Protobuf |
 | [examples](examples/README.md) | SDK examples, applications and lab fixtures |
 | [tests](tests) and [bench](bench) | Acceptance tests, shared fixtures and measurements |
-| [ui](ui) and [deploy](deploy) | Dashboard and deployment kits |
+| [ui](ui) and [deployment examples](examples/deployment/README.md) | Dashboard and deployment kits |
+
+The UI uses TypeScript 7. The [OpenAPI generator](ui/tools/openapi/package.json) runs in its own npm workspace with TypeScript 5 to match its peer dependency. Run `npm --prefix ui ci`, then `npm --prefix ui run types` to regenerate the client types.
 
 Docker builds the release binary and runtime dependencies by default. Compose uses the test target for verification. Install your application in the image and set `QUEUECUMBER_APP=myapp.workflows:app` consistently for migration, API and workers. Supply this value through trusted startup configuration.
 
@@ -314,9 +317,13 @@ Keep orders and the extra qc_starts table in the business database. Use a separa
 | Process | Environment | Purpose |
 |---|---|---|
 | `queuecumber db migrate` | `QUEUECUMBER_LISTEN_DSN`, `QUEUECUMBER_APP` | Install the journal schema and publish the catalog |
-| `queuecumber outbox migrate` | `QUEUECUMBER_OUTBOX_DSN` | Install [qc_starts and its index](deploy/application.sql) in the business database |
+| `queuecumber outbox migrate` | `QUEUECUMBER_OUTBOX_DSN` | Install [qc_starts and its index](python/queuecumber/backends/postgresql/migrations/outbox.py) in the business database |
 | `queuecumber outbox relay --watch` | `QUEUECUMBER_OUTBOX_DSN`, `QUEUECUMBER_DSN` | Forward business requests to the journal |
 | `queuecumber outbox status` | `QUEUECUMBER_OUTBOX_DSN` | Report pending, review and lag_seconds as JSON |
+
+`queuecumber db migrate` upgrades [the Alembic journal](python/queuecumber/backends/postgresql/migrations/versions) and publishes the application catalog in one transaction. Revision history lives in `queuecumber.alembic_version`. Back up existing 0.1.0 databases before the first upgrade. The baseline adopts the existing journal in place. The worker protocol version stays in `queuecumber.schema_version`.
+
+`queuecumber outbox migrate` uses separate Alembic operations. It leaves the business database's migration history alone. For operator SQL, use `queuecumber db sql roles`, `queuecumber db sql queue-waits` or `queuecumber db sql queue-locks` to print the corresponding [script](python/queuecumber/backends/postgresql/sql) for review.
 
 The outbox installer rejects a database containing the queuecumber schema. Use the same search_path resolution for all outbox roles. Workers do not require outbox access. Limit credentials to processes that need them. The SDK also supports `python -m queuecumber.outbox`. Without --watch, the relay processes one batch. Supervise long-running relays and restart after connection failure.
 

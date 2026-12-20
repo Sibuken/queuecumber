@@ -1,7 +1,6 @@
 """Per-executor, bounded best-effort copies. The commit path never waits for I/O."""
 
 import json
-import os
 import re
 import time
 from collections import OrderedDict, deque
@@ -17,6 +16,8 @@ from uuid import uuid4
 
 import psycopg
 from psycopg.types.json import Jsonb
+
+from .settings import ListenerSettings, telemetry_settings
 
 _current: ContextVar[dict | None] = ContextVar("diagnostics", default=None)
 _lock = Lock()
@@ -96,7 +97,7 @@ def context(
         yield
     finally:
         _current.reset(token)
-        if os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
+        if telemetry_settings().endpoint:
             offer(
                 _spans,
                 dict(
@@ -126,7 +127,7 @@ def stdout():
 
 
 def export():
-    dest = urlsplit(os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"])
+    dest = urlsplit(telemetry_settings().endpoint)
     if not dest.hostname or (
         dest.scheme != "https"
         and not (dest.scheme == "http" and dest.hostname == "127.0.0.1")
@@ -175,7 +176,7 @@ def persist():
         try:
             if db is None or db.closed:
                 db = psycopg.connect(
-                    os.environ["QUEUECUMBER_LISTEN_DSN"],
+                    ListenerSettings().listen_dsn.get_secret_value(),
                     application_name="qc-logs",
                     connect_timeout=2,
                     autocommit=True,
@@ -199,5 +200,5 @@ def persist():
 def start():
     for fn in (stdout, persist):
         Thread(target=fn, daemon=True).start()
-    if os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
+    if telemetry_settings().endpoint:
         Thread(target=export, daemon=True).start()

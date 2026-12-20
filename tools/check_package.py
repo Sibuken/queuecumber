@@ -49,23 +49,50 @@ def main():
                 "py.typed",
                 "executor_pb2.pyi",
                 "contracts/openapi.yaml",
-                "deploy/application.sql",
-                *("migrations/" + p.name for p in (root / "migrations").glob("*.sql")),
             ]:
                 package.getinfo("queuecumber/" + name)
+            expected = {
+                p.relative_to(root / "python").as_posix(): p.read_bytes()
+                for p in (root / "python/queuecumber/backends/postgresql/sql").rglob(
+                    "*.sql"
+                )
+            }
+            actual = {
+                name: package.read(name)
+                for name in package.namelist()
+                if name.endswith(".sql")
+            }
+            if actual != expected:
+                raise ValueError("Packaged SQL differs from the source tree")
         run("uv", "venv", "--python", sys.executable, tmp / "venv")
         python = tmp / "venv/bin/python"
-        run("uv", "pip", "install", "--python", python, "--no-deps", wheel)
+
+        def install(requirement):
+            run(
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--constraint",
+                root / "requirements-runtime.lock",
+                requirement,
+            )
+
+        install(wheel)
+        run("uv", "pip", "check", "--python", python)
         run(
-            "uv",
-            "pip",
-            "install",
-            "--python",
             python,
-            "--require-hashes",
-            "-r",
-            root / "deploy/runtime.lock",
+            "-I",
+            "-c",
+            """from importlib.util import find_spec
+from queuecumber import App, Client, WorkflowContext, activate
+from queuecumber.backends import Backend, RunKey
+assert all(find_spec(name) is None for name in ('alembic', 'psycopg', 'sqlalchemy'))
+""",
         )
+        run(python, "-I", root / "examples/hello/basic.py")
+        install(f"{wheel}[postgres]")
         run("uv", "pip", "check", "--python", python)
         run(
             python,
@@ -73,11 +100,15 @@ def main():
             "-c",
             """from queuecumber import App,Client,WorkflowContext,executor,management,operations,storage
 from queuecumber.registry import load_app
-from queuecumber.resources import resource
+from queuecumber.backends.postgresql.sql import script
 app=App('cloud')
 assert load_app('__main__:app') is app
-assert 'qc_starts' in resource('deploy','application.sql')
-assert 'create schema' in resource('migrations','001.sql')
+from alembic.script import ScriptDirectory
+from queuecumber.backends.postgresql.migrations import configuration
+from queuecumber.backends.postgresql.migrations.outbox import render
+assert 'qc_starts' in render()
+assert ScriptDirectory.from_config(configuration()).get_base() == '0001_journal'
+assert 'qc_worker' in script('roles')
 assert management.API['openapi'].startswith('3.')
 """,
         )

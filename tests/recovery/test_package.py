@@ -21,4 +21,10 @@ def test_public_api(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     assert Client.start and WorkflowContext.sleep
     assert "openapi:" in resource("contracts", "openapi.yaml")
-    assert "create schema" in resource("migrations", "001.sql")
+    from alembic.script import ScriptDirectory
+
+    from queuecumber.backends.postgresql.migrations import configuration
+
+    scripts = ScriptDirectory.from_config(configuration())
+    assert scripts.get_base() == "0001_journal"
+    assert scripts.get_current_head()

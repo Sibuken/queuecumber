@@ -1,17 +1,17 @@
 """Seed the disposable warehouse database and verify each workload."""
 
-import os
-
 import psycopg
 
 from examples.application import client
+from examples.settings import BusinessSettings
 from examples.workloads.cpu_bound import BAR_MM, plan
 from examples.workloads.io_bound import backlog
 from examples.workloads.mixed import propose
+from queuecumber.settings import JournalSettings
 
 
 def seed() -> None:
-    with psycopg.connect(os.environ["QUEUECUMBER_OUTBOX_DSN"]) as db:
+    with psycopg.connect(BusinessSettings().dsn.get_secret_value()) as db:
         db.execute("""create table cut_requests (
             id serial primary key, warehouse text, grade text,
             length_mm integer check (length_mm > 0), pending boolean)""")
@@ -40,7 +40,7 @@ async def run(mode: str) -> None:
             cuts = await live.result(timeout=20)
             assert cuts == [7200, 4800]
             print("Live plan (mm):", cuts, "Unused (mm):", BAR_MM - sum(cuts))
-            with psycopg.connect(os.environ["QUEUECUMBER_DSN"]) as db:
+            with psycopg.connect(JournalSettings().dsn.get_secret_value()) as db:
                 rows = db.execute(
                     """select distinct step_id, pool from queuecumber.commands
                     where run_id=%s and step_id <> '' order by step_id""",

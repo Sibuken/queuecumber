@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Callable, Generic
+from typing import TYPE_CHECKING, Any, Callable, Generic
 from uuid import uuid4
-
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from .activity import InputT, T, WorkflowFailed
 from .app import App
+from .backends import Backend, RunKey
 from .codec import encode, schema_id, typed
 from .workflow import Handler
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 
 class RunHandle(Generic[T]):
@@ -22,19 +23,7 @@ class RunHandle(Generic[T]):
 
     async def _read(self):
         self.client.check("read", self.run_id)
-        async with self.client.engine.connect() as c:
-            return (
-                await c.execute(
-                    text(
-                        "select status,result from queuecumber.runs where run_id=:run and namespace=:ns and tenant=:tenant"
-                    ),
-                    dict(
-                        run=self.run_id,
-                        ns=self.client.namespace,
-                        tenant=self.client.tenant,
-                    ),
-                )
-            ).one()
+        return await self.client.backend.result(self.client._key(self.run_id))
 
     async def status(self) -> str:
         return (await self._read())[0]
@@ -56,15 +45,41 @@ class Client:
         app: App,
         namespace: str,
         tenant_id: str,
-        engine: AsyncEngine,
+        engine: AsyncEngine | None = None,
         *,
+        backend: Backend | None = None,
         authorize: Callable[[str, str, str, str], bool] | None = None,
     ):
         self.app = app
         self.namespace = namespace
         self.tenant = tenant_id
-        self.engine = engine
+        if engine is not None and backend is not None:
+            raise TypeError("Pass either engine or backend")
+        if backend is None:
+            if engine is None:
+                raise TypeError("A backend or PostgreSQL engine is required")
+            try:
+                from .backends.postgresql import PostgreSQLBackend
+            except ModuleNotFoundError as exc:
+                if exc.name != "sqlalchemy":
+                    raise
+                raise ImportError(
+                    "Install queuecumber[postgres] to use a PostgreSQL engine"
+                ) from exc
+            backend = PostgreSQLBackend(engine)
+        self.backend = backend
         self.authorize = authorize
+
+    @property
+    def engine(self) -> AsyncEngine:
+        """Expose the engine for existing PostgreSQL callers."""
+        engine = getattr(self.backend, "engine", None)
+        if engine is None:
+            raise AttributeError("This backend does not expose a SQLAlchemy engine")
+        return engine
+
+    def _key(self, run_id: str) -> RunKey:
+        return RunKey(self.namespace, self.tenant, run_id)
 
     def check(self, action: str, target: str) -> None:
         if self.authorize and not self.authorize(
@@ -74,23 +89,9 @@ class Client:
 
     async def _apply(self, op: str, run_id: str, **data: Any) -> Any:
         self.check(op, run_id)
-        async with self.engine.begin() as conn:
-            return (
-                await conn.execute(
-                    text("select queuecumber.apply(:op,cast(:j as jsonb))"),
-                    dict(
-                        op=op,
-                        j=encode(
-                            dict(
-                                run=run_id,
-                                namespace=self.namespace,
-                                tenant=self.tenant,
-                                **data,
-                            )
-                        ).decode(),
-                    ),
-                )
-            ).scalar_one()
+        return await self.backend.execute(
+            op, dict(run=run_id, namespace=self.namespace, tenant=self.tenant, **data)
+        )
 
     async def schedule(
         self, name: str, workflow: Handler, value: Any, **options: Any
@@ -116,36 +117,16 @@ class Client:
 
     async def _schedule(self, op: str, name: str, **fields: Any) -> bool:
         data = dict(name=name, namespace=self.namespace, tenant=self.tenant, **fields)
-        async with self.engine.begin() as conn:
-            return (
-                await conn.execute(
-                    text("select queuecumber.apply(:op,cast(:j as jsonb))"),
-                    dict(op=op, j=encode(data).decode()),
-                )
-            ).scalar_one()
+        return await self.backend.execute(op, data)
 
     async def get_run(self, run_id: str) -> RunHandle[Any]:
         self.check("read", run_id)
-        async with self.engine.connect() as conn:
-            name = (
-                await conn.execute(
-                    text(
-                        "select workflow from queuecumber.runs where namespace=:ns and tenant=:tenant and run_id=:run"
-                    ),
-                    dict(ns=self.namespace, tenant=self.tenant, run=run_id),
-                )
-            ).scalar_one()
+        name = await self.backend.workflow(self._key(run_id))
         return RunHandle(self, run_id, self.app.handlers[name].output)
 
     async def summary(self, run_id: str) -> dict[str, int]:
         await self.get_run(run_id)
-        async with self.engine.connect() as conn:
-            rows = await conn.execute(
-                text("""select y.status,count(*) from queuecumber.children c
-             join queuecumber.runs y on y.run_id=c.child where c.parent=:run and y.namespace=:ns and y.tenant=:tenant group by y.status"""),
-                dict(run=run_id, ns=self.namespace, tenant=self.tenant),
-            )
-            return {k: v for k, v in rows}
+        return await self.backend.child_summary(self._key(run_id))
 
     async def signal(self, run_id: str, value: Any, *, signal_id: str) -> int:
         schema = type(value)
@@ -183,14 +164,8 @@ class Client:
     ) -> RunHandle[Any]:
         self.check("rerun", run_id)
         if failed_only:
-            async with self.engine.connect() as conn:
-                rows = await conn.execute(
-                    text("""select y.run_id from queuecumber.children c join queuecumber.runs y on c.child=y.run_id
-                 where c.parent=:run and y.namespace=:ns and y.tenant=:tenant and y.status in ('FAILED','TIMED_OUT')"""),
-                    dict(run=run_id, ns=self.namespace, tenant=self.tenant),
-                )
-                for row in rows:
-                    self.check("rerun", str(row[0]))
+            for child in await self.backend.failed_children(self._key(run_id)):
+                self.check("rerun", child)
         target = await self._apply(
             "rerun", run_id, key=idempotency_key, reason=reason, failed_only=failed_only
         )
@@ -251,11 +226,5 @@ class Client:
             idempotency_key=idempotency_key,
             request_ttl=request_ttl,
         )
-        stmt = text("select queuecumber.apply('start',cast(:request as jsonb))")
-        args = {"request": json.dumps(j)}
-        if session is None:
-            async with self.engine.begin() as conn:
-                run = (await conn.execute(stmt, args)).scalar_one()
-        else:
-            run = (await session.execute(stmt, args)).scalar_one()
+        run = await self.backend.execute("start", j, session=session)
         return RunHandle(self, run, workflow.output)

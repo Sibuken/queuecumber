@@ -1,9 +1,9 @@
 """Business data shared by the API and the warehouse activity."""
 
-import os
-
 from sqlalchemy import Column, ForeignKey, Integer, MetaData, Table, Text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from examples.settings import BusinessSettings
 
 metadata = MetaData()
 orders = Table(
@@ -22,7 +22,7 @@ packing_slips = Table(
 
 def business_engine() -> AsyncEngine:
     return create_async_engine(
-        os.environ["QUEUECUMBER_OUTBOX_DSN"].replace(
-            "postgresql://", "postgresql+psycopg://"
-        )
+        BusinessSettings()
+        .dsn.get_secret_value()
+        .replace("postgresql://", "postgresql+psycopg://")
     )

@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -8,10 +7,12 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from examples.settings import LabSettings
+
 
 class FakeCloud:
     def __init__(self):
-        url = urlsplit(os.environ.get("CLOUD_URL", "http://127.0.0.1:8000"))
+        url = urlsplit(LabSettings().cloud_url)
         if not url.hostname:
             raise ValueError("CLOUD_URL")
         self.http = HTTPConnection(url.hostname, url.port, timeout=45)

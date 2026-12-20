@@ -65,7 +65,7 @@ jobs:
             args+=(--release-tag "v$VERSION")
           fi
           python tools/check_package.py --dist-dir dist "${args[@]}"
-          uvx --from twine==7.0.0 twine check --strict dist/*
+          uvx --from twine~=7.0.0 twine check --strict dist/*
           sha256sum dist/* >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

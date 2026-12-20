@@ -25,7 +25,8 @@ docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN -e QUEUECUMBER
 
 ```sh
 docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_LISTEN_DSN -e QUEUECUMBER_APP -e QUEUECUMBER_BUILD "$QC_IMAGE" queuecumber db migrate
-psql -v ON_ERROR_STOP=1 -1 -f deploy/roles.sql
+docker run --rm "$QC_IMAGE" queuecumber db sql roles > roles.sql
+psql -X -v ON_ERROR_STOP=1 -1 -f roles.sql
 ```
 
 Use PGHOST, PGDATABASE and a separate administrator role for psql. Assign qc_worker to the worker login and qc_watcher to the observer. Configure identity as described in the [README](../../README.md#control). Reserve connections for management, migration, overlapping groups, Python, metrics, LISTEN and lease renewal. Restrict port 8080 to monitoring.
@@ -33,8 +34,8 @@ Use PGHOST, PGDATABASE and a separate administrator role for psql. Assign qc_wor
 3. Start the first group and verify its health. Use distinct project names. Even initial activation needs the current generation. For upgrades supply a new QC_IMAGE and repeat migration with B's QUEUECUMBER_BUILD before bringing up B.
 
 ```sh
-QC_BUILD=a docker compose -p cloud-a -f deploy/compose.yaml up -d --wait
-QC_BUILD=b docker compose -p cloud-b -f deploy/compose.yaml up -d --wait
+QC_BUILD=a docker compose -p cloud-a -f examples/deployment/compose/compose.yaml up -d --wait
+QC_BUILD=b docker compose -p cloud-b -f examples/deployment/compose/compose.yaml up -d --wait
 ```
 
 4. Keep A if migration, warmup or compatibility checks fail. Otherwise use the [activation commands](../../README.md#002--processes-and-rolling-upgrades) with the expected generation and a unique operation key. PostgreSQL grants admission separately from readiness. Wait until all recorded A sessions report DRAINED before removal. After an interruption inspect the journal and retry the original command with the same key.
@@ -49,19 +50,19 @@ select run_id, step_id, build, lease_until from queuecumber.attempts where state
 
 ## Kubernetes
 
-Use an isolated namespace. Supply worker QUEUECUMBER_DSN and QUEUECUMBER_LISTEN_DSN through the worker-db Secret. Run the migrator first using a separate Secret and the same command as Compose. Set image and build in deploy/kubernetes/worker.yaml. Create separate worker-a and worker-b Jobs. Set parallelism and completions equally for multiple replicas. Wait for B readiness, activate via the API, then await DRAINED for all A sessions and Complete for the old Job. Until then keep the Job and its parallelism intact. Avoid in-place replacement. Allow 50 seconds for worker shutdown within the platform's 60-second SIGTERM budget.
+Use an isolated namespace. Supply worker QUEUECUMBER_DSN and QUEUECUMBER_LISTEN_DSN through the worker-db Secret. Run the migrator first using a separate Secret and the same command as Compose. Set image and build in examples/deployment/kubernetes/worker.yaml. Create separate worker-a and worker-b Jobs. Set parallelism and completions equally for multiple replicas. Wait for B readiness, activate via the API, then await DRAINED for all A sessions and Complete for the old Job. Until then keep the Job and its parallelism intact. Avoid in-place replacement. Allow 50 seconds for worker shutdown within the platform's 60-second SIGTERM budget.
 
 ## Waking idle workers
 
 Keep at least one replica unless an observer is active. Zero for a pool in QUEUECUMBER_POOLS tells a live supervisor to launch the first executor on demand. A candidate warms every route before activation. Local executors stay alive until drain.
 
-To scale to zero containers, supervise `python -m queuecumber.watcher cloud-b` on the host with Compose variables, QC_BUILD=b and WATCH_DSN. Before removing the last replica run `python -m queuecumber.watcher cloud-b --check-minimum 0`. It rejects missing or stale watcher registration. Drain normally and recheck registration before removal. The watcher can launch only the worker service in deploy/compose.yaml. Use a fresh project name for each image.
+To scale to zero containers, supervise `python -m queuecumber.watcher cloud-b --file examples/deployment/compose/compose.yaml` on the host with Compose variables, QC_BUILD=b and WATCH_DSN. Before removing the last replica run `python -m queuecumber.watcher cloud-b --check-minimum 0`. It rejects missing or stale watcher registration. Drain normally and recheck registration before removal. The watcher can launch only the worker service in examples/deployment/compose/compose.yaml. Use a fresh project name for each image.
 
-For Kubernetes with KEDA use deploy/kubernetes/demand.yaml and the watcher-db Secret with WATCH_DSN. Match the build in SQL, container and ScaledJob name. Verify trigger readiness and external metric visibility before removing the warm Job. Drain running Jobs. Both examples use the default queue. Retain the warm group if the metric is unavailable.
+For Kubernetes with KEDA use examples/deployment/kubernetes/demand.yaml and the watcher-db Secret with WATCH_DSN. Match the build in SQL, container and ScaledJob name. Verify trigger readiness and external metric visibility before removing the warm Job. Drain running Jobs. Both examples use the default queue. Retain the warm group if the metric is unavailable.
 
 ## Image checks
 
-`python tools/supply.py` lists pinned components. The --images option lists Trivy targets including Queuecumber and the Rust and Python base images. External PostgreSQL and PgBouncer stay in inventory and integration tests. Their infrastructure operator owns updates and package scans.
+Run `uv sync --locked --extra postgres` to install development tools. Then `.venv/bin/python tools/supply.py` checks the compatible Python requirements against the lock and lists pinned components. The --images option lists Trivy targets including Queuecumber and the Rust and Python base images. External PostgreSQL and PgBouncer stay in inventory and integration tests. Their infrastructure operator owns updates and package scans.
 
 ## Disabling a vulnerable route
 

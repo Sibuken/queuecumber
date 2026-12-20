@@ -40,3 +40,18 @@ def test_release_permissions():
         upload["run"]
         == "uv publish --trusted-publishing always dist/*.whl dist/*.tar.gz"
     )
+
+
+def test_postgres_is_optional():
+    import tomllib
+
+    from packaging.requirements import Requirement
+
+    project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+
+    def names(dependencies):
+        return {Requirement(item).name.lower() for item in dependencies}
+
+    backend = {"psycopg", "sqlalchemy", "alembic"}
+    assert names(project["dependencies"]).isdisjoint(backend)
+    assert backend <= names(project["optional-dependencies"]["postgres"])

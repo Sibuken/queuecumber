@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import platform
 import subprocess
 import time
@@ -14,11 +13,13 @@ import httpx
 import psycopg
 
 from examples.benchmark.stats import summarize
+from examples.settings import BenchmarkSettings
+from queuecumber.settings import JournalSettings
 
 
 def clock() -> tuple[int, int, str]:
     # The worker shares the Docker host's clock with PostgreSQL.
-    with psycopg.connect(os.environ["QUEUECUMBER_DSN"]) as db:
+    with psycopg.connect(JournalSettings().dsn.get_secret_value()) as db:
         probes = []
         for _ in range(10):
             start = time.time_ns()
@@ -49,14 +50,15 @@ async def measure(
     engines = ["direct", "prefect", "queuecumber"]
     uncertainty, offset, pg = clock()
     commit, dirty = revision()
+    settings = BenchmarkSettings()
     config = dict(
         count=count,
         concurrency=concurrency,
         delay_ms=delay_ms,
         warmup=2,
         prefect_pool="process",
-        worker_pid=int(os.environ["DEMO_WORKER_PID"]),
-        worker_query_seconds=float(os.environ["PREFECT_WORKER_QUERY_SECONDS"]),
+        worker_pid=settings.worker_pid,
+        worker_query_seconds=settings.query_seconds,
         prefect_limit=2,
         result_poll_ms=50,
         python=platform.python_version(),

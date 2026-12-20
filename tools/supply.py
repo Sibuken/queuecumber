@@ -6,6 +6,17 @@ import sys
 import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
+
+def check_requirements(requirements: list[str], locked: dict[str, str]) -> None:
+    for spec in requirements:
+        requirement = Requirement(spec)
+        version = locked.get(canonicalize_name(requirement.name))
+        if version is None or version not in requirement.specifier:
+            raise ValueError(f"unlocked requirement {spec}, found {version}")
+
 
 def inventory():
     rows = []
@@ -15,20 +26,24 @@ def inventory():
 
     for package in tomllib.loads(Path("Cargo.lock").read_text())["package"]:
         add("cargo", package["name"], package["version"])
-    locks = set()
+    locks = {}
     for package in tomllib.loads(Path("uv.lock").read_text())["package"]:
         if "registry" in package["source"]:
             add("pip", package["name"], package["version"])
-            locks.add(package["name"] + "==" + package["version"])
+            locks[canonicalize_name(package["name"])] = package["version"]
     config = tomllib.loads(Path("pyproject.toml").read_text())
-    for dep in config["project"]["dependencies"] + config["dependency-groups"]["dev"]:
-        if re.sub(r"\[.*?\]", "", dep).lower() not in locks:
-            raise ValueError("unlocked requirement " + dep)
+    requirements = [
+        *config["project"]["dependencies"],
+        *config["dependency-groups"]["dev"],
+    ]
+    for extra in config["project"]["optional-dependencies"].values():
+        requirements.extend(extra)
+    check_requirements(requirements, locks)
     for folder in ("ui", "docs"):
         for path, pkg in json.loads(Path(folder, "package-lock.json").read_text())[
             "packages"
         ].items():
-            if path:
+            if "node_modules/" in path and not pkg.get("link"):
                 add("npm/" + folder, path.split("node_modules/")[-1], pkg["version"])
     stages = set()
     bases = []

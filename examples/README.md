@@ -22,6 +22,10 @@ Open [basic.py](hello/basic.py) and change the order number. This calls the Pyth
 | Move a carrier quote from Prefect | [Compare both implementations](from_prefect/README.md) | Both return the same shipping label |
 | Measure request latency | [Benchmark](benchmark/README.md) · [Results](benchmark/comparison.md) | See when work starts and when the HTTP client receives the result |
 
+## Deploy a worker
+
+Use [Docker Compose or Kubernetes](deployment/README.md) to connect a worker to an existing PostgreSQL journal. One running worker is enough to get started.
+
 ## Run with a worker
 
 Use Docker Compose v2 on Linux or macOS. Run this setup once for the examples. FastAPI and Prefect live in a [separate environment](pyproject.toml).
@@ -41,6 +45,6 @@ The first run builds the Rust worker. Each command creates its own Compose proje
 ## Find the code behind each example
 
 - [application.py](application.py) configures the app and client. [catalog.py](catalog.py) registers the handlers that run in the worker.
-- [stack.py](stack.py) starts temporary services and checks the examples. To run all checks, use `uv sync --locked` followed by `make test-examples`.
+- [stack.py](stack.py) starts temporary services and checks the examples. To run all checks, use `uv sync --locked --extra postgres` followed by `make test-examples`.
 - [Labels](labels.py) accompanies the [first workflow tutorial](../docs/site/en/tutorial/first-workflow.md). Explore [snapshots](snapshot/__init__.py), [batch processing](vm_batch/__init__.py) and [scheduling](scheduler/__init__.py) for larger workflows.
 - [lab](lab/) contains fixtures for the project's acceptance tests.

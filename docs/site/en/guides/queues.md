@@ -4,7 +4,11 @@ You see 200 commands in a queue. Should you add workers? First check how many co
 
 ## Find the oldest group
 
-Open **Infrastructure → Queues** or run the command below with `queues.read` for the `cloud` namespace. Replace `demo` with a configured cluster and supply a one-time login code on standard input.
+Open **Infrastructure → Queues** and compare **Age** with **Cause and checks**. Start with the 14 commands in `isolated`. The oldest has waited 34 seconds, so check the pool's free slots. The 200 commands in `async_io` are waiting for the rate limit.
+
+![Queue diagnostics showing 14 commands awaiting dispatch, three waiting for a resource lock and 200 waiting for the rate limit](../../assets/panel/queues.png)
+
+To see the same groups in the CLI, run the command below with `queues.read` for the `cloud` namespace. Replace `demo` with a configured cluster and supply a one-time login code on standard input.
 
 ```bash
 queuecumber queue list --cluster demo --namespace cloud --token-stdin --json
@@ -20,8 +24,7 @@ The response groups commands in the `READY` state by queue, pool and reason. Her
       "pool": "async_io",
       "reason": "RATE",
       "depth": 200,
-      "age_seconds": 0,
-      "next_due_at": "2026-12-20T12:50:00Z"
+      "age_seconds": 0
     }
   ]
 }
@@ -39,11 +42,11 @@ The group contains 200 commands. The oldest command's age in whole seconds start
 
 ## Identify blockers
 
-A database operator can run these queries from the repository root in separate psql sessions. Select the intended database using PostgreSQL connection settings. Results cover all namespaces and tenants in that database.
+A database operator can run these queries using the installed CLI and psql. Select the intended database using PostgreSQL connection settings. Results cover all namespaces and tenants in that database.
 
 ```bash
-psql -X -v ON_ERROR_STOP=1 -f deploy/queue_waits.sql
-psql -X -v ON_ERROR_STOP=1 -f deploy/queue_locks.sql
+queuecumber db sql queue-waits | psql -X -v ON_ERROR_STOP=1
+queuecumber db sql queue-locks | psql -X -v ON_ERROR_STOP=1
 ```
 
 The first query lists runs ahead of `waiting_run` for a resource or holding a quota reservation. One waiting run can have several rows. If `holding_status` is `NEEDS_REVIEW`, [reconcile the external effect](recovery.md).

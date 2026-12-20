@@ -25,35 +25,17 @@ async def submit(url: str, order: str) -> str:
 
 Persist the returned ID. With a configured client, `handle = await client.get_run(run_id)` reopens the handle. Call `await handle.status()` to inspect it. A timeout in `handle.result(timeout=30)` stops the caller waiting. The workflow can still complete.
 
-## Recommended setup with two databases
+## Two databases
 
-Keep orders and one additional table, `qc_starts`, with its index in the application database. Use a separate Queuecumber database for the queue, history and timers. Both databases can share a PostgreSQL server. Set [environment variables](../reference/configuration.md) separately for each role.
+Use [the transactional outbox](../backend/outbox.md) when orders and workflow history live in different databases. Insert the order and call `await enqueue(session, client, pack, order.code, key=f"pack-{order.code}")` inside the same order transaction. Return the order ID after commit. The relay records the run ID in `qc_starts.accepted` after delivery.
 
-1. Set `QUEUECUMBER_APP` and the technical database's `QUEUECUMBER_LISTEN_DSN` for the Queuecumber migrator. Run `queuecumber db migrate`.
-2. Set only `QUEUECUMBER_OUTBOX_DSN` for the application database migrator. Run `queuecumber outbox migrate`. With the Python wheel, you can also run `python -m queuecumber.outbox migrate`.
-3. The application and relay must resolve the same `qc_starts` table through their `search_path`. Grant SELECT, INSERT and UPDATE to the application and SELECT and UPDATE to the relay. Workers can receive tasks without connecting to the application database.
+If the caller loses its response, check the existing order and its outbox row with the original key. A pending request can still be delivered. For a request in review, [reconcile both databases](restore.md) before resubmitting.
 
-In this fragment, `session` writes orders, `order` is your mapped record and `order.code` is a stable string. The `enqueue` function uses the client to prepare the request and writes only through the supplied session. Rolling back also removes the pending request.
+## Shared database
 
-```python
-from queuecumber.outbox import enqueue
+Pass `session=session` to `client.start` inside your existing SQLAlchemy transaction. A rollback removes both the order and its pending run. Wait for the result only after the transaction commits.
 
-async with session.begin():
-    session.add(order)
-    await enqueue(session, client, pack, order.code, key=f"pack-{order.code}")
-```
-
-Give the relay `QUEUECUMBER_OUTBOX_DSN` for the application database and `QUEUECUMBER_DSN` for the technical database. Use separate runtime credentials. Run the process under a supervisor that restarts it after a connection failure.
-
-```sh
-queuecumber outbox relay --watch
-```
-
-Without `--watch`, the command processes one batch of up to 32 requests. In another terminal, run `queuecumber outbox status` with access to the application database. Check `pending`, `review` and `lag_seconds`. The delivery window is 24 hours and the receiving key lasts 48 hours. After acknowledgement, `accepted` holds the run ID. If `review` grows, [reconcile both databases](restore.md) before resubmitting.
-
-## Shared database for local use
-
-**One database.** Pass `session=session` to `client.start` inside your existing SQLAlchemy transaction. A rollback removes both the order and its pending run. Wait for the result only after the transaction commits.
+[Compare layouts](databases.md) or [try a SQLAlchemy transaction](../integrations/sqlalchemy.md).
 
 ## Start a deliberate rerun
 

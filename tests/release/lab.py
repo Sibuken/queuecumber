@@ -13,6 +13,7 @@ from uuid import uuid4
 import psycopg
 import yaml
 
+from queuecumber.backends.postgresql.sql import script
 from tests.support.postgres import call as apply
 
 POSTGRES_IMAGE = "postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd"
@@ -27,7 +28,12 @@ def wait(fn, seconds=35, interval=0.2):
     raise TimeoutError(fn)
 
 
+DEPLOYMENT = Path(__file__).resolve().parents[2] / "examples/deployment"
+
+
 class Lab(ExitStack):
+    compose_file = DEPLOYMENT / "compose/compose.yaml"
+
     def __init__(self, platform="compose"):
         super().__init__()
         self.k8s = platform == "k8s"
@@ -177,7 +183,7 @@ class Lab(ExitStack):
             self.image,
         ]
         self.cmd(*self.runner, "queuecumber", "db", "migrate")
-        self.db.execute(Path("deploy/roles.sql").read_text())
+        self.db.execute(script("roles"))
         worker = secrets.token_hex(18)
         self.db.execute(
             f"create role runner login password '{worker}' in role qc_worker"
@@ -243,7 +249,7 @@ class Lab(ExitStack):
             "-p",
             self.name + build,
             "-f",
-            "deploy/compose.yaml",
+            str(self.compose_file),
             *args,
             **kw,
         )
@@ -268,7 +274,7 @@ class Lab(ExitStack):
     def up(self, build, fail=False, n=1):
         self.env["FAIL_WARM"] = "yes" if fail else "no"
         if self.k8s:
-            job = yaml.safe_load(Path("deploy/kubernetes/worker.yaml").read_text())
+            job = yaml.safe_load((DEPLOYMENT / "kubernetes/worker.yaml").read_text())
             job["metadata"]["name"] = "worker-" + build
             c = job["spec"]["template"]["spec"]["containers"][0]
             c["image"] = self.image

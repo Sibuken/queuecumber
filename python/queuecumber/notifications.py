@@ -1,7 +1,6 @@
 """One bounded delivery loop per configured target, independent of workers."""
 
 import json
-import os
 import sys
 import time
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
@@ -11,6 +10,7 @@ from urllib.parse import urlsplit
 import psycopg
 
 from .management import target
+from .settings import NotificationSettings
 
 
 def send(url: str, message: dict) -> bool:
@@ -75,6 +75,7 @@ def loop(cluster, allowed):
 
 
 if __name__ == "__main__":
-    for name, urls in json.loads(os.environ["QUEUECUMBER_WEBHOOKS"]).items():
+    for name, destinations in NotificationSettings().webhooks.items():
+        urls = {key: value.get_secret_value() for key, value in destinations.items()}
         Thread(target=loop, args=(name, urls), daemon=True).start()
     sys.stdin.buffer.read(1)

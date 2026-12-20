@@ -12,6 +12,12 @@ Use CPython 3.14 in a virtual environment.
 python -m pip install queuecumber
 ```
 
+For the PostgreSQL client, worker, migrations, management API and outbox, install the PostgreSQL extra. It includes SQLAlchemy, psycopg and Alembic.
+
+```sh
+python -m pip install 'queuecumber[postgres]'
+```
+
 ## Define a workflow
 
 ```python
@@ -26,6 +32,19 @@ async def label(ctx: WorkflowContext, order: str) -> str:
 ```
 
 Follow [Your first workflow](https://sibuken.github.io/queuecumber/en/tutorial/first-workflow.html) to register handlers, start a worker and inspect the resulting history.
+
+## Choose the client backend
+
+Pass a SQLAlchemy async engine to `Client(app, "cloud", "shop", engine)` or select PostgreSQL explicitly. Both forms use the same caller-owned pool.
+
+```python
+from queuecumber import Client
+from queuecumber.backends.postgresql import PostgreSQLBackend
+
+client = Client(app, "cloud", "shop", backend=PostgreSQLBackend(engine))
+```
+
+The client validates inputs and checks permissions. A `queuecumber.backends.Backend` implements command execution and scoped reads. PostgreSQL is the only supported persistent backend for the worker.
 
 ## Keep application data separate
 

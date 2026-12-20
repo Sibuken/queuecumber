@@ -29,11 +29,11 @@ docker compose -f examples/labels.compose.yaml run --rm --no-deps client
 
 ```python
 import asyncio
-import os
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from queuecumber import App, Client, WorkflowContext
+from queuecumber.settings import JournalSettings
 
 app = App("cloud")
 
@@ -73,3 +73,5 @@ docker compose -f examples/labels.compose.yaml down -v
 ```
 
 Дальше можно [проследить за воспроизведением заказа](../concepts/execution.md) или [подключить своего клиента](../guides/start.md).
+
+Продолжите пример склада и [примите заказ через FastAPI](../integrations/fastapi.md).

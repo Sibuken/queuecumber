@@ -1,27 +1,31 @@
 # Queuecumber documentation
 
-Queuecumber runs Python workflows backed by PostgreSQL. A Rust worker dispatches work to Python processes. If the worker disappears while a workflow waits, another worker can continue from the recorded history.
+Queuecumber runs Python workflows backed by PostgreSQL. A worker can pick up an order after a restart, wait for a decision or retry a lookup. PostgreSQL keeps the history between steps.
 
-Start with [Your first workflow](tutorial/first-workflow.md). You will submit a packing order twice, see the same run ID both times and inspect what PostgreSQL recorded. Docker Compose is enough for the tutorial.
+## Start with a shipping label
 
-## Find your way around
+1. [Try the Python SDK](tutorial/quickstart.md) on your machine.
+2. [Start a worker](tutorial/first-workflow.md), submit an order twice and check that both requests return the same run ID.
+3. [Accept orders with FastAPI](integrations/fastapi.md) and follow a request through SQLAlchemy to the packing station.
+4. [Prepare for production](deployment/production.md) and verify that the service recovers after a restart.
 
-| Your question | Start here |
+## Find a guide
+
+| I want to… | Start here |
 | --- | --- |
-| What belongs in a workflow and what belongs in an activity? | [Execution and replay](concepts/execution.md) |
-| The client lost the response. Can I send the request again? | [Starting work safely](guides/start.md) |
-| The payment provider timed out. Is a retry safe? | [Retries and uncertain effects](guides/recovery.md) |
-| How can I wait for approval or process a batch? | [Signals and child workflows](guides/coordination.md) |
-| How do I find a stalled order? | [Inspect a run](guides/inspect.md) |
-| How do I replace a worker without breaking a long operation? | [Deploy and drain](guides/deploy.md) |
-| What should I check before restarting workers after restoring the database? | [Restore PostgreSQL and reconcile operations](guides/restore.md) |
+| Understand what happens when a worker disappears | [Architecture](concepts/architecture.md) · [Replay](concepts/execution.md) · [Guarantees](concepts/guarantees.md) |
+| Write a workflow | [Start a run](guides/start.md) · [Signals and batches](guides/coordination.md) · [Test it](guides/testing.md) |
+| Choose how work runs | [Auto, I/O and CPU](guides/pools.md) · [Schedules](guides/scheduling.md) · [Overlaps](guides/schedule-policies.md) |
+| Configure the backend | [PostgreSQL client](backend/client.md) · [Database layouts](guides/databases.md) · [Alembic migrations](backend/migrations.md) · [Outbox](backend/outbox.md) |
+| Connect an application | [FastAPI](integrations/fastapi.md) · [SQLAlchemy](integrations/sqlalchemy.md) · [Redis](integrations/redis.md) · [Prefect migration](integrations/prefect.md) |
+| Deploy workers | [Linux](deployment/host.md) · [Docker Compose](deployment/compose.md) · [Kubernetes](deployment/kubernetes.md) |
+| Change capacity safely | [Scaling](deployment/scaling.md) · [Graceful shutdown](deployment/shutdown.md) · [Upgrades](guides/deploy.md) |
+| Set up observability | [Prometheus and Grafana](observability/metrics.md) · [Logs and OpenTelemetry](observability/traces.md) |
+| Investigate a delay | [CLI](guides/cli.md) · [Metrics](guides/monitoring.md) · [Queue diagnostics](guides/queues.md) · [Troubleshooting](reference/troubleshooting.md) |
+| Recover an order | [Inspect a run](guides/inspect.md) · [Retry safely](guides/recovery.md) · [Restore a database](guides/restore.md) |
 
-## Look up a detail
+## Reference
 
-* [Python SDK](reference/python.md) covers registration, timeouts and client calls.
-* [Configuration](reference/configuration.md) lists process settings and probes.
-* [Command line](reference/cli.md) covers authentication, reading state and changing it.
+[Python SDK](reference/python.md) · [Configuration](reference/configuration.md) · [CLI commands](reference/cli.md) · [Runnable examples](https://github.com/Sibuken/queuecumber/tree/master/examples)
 
-This guide describes the PostgreSQL 15 profile in the [source repository](https://github.com/Sibuken/queuecumber). Release acceptance is in progress. The examples use disposable data.
-
-[Russian edition](../ru/index.md)
+[Русская версия](../ru/index.md)

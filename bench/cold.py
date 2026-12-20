@@ -94,7 +94,15 @@ def measure(lab: Lab, reason: str, index: int) -> None:
     lab.remove("a")
     assert not lab.one("select wake_demand('default',null)")
     with patch.dict(os.environ, lab.env):
-        detected = watch(lab.db, lab.name + "a", "worker", "a", once=True, timeout=55)
+        detected = watch(
+            lab.db,
+            lab.name + "a",
+            "worker",
+            "a",
+            compose_file=lab.compose_file,
+            once=True,
+            timeout=55,
+        )
     cid = lab.compose("a", "ps", "-q", "worker")
     started = lab.cmd("docker", "inspect", "-f", "{{.State.StartedAt}}", cid)
     if reason == "schedule":

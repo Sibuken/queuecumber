@@ -3,7 +3,6 @@
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import sys
 from datetime import UTC, datetime
@@ -20,12 +19,14 @@ from psycopg.types.json import Jsonb
 
 from .problems import Problem, require
 from .resources import resource
+from .settings import cluster_dsn, identity_settings, management_settings
 
 COOKIE = "__Host-qc_session"
 API = yaml.safe_load(resource("contracts", "openapi.yaml"))
-TARGETS = json.loads(os.getenv("QUEUECUMBER_CLUSTERS", "{}"))
-ORIGIN = os.getenv("QUEUECUMBER_ORIGIN", "http://127.0.0.1:8170")
-PROXY = os.getenv("QUEUECUMBER_PROXY_SECRET")
+SETTINGS = management_settings()
+TARGETS = SETTINGS.clusters
+ORIGIN = SETTINGS.origin
+PROXY = SETTINGS.proxy_secret.get_secret_value() if SETTINGS.proxy_secret else None
 connections: dict[str, psycopg.Connection[dict[str, Any]]] = {}
 
 
@@ -215,7 +216,7 @@ def session(c, req, spec):
             if item["cluster"] in TARGETS:
                 item["permissions"] = sorted(
                     set(item["permissions"]).intersection(
-                        TARGETS[item["cluster"]]["permissions"]
+                        TARGETS[item["cluster"]].permissions
                     )
                 )
                 scopes.append(item)
@@ -225,7 +226,7 @@ def session(c, req, spec):
 
 
 def target(cluster):
-    return connect(os.environ[TARGETS[cluster]["dsn_env"]])
+    return connect(cluster_dsn(TARGETS[cluster].dsn_env).get_secret_value())
 
 
 def sync(auth, cluster):
@@ -239,7 +240,7 @@ def clusters(auth, user):
     items = []
     for cluster, config in TARGETS.items():
         if (
-            "clusters.read" not in config["permissions"]
+            "clusters.read" not in config.permissions
             or not auth.execute(
                 "select 1 from grants where subject=%s and cluster=%s and 'clusters.read'=any(permissions)",
                 (user, cluster),
@@ -271,7 +272,7 @@ def dispatch(req):
     path, spec, params = match(req)
     op = spec["operationId"]
     q = parameters(req, path, params)
-    auth = connect(os.environ["QC_AUTH"])
+    auth = connect(identity_settings().dsn.get_secret_value())
     with auth.transaction():
         user = session(auth, req, spec)
     if isinstance(user, dict):
@@ -291,7 +292,7 @@ def dispatch(req):
         ).fetchone()
         if not grant:
             raise Problem(404, "NOT_FOUND")
-        rights = set(grant["permissions"]).intersection(TARGETS[cluster]["permissions"])
+        rights = set(grant["permissions"]).intersection(TARGETS[cluster].permissions)
         require(spec["x-permission"] in rights, 403, "FORBIDDEN")
         if "run_id" in path or op == "listReviews":
             require("runs.read" in rights, 403, "FORBIDDEN")

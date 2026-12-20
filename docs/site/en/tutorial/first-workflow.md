@@ -29,11 +29,11 @@ Open `examples/labels.py`. These are the two handlers you just ran.
 
 ```python
 import asyncio
-import os
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from queuecumber import App, Client, WorkflowContext
+from queuecumber.settings import JournalSettings
 
 app = App("cloud")
 
@@ -73,3 +73,5 @@ docker compose -f examples/labels.compose.yaml down -v
 ```
 
 Next, [follow the order through replay](../concepts/execution.md) or [connect your own client](../guides/start.md).
+
+Continue the warehouse example by [accepting an order with FastAPI](../integrations/fastapi.md).

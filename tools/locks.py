@@ -11,13 +11,15 @@ def main():
     args = parser.parse_args()
     for path, extra in [
         (Path("requirements.lock"), []),
-        (Path("deploy/runtime.lock"), ["--no-dev"]),
+        (Path("requirements-runtime.lock"), ["--no-dev"]),
     ]:
         data = subprocess.check_output(
             [
                 "uv",
                 "export",
                 "--locked",
+                "--extra",
+                "postgres",
                 "--no-emit-project",
                 "--no-header",
                 "--no-annotate",

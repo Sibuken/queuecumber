@@ -15,6 +15,7 @@ from examples.application import client
 from examples.from_prefect.after import shipment_flow as workflow
 from examples.from_prefect.before import shipment_flow as flow
 from examples.from_prefect.job import Receipt, Shipment, quote
+from examples.settings import BenchmarkSettings
 
 
 class Payload(BaseModel):
@@ -63,7 +64,7 @@ async def run(
         if not run.state or not run.state.is_final():
             raise TimeoutError(str(run.id))
         receipt = await run.state.aresult()
-        if receipt.pid in (os.getpid(), int(os.environ["DEMO_WORKER_PID"])):
+        if receipt.pid in (os.getpid(), BenchmarkSettings().worker_pid):
             raise RuntimeError("Expected a Prefect flow subprocess")
         return receipt
     handle = await request.app.state.sdk.start(
