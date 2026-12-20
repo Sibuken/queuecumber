@@ -27,7 +27,7 @@ services:
       MAX_PREPARED_STATEMENTS: "0"
   cloud:
     <<: *runtime
-    command: python -m examples.fakecloud
+    command: python -m examples.lab.fakecloud
   a:
     <<: *runtime
     environment:

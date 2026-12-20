@@ -107,7 +107,7 @@ async def guarded(ctx: ActivityContext, x: str) -> str:
     import asyncio
     from pathlib import Path
 
-    from examples.fakecloud import open_cloud
+    from examples.lab.fakecloud import open_cloud
 
     Path("/tmp/at-permit").touch()
     while not Path("/tmp/request").exists():

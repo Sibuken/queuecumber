@@ -320,7 +320,7 @@ def wait_for(predicate, seconds=4):
 def test_ac105_reconnect_capacity_earlier_timer(db):
     from pathlib import Path
 
-    from examples.fakecloud import FakeCloud
+    from examples.lab.fakecloud import FakeCloud
 
     gate = Path("/tmp/disconnect")
     cloud = FakeCloud()
@@ -490,7 +490,7 @@ def test_ac110_bad_decision(db):
 
 
 async def test_ac110_provider_evidence():
-    from examples.fakecloud import open_cloud
+    from examples.lab.fakecloud import open_cloud
     from examples.snapshot import SnapshotRequest, check_effect
     from queuecumber import ActivityContext, EffectAbsent
 

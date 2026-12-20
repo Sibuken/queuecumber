@@ -1,4 +1,4 @@
-from examples.fakecloud import FakeCloud
+from examples.lab.fakecloud import FakeCloud
 from examples.snapshot import SnapshotRequest, create_snapshot
 from queuecumber import ActivityContext
 

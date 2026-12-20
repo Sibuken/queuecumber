@@ -9,7 +9,7 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from examples.release import app, empty, release, timer_probe
+from examples.lab.release import app, empty, release, timer_probe
 from queuecumber.client import Client
 from tests.release.lab import Lab, wait
 

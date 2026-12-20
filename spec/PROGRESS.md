@@ -63,7 +63,7 @@
 
 ## Точка продолжения
 
-В master до 5d5875c опубликованы этапы 001–006 и работа по 007, структура проекта и документация. Остаётся T706, приёмка 007 продолжается. Шестичасовой опыт qce5d83d15c8624cd4 использует исходные образы. Обновления зависимостей проверены отдельно.
+В master до 0862d81 опубликованы этапы 001–006 и работа по 007, структура проекта и документация. Остаётся T706, приёмка 007 продолжается. Шестичасовой опыт qce5d83d15c8624cd4 использует исходные образы. Обновления зависимостей проверены отдельно.
 
 ## Публикация Python SDK · 20.12.2026
 
@@ -71,6 +71,9 @@
 - .venv/bin/python tools/check_package.py --release-tag v0.1.0 --dist-dir reports/pypi-local и uvx twine check --strict reports/pypi-local/* прошли. Проверена установка собранного wheel на CPython 3.14.11. Twine 7.0.0 принял оба файла. make lint test-supply прошла, 39 тестов, 8 предупреждений Pyrefly. Публикация пакета и регистрация издателя PyPI не выполнялись.
 
 - Коммит 420f911 отправлен в GitHub. Проверочная сборка Python package 50635087220 прошла, артефакт python-package 17369871547, publish и release пропущены. По уточнению владельца для публикации выбран uv publish --trusted-publishing always. В uv 0.7.2 проверено наличие обязательного режима OIDC. Проверка структуры задания до перехода на uv завершалась ошибкой. Для публикации нужен настроенный издатель PyPI.
+
+- По поручению владельца выпущен [Python SDK 0.1.0](https://pypi.org/project/queuecumber/0.1.0/) с классификатором Alpha. Коммит 0862d8101f0d0e25913443b689d7cf784ba59f06. Проверки recovery, Supply checks, Documentation и Python package прошли. В [GitHub Actions 50636446885](https://github.com/Sibuken/queuecumber/actions/runs/50636446885) через workflow_dispatch с version=0.1.0 прошли build, publish и release. [Тег и GitHub Release](https://github.com/Sibuken/queuecumber/releases/tag/v0.1.0) подтверждены. SHA-256 файлов wheel и sdist совпадают между PyPI и GitHub.
+- uv pip install --no-cache --index-url https://pypi.org/simple queuecumber==0.1.0 в отдельном окружении Python 3.14.11 и uv pip check прошли. Проверены импорт App, Client и модулей, доступность SQL обеих баз, OpenAPI и python -I -m queuecumber.outbox --help. Выпуск Alpha не закрывает T706.
 
 ## Раздельная установка Queuecumber и outbox · 20.12.2026
 
@@ -293,3 +296,11 @@ OTLP проверен с локальным приёмником. Для бра�
 
 - 20.12.2026. Сайт Diplodoc 5.73.3 включает 11 пар страниц в docs/site/en и docs/site/ru. npm --prefix docs run build и npm --prefix docs test прошли. Проверено 650 локальных ссылок и ресурсов. Chromium прошёл переход с главной на урок в обоих языках на временном сервере с префиксом /queuecumber/. Снимки и архив находятся в reports/documentation.
 - Добавлены проверки совпадения примеров, три теста tests/recovery/test_docs.py прошли. Всего собирается 141 тест. Публикация через GitHub Pages не выполнялась.
+
+## Примеры SDK · 20.12.2026
+
+- До реализации три проверки tests/recovery/test_examples.py падали на отсутствующих модулях. При первом запуске валидатор отклонил upper внутри workflow. Преобразование метки выполняется в activity. Перенос приложений стенда в examples/lab сохранил короткие имена каталога, типы снимков и расписаний остались в examples.snapshot и examples.scheduler.
+- В reports/qcex23733c6a1442 прошёл make test-examples на Python 3.14.11. Pyrefly в окружении examples сообщил 0 ошибок, прошли три теста и сквозные сценарии на PostgreSQL 15. Проверены локальный запуск, повтор, сигнал, откат заказа при нарушении ограничения outbox, одинаковый и конфликтующий POST, доставка и результат, обе версии расчёта и три HTTP-маршрута. Принудительный сбой пишет ожидаемую ошибку reject_test в лог. Для этого запроса отключено повторное использование закрытого Uvicorn соединения.
+- make lint, make test-supply (39 тестов), make check-locks check-package и make docs прошли. Проверены 26 страниц и 838 ссылок и ресурсов. Пять тестов tests/recovery/test_docs.py прошли. Общий сбор pytest нашёл 191 тест. В CI добавлен make test-examples. Первый открытый пункт T706.
+- Сравнение систем в examples/benchmark/comparison.ru.md содержит замеры двух сценариев. По samples.jsonl повторно проверены уникальность 126 ID, размеры выборок и все 72 значения p50/p95/p99. Temporal и Celery сопоставлены по документации.
+- По уточнению владельца основной маршрут Prefect использует deployment shipment/process, отдельные Prefect Server и Process worker. Лимит 2, опрос пула через 100 мс, оба клиента проверяют результат через 50 мс. make bench-examples и make bench-examples BENCH_ARGS="--count 12 --concurrency 4 --delay-ms 100" завершились в qcex1b3c5e0299db и qcex9f2642e52440. Повторно сверены 126 запросов, 72 квантиля и PID 42 запусков flow. Прошли make lint и make test-examples (qcexa635d9acc3c0). Отчёт содержит только серию с Process worker. Во время замеров на том же хосте шёл опыт qce5d83d15c8624cd4. Эти числа не входят в приёмку AC-706.

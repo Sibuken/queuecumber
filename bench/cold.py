@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from bench.load import record, resources
-from examples.release import empty
+from examples.lab.release import empty
 from queuecumber.scheduling import schedule_definition
 from queuecumber.watcher import watch
 from tests.release.lab import Lab, wait

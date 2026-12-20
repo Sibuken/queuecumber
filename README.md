@@ -8,6 +8,14 @@ Queuecumber выполняет Python workflow с журналом в PostgreSQL
 
 [Python SDK](python/README.md) предназначен для CPython 3.14. В wheel включены исполнители, миграции PostgreSQL, OpenAPI и клиентский outbox. Для исполнения процессов нужен отдельный Rust-воркер. [Порядок сборки и публикации в PyPI](docs/runbooks/pypi.md).
 
+## Примеры
+
+Начните с [одного workflow без инфраструктуры](examples/hello/basic.py). В [каталоге примеров](examples/README.ru.md) есть повторы, сигналы, обработка заказов с FastAPI и SQLAlchemy, переход с Prefect и сравнение задержек через HTTP. [English examples](examples/README.md).
+
+```sh
+uv run --locked python -m examples.hello.basic
+```
+
 ## Разработка
 
 Для локальной разработки нужны Python 3.14, uv, Rust из rust-toolchain.toml и Docker Compose. Выполняйте команды из корня репозитория.
@@ -27,7 +35,7 @@ uv run --locked pytest --collect-only -q
 | [python/queuecumber](python/queuecumber) | Python SDK, исполнители и обработчики API |
 | [crates/queuecumber](crates/queuecumber) | Rust-бинарник, планировщик, IPC и HTTP |
 | [migrations](migrations) и [spec/contracts](spec/contracts) | PostgreSQL, OpenAPI и Protobuf |
-| [examples](examples) | Приложения для стендов |
+| [examples](examples/README.ru.md) | Примеры SDK, приложения и стенды |
 | [tests](tests) и [bench](bench) | Приёмка по областям, общие функции проверок и измерения |
 | [ui](ui) и [deploy](deploy) | Панель и комплекты развёртывания |
 
@@ -61,13 +69,13 @@ protoc -I spec/contracts --pyi_out=python/queuecumber --descriptor_set_out=/tmp/
 python tools/generate.py /tmp/executor.pb
 ```
 
-[Пример приложения](examples/snapshot.py) и [журнал проверок](spec/PROGRESS.md). В стенде фиксированный каталог cloud, доверенный прикладной код, тестовая роль PostgreSQL и по одному слоту workflow и async_io на реплику. Данные и права этого стенда предназначены только для локальных испытаний.
+[Пример приложения](examples/snapshot/__init__.py) и [журнал проверок](spec/PROGRESS.md). В стенде фиксированный каталог cloud, доверенный прикладной код, тестовая роль PostgreSQL и по одному слоту workflow и async_io на реплику. Данные и права этого стенда предназначены только для локальных испытаний.
 
 ## 002 · Процессы и смена сборки
 
 `make verify-002` поднимает ещё один изолированный стенд. Общая сеть связывает два разных Compose-проекта воркеров с PostgreSQL 15 и PgBouncer. Проверки останавливают пулер, принудительно завершают дочерние процессы, блокируют event loop, проверяют смену поколения и два вида остановки. Нужен Linux внутри контейнеров. Команда сохраняет журнал, снимок сессий и измерения в `reports/qc*/measurements.json` и соседних файлах.
 
-Образ содержит [пример приложения](examples/runtime.py). Для него мигратор и обе реплики используют `QUEUECUMBER_APP=runtime`. Мигратор `queuecumber db migrate` выполняется до запуска `queuecumber worker start`. У каждой сборки свой `QUEUECUMBER_BUILD`. Для плановой замены прогрейте целевую сборку с тем же каталогом и дождитесь HTTP 200 на `/readyz`. С версии 005 для переключения нужен [API управления](#control) и доступ ко всему пространству. В примере функция qc_code выдаёт новый одноразовый код в stdin для каждой команды.
+Образ содержит [пример приложения](examples/lab/runtime.py). Для него мигратор и обе реплики используют `QUEUECUMBER_APP=runtime`. Мигратор `queuecumber db migrate` выполняется до запуска `queuecumber worker start`. У каждой сборки свой `QUEUECUMBER_BUILD`. Для плановой замены прогрейте целевую сборку с тем же каталогом и дождитесь HTTP 200 на `/readyz`. С версии 005 для переключения нужен [API управления](#control) и доступ ко всему пространству. В примере функция qc_code выдаёт новый одноразовый код в stdin для каждой команды.
 
 ```sh
 qc_code | queuecumber deployment activate cloud --build-id b --expected-generation 3 \
@@ -111,7 +119,7 @@ summary = await client.summary(handle.run_id)
 
 ## 004 · Планировщик и распределённые ограничения
 
-`make verify-004` проверяет выдачу команд на PostgreSQL 15, три процесса Rust с пулами Python, переключение ревизии, отказ PgBouncer и календарные гонки. В `reports/qc*/` сохраняются `commands.log`, `results.xml`, `worker.log`, `outage.json` и журнал Compose. [Примеры SDK](examples/scheduler.py) используют `QUEUECUMBER_APP=scheduler`. Для этого каталога нужна отдельная тестовая БД. [Решения и границы профиля](docs/adr/004-scheduling.md).
+`make verify-004` проверяет выдачу команд на PostgreSQL 15, три процесса Rust с пулами Python, переключение ревизии, отказ PgBouncer и календарные гонки. В `reports/qc*/` сохраняются `commands.log`, `results.xml`, `worker.log`, `outage.json` и журнал Compose. [Примеры SDK](examples/scheduler/__init__.py) используют `QUEUECUMBER_APP=scheduler`. Для этого каталога нужна отдельная тестовая БД. [Решения и границы профиля](docs/adr/004-scheduling.md).
 
 ### Выдача работы
 

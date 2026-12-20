@@ -57,7 +57,7 @@ async def test_ac201_partial_failure():
 
 
 async def exercise():
-    from examples.runtime import app, short
+    from examples.lab.runtime import app, short
     from queuecumber import ActivityContext
 
     async with app.resources("async_io") as resources:

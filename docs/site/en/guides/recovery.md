@@ -38,6 +38,6 @@ Three attempts include the initial call. A retry delay frees the executor. A ret
 
 Accept `ctx: ActivityContext` as the first activity parameter. Send `ctx.effect_id` to a provider that actually enforces idempotency. Attempt IDs change when work is retried. The logical effect key must remain stable.
 
-For operations with a lookup API, register a reconciliation handler. See `examples/snapshot.py` for a complete example using `EffectAbsent` and `UnknownEffect`. Before making a manual decision, [inspect the attempt](inspect.md), verify the resource with the provider and record the reason. A lease timeout alone tells you nothing about whether the printer accepted the job.
+For operations with a lookup API, register a reconciliation handler. See `examples/snapshot/__init__.py` for a complete example using `EffectAbsent` and `UnknownEffect`. Before making a manual decision, [inspect the attempt](inspect.md), verify the resource with the provider and record the reason. A lease timeout alone tells you nothing about whether the printer accepted the job.
 
 After restoring the database, [reconcile external operations](restore.md) before resuming work.

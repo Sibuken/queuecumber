@@ -2,7 +2,7 @@
 
 import asyncio
 
-from examples.runtime import app as app
+from examples.lab.runtime import app as app
 from queuecumber import RetryPolicy, TemporaryFailure, WorkflowContext
 from queuecumber.diagnostics import attempt_number, log
 

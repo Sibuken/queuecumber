@@ -8,9 +8,9 @@ from .app import App
 
 _EXAMPLES = {
     "batch": "examples.vm_batch:app",
-    "diagnostics": "examples.diagnostics:app",
-    "release": "examples.release:app",
-    "runtime": "examples.runtime:app",
+    "diagnostics": "examples.lab.diagnostics:app",
+    "release": "examples.lab.release:app",
+    "runtime": "examples.lab.runtime:app",
     "scheduler": "examples.scheduler:app",
     "snapshot": "examples.snapshot:app",
 }

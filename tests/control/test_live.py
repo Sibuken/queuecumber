@@ -934,7 +934,7 @@ def test_ac502_cli_memory_and_uncertain_outcome():
 
 
 def test_ac501_probe_and_api_outage(servers):
-    from examples.fakecloud import FakeCloud
+    from examples.lab.fakecloud import FakeCloud
 
     cloud = FakeCloud()
     cloud.request("reset", hold=True)

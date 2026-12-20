@@ -16,3 +16,5 @@ dist/
 *.egg-info/
 
 docs/node_modules/
+
+examples/.venv/

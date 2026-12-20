@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from examples.fakecloud import FakeCloud
+from examples.lab.fakecloud import FakeCloud
 from examples.snapshot import SnapshotRequest, app, prepare_snapshot, recover, review
 from queuecumber import Client
 

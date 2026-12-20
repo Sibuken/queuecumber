@@ -5,7 +5,7 @@ import sys
 import time
 from uuid import uuid4
 
-from examples.fakecloud import FakeCloud
+from examples.lab.fakecloud import FakeCloud
 from tests.support.postgres import call, connect
 
 

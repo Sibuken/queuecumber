@@ -1,0 +1,57 @@
+name: queuecumber-examples
+x-db: &db
+  image: postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd
+  environment: {POSTGRES_USER: qc, POSTGRES_PASSWORD: local-demo}
+  ports: ["127.0.0.1::5432"]
+  healthcheck:
+    test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "qc"]
+    interval: 1s
+    timeout: 3s
+    retries: 45
+
+x-worker: &worker
+  image: ${COMPOSE_PROJECT_NAME}-worker
+  environment:
+    QUEUECUMBER_APP: examples.catalog:app
+    QUEUECUMBER_DSN: postgresql://qc:local-demo@journal/qc
+    QUEUECUMBER_LISTEN_DSN: postgresql://qc:local-demo@journal/qc
+    QUEUECUMBER_BUILD: "001"
+    QUEUECUMBER_POOLS: '{"workflow":1,"async_io":2}'
+
+services:
+  journal: *db
+  orders: *db
+  prefect-db:
+    <<: *db
+    profiles: [benchmark]
+  migrate:
+    <<: *worker
+    command: ["queuecumber", "db", "migrate"]
+    depends_on:
+      journal: {condition: service_healthy}
+  worker:
+    <<: *worker
+    build: {context: ..}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  outbox:
+    image: ${COMPOSE_PROJECT_NAME}-worker
+    command: ["queuecumber", "outbox", "migrate"]
+    environment:
+      QUEUECUMBER_OUTBOX_DSN: postgresql://qc:local-demo@orders/qc
+    depends_on:
+      orders: {condition: service_healthy}
+  relay:
+    image: ${COMPOSE_PROJECT_NAME}-worker
+    command: ["queuecumber", "outbox", "relay", "--watch"]
+    environment:
+      QUEUECUMBER_OUTBOX_DSN: postgresql://qc:local-demo@orders/qc
+      QUEUECUMBER_DSN: postgresql://qc:local-demo@journal/qc
+    depends_on:
+      outbox: {condition: service_completed_successfully}
+      worker: {condition: service_healthy}

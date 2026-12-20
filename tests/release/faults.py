@@ -4,7 +4,7 @@ import json
 import time
 from datetime import datetime, timedelta, timezone
 
-from examples.release import empty
+from examples.lab.release import empty
 from queuecumber.scheduling import schedule_definition
 from tests.release.lab import Lab, wait
 from tests.release.restore import restore

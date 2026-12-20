@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
-from examples.fakecloud import FakeCloud, open_cloud
+from examples.lab.fakecloud import FakeCloud, open_cloud
 from queuecumber import ActivityContext, App, WorkflowContext
 
 app = App(name="cloud")

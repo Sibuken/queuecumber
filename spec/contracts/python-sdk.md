@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from queuecumber import ActivityContext, App, WorkflowContext
 
-from examples.fakecloud import FakeCloud, open_cloud
+from examples.lab.fakecloud import FakeCloud, open_cloud
 
 app = App(name="cloud")
 

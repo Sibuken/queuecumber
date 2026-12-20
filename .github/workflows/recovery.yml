@@ -15,6 +15,7 @@ jobs:
       - run: uv sync --locked
       - run: make lint check-locks check-package test-supply
       - run: make test-tutorial
+      - run: make test-examples
       - run: make test-restore test-pitr
       - run: make test-backends
       - run: make verify-001

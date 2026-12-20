@@ -103,3 +103,13 @@ test-pitr:
 .PHONY: bench-cold
 bench-cold:
 	PYTHONPATH=python:. .venv/bin/python -m bench.cold
+
+.PHONY: test-examples bench-examples
+test-examples:
+	uv sync --project examples --locked
+	.venv/bin/pyrefly check --python-interpreter-path examples/.venv/bin/python --project-excludes "examples/.venv/**" examples
+	.venv/bin/python -m pytest -q tests/recovery/test_examples.py
+	examples/.venv/bin/python -m examples.stack check
+
+bench-examples:
+	uv run --project examples --locked python -m examples.stack bench $(BENCH_ARGS)

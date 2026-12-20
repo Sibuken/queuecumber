@@ -10,7 +10,7 @@ import psycopg
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from bench.cold import cold
-from examples.release import app, empty
+from examples.lab.release import app, empty
 from queuecumber.client import Client
 from queuecumber.outbox import enqueue, metrics, relay
 from tests.release.lab import Lab, wait

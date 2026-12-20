@@ -117,7 +117,7 @@ async def sync(ctx: WorkflowContext, x: str) -> str:
 
 @app.activity(name="create", idempotent=True)
 async def create(ctx: ActivityContext, value: str) -> str:
-    from examples.fakecloud import open_cloud
+    from examples.lab.fakecloud import open_cloud
 
     async with open_cloud() as cloud:
         return await cloud.create_snapshot(value, ctx.effect_id)
@@ -129,7 +129,7 @@ async def create(ctx: ActivityContext, value: str) -> str:
     retry=RetryPolicy(max_attempts=2, initial_delay_ms=60000, max_delay_ms=60000),
 )
 async def check(value: str) -> str:
-    from examples.fakecloud import open_cloud
+    from examples.lab.fakecloud import open_cloud
 
     async with open_cloud() as cloud:
         if await cloud.get_snapshot_status(value) != "available":
