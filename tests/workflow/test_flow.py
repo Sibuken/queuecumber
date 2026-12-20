@@ -1,0 +1,576 @@
+import asyncio
+import os
+import subprocess
+from contextlib import contextmanager
+from uuid import uuid4
+
+import pytest
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from examples.vm_batch import Approval, app, approval, batch, spawn
+from queuecumber import Client, activate
+from tests.support.postgres import call, claim, connect, finish, session
+from tests.support.queries import children, events, one, status
+
+
+@pytest.fixture
+async def lab():
+    engine = create_async_engine(
+        os.environ["QUEUECUMBER_LISTEN_DSN"].replace(
+            "postgresql://", "postgresql+psycopg://"
+        )
+    )
+    try:
+        with connect() as db:
+            yield db, Client(app, "cloud", "tenant", engine)
+    finally:
+        await engine.dispose()
+
+
+@contextmanager
+def worker():
+    p = subprocess.Popen(["queuecumber", "worker", "start"], stdout=subprocess.DEVNULL)
+    try:
+        yield p
+    finally:
+        p.terminate()
+        try:
+            p.wait(6)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+async def until(check):
+    async with asyncio.timeout(18):
+        while not check():
+            await asyncio.sleep(0.03)
+
+
+async def test_ac302_reverse(lab):
+    db, c = lab
+    h = await c.start(batch, ["a", "a", "bad"])
+    r = h.run_id
+    sid = session(db)
+    j = claim(db, sid)
+    out = await activate(batch, j["input"], j["history"], r)
+    assert finish(db, j, **out)["status"] == "COMMITTED"
+    ids = children(db, r)
+    assert len(set(ids)) == 3
+    sid = session(db)
+    assert finish(db, j, **out)["status"] == "DUPLICATE"
+    jobs = [claim(db, sid) for _ in ids]
+    for i in [2, 1, 0]:
+        assert jobs[i]["token"]["run_id"] == ids[i]
+        result = {"failure": "ValueError"} if i == 2 else {"success": str(i)}
+        assert finish(db, jobs[i], **result)["status"] == "COMMITTED"
+        call(db, "tick")
+        assert finish(db, jobs[i], **result)["status"] == "DUPLICATE"
+        if i:
+            assert not claim(db, sid)
+    j = claim(db, sid)
+    out = await activate(batch, j["input"], j["history"], r)
+    assert out == {"success": ["0", "1", "failed"]}
+    finish(db, j, **out)
+    assert await c.summary(r) == {"SUCCEEDED": 2, "FAILED": 1}
+    print("reverse", await h.result(1))
+
+
+async def test_ac302_collect_and_wait(lab):
+    db, c = lab
+    h = await c.start(batch, ["ok", "rollback", "review"])
+    with worker():
+        await until(
+            lambda: (
+                children(db, h.run_id)
+                and status(db, children(db, h.run_id)[2]) == "NEEDS_REVIEW"
+            )
+        )
+        a, b, d = children(db, h.run_id)
+        await until(lambda: status(db, b) == "FAILED")
+        assert status(db, a) == "SUCCEEDED" and status(db, h.run_id) == "WAITING"
+        assert one(db, "select state from compensations where run_id=%s", b) == "DONE"
+        assert not one(
+            db,
+            "select count(*) from attempts where run_id=%s and state='RUNNING'",
+            h.run_id,
+        )
+    with worker():
+        call(
+            db,
+            "resolve",
+            run=d,
+            namespace="cloud",
+            tenant="tenant",
+            reason="verified",
+            revision=len(events(db, d)),
+            step="s1",
+            decision=str(uuid4()),
+            value="verified",
+        )
+        assert await h.result(15) == ["ok", "failed", "verified"]
+        assert await (await c.start(spawn, "simple")).result(8) == "simple"
+        wait = await c.start(spawn, "wait")
+        await until(
+            lambda: one(
+                db, "select closing is not null from runs where run_id=%s", wait.run_id
+            )
+        )
+        assert await wait.status() == "WAITING"
+        await c.signal(children(db, wait.run_id)[0], Approval("yes"), signal_id="early")
+        assert await wait.result(10) == "done"
+        print("collect", await c.summary(h.run_id))
+
+
+@pytest.mark.parametrize("order", ["early", "signal", "timer"])
+async def test_ac303(lab, order):
+    db, c = lab
+    h = await c.start(approval, "a")
+    r = h.run_id
+
+    async def signal():
+        return await c.signal(r, Approval("yes"), signal_id="id")
+
+    with pytest.raises(DBAPIError):
+        await c.signal(r, 1, signal_id="wrong")
+    if order == "early":
+        assert await signal() == await signal()
+    with worker():
+        if order != "early":
+            await until(
+                lambda: one(db, "select count(*) from timers where run_id=%s", r)
+            )
+            with db.transaction():
+                db.execute("select 1 from runs where run_id=%s for update", (r,))
+                db.execute("update timers set due_at=now() where run_id=%s", (r,))
+                request = dict(
+                    run=r,
+                    namespace="cloud",
+                    tenant="tenant",
+                    schema=approval.definition["signals"][0],
+                    value={"project": "yes"},
+                    id="id",
+                )
+                if order == "timer":
+                    call(db, "tick")
+                call(db, "signal", **request)
+                call(db, "tick")
+        assert await h.result(12) == ("expired" if order == "timer" else "yes")
+        assert await signal() == await signal()
+        with pytest.raises(DBAPIError):
+            await c.signal(r, Approval("no"), signal_id="id")
+        assert one(db, "select count(consumed) from signals where run_id=%s", r) == int(
+            order != "timer"
+        )
+        assert one(db, "select count(*) from timers where run_id=%s", r) == int(
+            order != "early"
+        )
+
+
+async def test_ac304(lab):
+    from examples.vm_batch import saga
+    from queuecumber import WorkflowFailed
+
+    db, c = lab
+    h = await c.start(saga, "stop")
+    r = h.run_id
+    with worker():
+        await until(lambda: status(db, r) == "NEEDS_REVIEW")
+    assert (
+        one(db, "select closing->>'failure' from runs where run_id=%s", r)
+        == "ActivityError"
+    )
+    assert one(db, "select calls from steps where run_id=%s and step_id='s1'", r) == 0
+    retry = next(e for e in events(db, r) if e["event"] == "RetryScheduled")
+    assert 0 <= retry["delay_ms"] <= 10 and retry["due_at"]
+    with pytest.raises(DBAPIError):
+        await c.rerun(r, idempotency_key="unsafe", reason="test")
+    await c.resume(
+        r,
+        step="s2",
+        reason="disk service repaired",
+        decision=str(uuid4()),
+        revision=len(events(db, r)),
+    )
+    job = claim(db, session(db), "async_io")
+    assert job["effect"] == r + "/s2" and job["number"] == 3
+    assert finish(db, job, success="deleted")["status"] == "COMMITTED"
+    assert finish(db, job, success="deleted")["status"] == "DUPLICATE"
+    with worker():
+        with pytest.raises(WorkflowFailed):
+            await h.result(10)
+        assert [
+            e["step_id"] for e in events(db, r) if e["event"] == "ActivitySucceeded"
+        ] == ["s2", "s1"]
+        explicit = await c.start(saga, "explicit")
+        assert await explicit.result(12) == "explicit"
+        assert [
+            e["step_id"]
+            for e in events(db, explicit.run_id)
+            if e["event"] == "ActivitySucceeded"
+        ] == ["s2", "s1"]
+        cont = await c.start(saga, "continue")
+        with pytest.raises(WorkflowFailed):
+            await cont.result(10)
+        assert (
+            one(
+                db,
+                "select state from compensations where run_id=%s and step_id='s1'",
+                cont.run_id,
+            )
+            == "DONE"
+        )
+        with pytest.raises(DBAPIError):
+            await c.rerun(cont.run_id, idempotency_key="unsafe", reason="test")
+
+
+async def test_ac305(lab):
+    db, c = lab
+    h = await c.start(batch, ["ok"] * 30 + ["wait"] * 10 + ["later"] * 60)
+    r = h.run_id
+    with worker():
+        await until(
+            lambda: (
+                one(
+                    db,
+                    "select count(*) from children c join runs y on y.run_id=c.child where parent=%s and y.status='WAITING'",
+                    r,
+                )
+                == 10
+            )
+        )
+        ids = children(db, r)
+        assert await c.summary(r) == {"SUCCEEDED": 30, "WAITING": 10, "QUEUED": 60}
+        assert await c.cancel(r) and await c.cancel(r)
+        assert status(db, r) == "CANCELLING"
+        for z in ids[30:40]:
+            await c.signal(z, Approval("ok"), signal_id="1")
+        await until(lambda: status(db, r) == "CANCELLED")
+        assert await c.summary(r) == {"SUCCEEDED": 40, "CANCELLED": 60}
+        assert not one(
+            db, "select count(*) from attempts where run_id=any(%s::uuid[])", ids[40:]
+        )
+        assert len([e for e in events(db, r) if e["event"] == "Cancelled"]) == 1
+        print("cancel", await c.summary(r))
+
+
+async def test_ac306(lab):
+    from examples.vm_batch import delete, sync
+
+    db, c = lab
+    h = await c.start(sync, "a")
+    sid = session(db)
+    db.execute("update runs set queue_deadline=now() where run_id=%s", (h.run_id,))
+    assert not claim(db, sid)
+    call(db, "tick")
+    assert await h.status() == "TIMED_OUT"
+    assert not one(db, "select count(*) from attempts where run_id=%s", h.run_id)
+    h = await c.start(sync, "a")
+    r = h.run_id
+    db.execute(
+        "update runs set eligible_at=now()-interval '4 min' where run_id=%s", (r,)
+    )
+    w = claim(db, sid)
+    assert one(
+        db,
+        "select deadline_at-started_at=interval '20 min' from runs where run_id=%s",
+        r,
+    )
+    db.execute(
+        "update runs set started_at=started_at-interval '8 min',deadline_at=deadline_at-interval '8 min' where run_id=%s",
+        (r,),
+    )
+    deadline = one(db, "select deadline_at from runs where run_id=%s", r)
+    finish(db, w, command=dict(step_id="s1", handler=delete.name, input="a"))
+    j = claim(db, sid, "async_io")
+    finish(db, j, failure="temporary", retryable=True)
+    assert one(db, "select deadline_at from runs where run_id=%s", r) == deadline
+    db.execute("update runs set deadline_at=now() where run_id=%s", (r,))
+    call(db, "tick")
+    assert await h.status() == "TIMED_OUT" and not claim(db, sid, "async_io")
+    h = await c.start(sync, "a")
+    finish(
+        db, claim(db, sid), command=dict(step_id="s1", handler="provision", input="a")
+    )
+    j = claim(db, sid, "async_io")
+    assert j["budget_ms"] == 2000
+    db.execute("update runs set deadline_at=now() where run_id=%s", (h.run_id,))
+    call(db, "tick")
+    finish(db, j, unknown="lost")
+    assert await h.status() == "NEEDS_REVIEW"
+    with pytest.raises(DBAPIError):
+        await c.rerun(h.run_id, idempotency_key="no", reason="test")
+
+    with pytest.raises(DBAPIError):
+        await c.start(sync, "abc")
+    call(
+        db,
+        "resolve",
+        run=h.run_id,
+        namespace="cloud",
+        tenant="tenant",
+        step="s1",
+        decision=str(uuid4()),
+        revision=len(events(db, h.run_id)),
+        value="verified",
+        reason="provider confirmed",
+    )
+    assert await h.status() == "TIMED_OUT"
+
+
+async def test_ac307(lab):
+    from examples.vm_batch import sync, vm
+
+    db, c = lab
+    handles = await asyncio.gather(
+        *(c.start(sync, "abc", idempotency_key=str(i)) for i in range(10))
+    )
+    r = handles[0].run_id
+    assert {h.run_id for h in handles} == {r}
+    assert one(db, "select count(*) from request_keys where run_id=%s", r) == 10
+    assert (
+        await c.start(sync, "abc", idempotency_key="short", request_ttl=0.02)
+    ).run_id == r
+    with pytest.raises(DBAPIError):
+        await c.start(sync, "aaa")
+    with pytest.raises(DBAPIError):
+        await c.start(sync, "bbb", idempotency_key="0")
+    denied = Client(app, "cloud", "tenant", c.engine, authorize=lambda *_: False)
+    with pytest.raises(PermissionError):
+        await denied.start(sync, "abc", idempotency_key="0")
+    other = Client(app, "cloud", "other", c.engine)
+    assert (await other.start(sync, "abc", idempotency_key="0")).run_id != r
+    assert (await c.start(vm, "a")).run_id != (await c.start(vm, "a")).run_id
+    with worker():
+        assert await handles[0].result(12) == "abc"
+        assert (await c.start(sync, "abc", idempotency_key="0")).run_id == r
+        new = await c.start(sync, "abc", idempotency_key="new")
+        assert new.run_id != r
+        assert (
+            await c.start(sync, "abc", idempotency_key="short", request_ttl=0.02)
+        ).run_id == new.run_id
+        assert await new.result(12) == "abc"
+    print("request keys", len(handles), "active runs", len({h.run_id for h in handles}))
+
+
+async def test_ac308(lab):
+    db, c = lab
+    h = await c.start(batch, ["ok"] * 97 + ["bad"] * 3)
+    r = h.run_id
+    with worker():
+        assert await h.result(30) == ["ok"] * 97 + ["failed"] * 3
+    old = events(db, r)
+    ids = children(db, r)
+    opts = dict(idempotency_key="retry", reason="approved", failed_only=True)
+    a, b = await asyncio.gather(c.rerun(r, **opts), c.rerun(r, **opts))
+    assert a.run_id == b.run_id
+    with pytest.raises(DBAPIError):
+        await c.rerun(ids[-1], idempotency_key="single", reason="conflict")
+    with worker():
+        assert await a.result(15) == ["failed"] * 3
+    assert (
+        one(
+            db,
+            "select array_agg(y.source_run::text order by c.ordinal) from children c join runs y on y.run_id=c.child where parent=%s",
+            a.run_id,
+        )
+        == ids[-3:]
+    )
+    assert events(db, r) == old and await c.summary(r) == {"SUCCEEDED": 97, "FAILED": 3}
+    assert await c.summary(a.run_id) == {"FAILED": 3}
+    print("rerun", await c.summary(r), await c.summary(a.run_id))
+
+
+@pytest.mark.parametrize("first", ["start", "cancel"])
+async def test_ac305_barrier(lab, first):
+    db, c = lab
+    r = (await c.start(batch, ["vm"])).run_id
+    sid = session(db)
+    j = claim(db, sid)
+    finish(db, j, **await activate(batch, j["input"], j["history"], r))
+    z = children(db, r)[0]
+    with connect() as second:
+        with db.transaction():
+            if first == "cancel":
+                call(db, "cancel", run=r)
+                assert claim(second, sid) is None
+            else:
+                job = claim(db, sid)
+                assert job["token"]["run_id"] == z
+                pending = asyncio.create_task(
+                    asyncio.to_thread(call, second, "cancel", run=r)
+                )
+                await until(
+                    lambda: one(
+                        db,
+                        "select cardinality(pg_blocking_pids(%s))>0",
+                        second.info.backend_pid,
+                    )
+                )
+        if first == "start":
+            assert await pending
+            assert status(db, r) == "CANCELLING"
+            finish(db, job, success="ok")
+            call(db, "tick")
+        assert status(db, r) == "CANCELLED"
+        assert status(db, z) == ("SUCCEEDED" if first == "start" else "CANCELLED")
+
+
+async def test_ac306_cancel_and_watchdog(lab):
+    from examples.vm_batch import sync
+
+    db, c = lab
+    with worker():
+        h = await c.start(sync, "cancel")
+        await until(
+            lambda: one(
+                db,
+                "select count(*) from attempts where run_id=%s and step_id='s2'",
+                h.run_id,
+            )
+        )
+        with db.transaction():
+            db.execute("select 1 from runs where run_id=%s for update", (h.run_id,))
+            with pytest.raises(TimeoutError):
+                await c.cancel(h.run_id, timeout=0.05)
+        assert await c.cancel(h.run_id)
+        await until(lambda: status(db, h.run_id) == "CANCELLED")
+        assert any(e.get("value") == "observed" for e in events(db, h.run_id))
+        for value in ("silent", "long"):
+            h = await c.start(sync, value)
+            await until(lambda: status(db, h.run_id) == "NEEDS_REVIEW")
+            assert (
+                one(
+                    db,
+                    "select state from attempts where run_id=%s and step_id='s2'",
+                    h.run_id,
+                )
+                == "LOST"
+            )
+
+
+async def test_ac306_cancel_during_uncertain_retry(lab):
+    from examples.vm_batch import delete, vm
+
+    db, c = lab
+    r = (await c.start(vm, "retry")).run_id
+    sid = session(db)
+    finish(
+        db, claim(db, sid), command=dict(step_id="s1", handler=delete.name, input="a")
+    )
+    finish(db, claim(db, sid, "async_io"), unknown="lost")
+    assert await c.cancel(r)
+    assert status(db, r) == "NEEDS_REVIEW"
+    assert not claim(db, sid, "async_io")
+    call(
+        db,
+        "resolve",
+        run=r,
+        namespace="cloud",
+        tenant="tenant",
+        step="s1",
+        decision=str(uuid4()),
+        revision=len(events(db, r)),
+        value="confirmed",
+        reason="provider confirmed",
+    )
+    assert status(db, r) == "CANCELLED"
+
+
+@pytest.mark.parametrize("first", ["signal", "timer"])
+async def test_ac303_barrier(lab, first):
+    db, c = lab
+    h = await c.start(approval, "a")
+    r = h.run_id
+    sid = session(db)
+    j = claim(db, sid)
+    finish(db, j, **await activate(approval, "a", j["history"], r))
+    db.execute("update timers set due_at=now() where run_id=%s", (r,))
+    request = dict(
+        run=r,
+        namespace="cloud",
+        tenant="tenant",
+        schema=approval.definition["signals"][0],
+        value={"project": "yes"},
+        id="id",
+    )
+    with connect() as second:
+        with db.transaction():
+            if first == "signal":
+                call(db, "signal", **request)
+                call(second, "tick")
+            else:
+                call(db, "tick")
+                pending = asyncio.create_task(
+                    asyncio.to_thread(call, second, "signal", **request)
+                )
+                await until(
+                    lambda: one(
+                        db,
+                        "select cardinality(pg_blocking_pids(%s))>0",
+                        second.info.backend_pid,
+                    )
+                )
+        if first == "timer":
+            await pending
+    j = claim(db, sid)
+    out = await activate(approval, "a", j["history"], r)
+    assert out == {"success": "yes" if first == "signal" else "expired"}
+    finish(db, j, **out)
+    assert not claim(db, sid)
+
+
+async def test_ac302_crash_between_starts(lab):
+    db, c = lab
+    h = await c.start(batch, ["wait"] * 10 + ["last"])
+    r = h.run_id
+    with worker() as process:
+        await until(
+            lambda: (
+                one(
+                    db,
+                    "select count(*) from children c join runs y on y.run_id=c.child where parent=%s and y.status='WAITING'",
+                    r,
+                )
+                == 10
+            )
+        )
+        before = children(db, r)
+        assert status(db, before[-1]) == "QUEUED"
+        process.kill()
+        process.wait(5)
+    with worker():
+        for z in before[:10]:
+            await c.signal(z, Approval("accepted"), signal_id="1")
+        assert await h.result(15) == ["accepted"] * 10 + ["last"]
+    assert children(db, r) == before
+    assert (
+        one(
+            db,
+            "select count(*) from history where run_id=%s and data->>'event'='ChildSucceeded'",
+            r,
+        )
+        == 11
+    )
+
+
+async def test_ac308_single(lab):
+    db, c = lab
+    h = await c.start(batch, ["bad"])
+    with worker():
+        assert await h.result(10) == ["failed"]
+    z = children(db, h.run_id)[0]
+    target = await c.rerun(z, idempotency_key="single", reason="retry")
+    assert (
+        one(db, "select source_run::text from runs where run_id=%s", target.run_id) == z
+    )
+    with pytest.raises(DBAPIError):
+        await c.rerun(
+            h.run_id, idempotency_key="batch", reason="conflict", failed_only=True
+        )
+    with worker():
+        await until(lambda: status(db, target.run_id) == "FAILED")
+    assert (
+        await c.rerun(z, idempotency_key="single", reason="retry")
+    ).run_id == target.run_id

@@ -1,0 +1,202 @@
+import { execFileSync } from "node:child_process";
+import { test, expect } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+
+test("AC-604–607: live production panel", async ({ page, request }, info) => {
+  const browser = info.project.name;
+  const out = process.env.QC_REPORT + "/" + browser;
+  const notices: string[] = [],
+    net: string[] = [];
+  page.on("pageerror", (e) => notices.push(e.message));
+  page.on("dialog", async (d) => {
+    notices.push(d.message());
+    await d.dismiss();
+  });
+  page.on("request", (r) => {
+    if (new URL(r.url()).origin !== process.env.QC_URL) notices.push(r.url());
+    net.push(r.method() + " " + r.url());
+  });
+  await page.exposeFunction("reportCSP", (v: string) => notices.push(v));
+  await page.addInitScript(() =>
+    document.addEventListener("securitypolicyviolation", (e) =>
+      (window as any).reportCSP(e.violatedDirective),
+    ),
+  );
+  const a = await request.get("/"),
+    b = await request.get("/");
+  expect(a.status()).toBe(200);
+  expect(a.headers()["content-security-policy"]).not.toBe(
+    b.headers()["content-security-policy"],
+  );
+  for (const r of [a, b])
+    expect(await r.text()).toContain(
+      r.headers()["content-security-policy"].match(/nonce-([^']+)/)![1],
+    );
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true }).first();
+  const login = async () => {
+    await page
+      .getByLabel("Одноразовый код")
+      .fill(process.env["QC_" + browser]!);
+    await button("Войти").click();
+  };
+  await page.goto("/");
+  await login();
+  await page.getByLabel("Область").selectOption("1");
+  await expect(
+    page.getByText("Кластер недоступен", { exact: true }),
+  ).toBeVisible();
+  await button("Каталог").click();
+  await expect(
+    page.getByText("Кластер недоступен", { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Область").selectOption("0");
+  await button("С ошибками").click();
+  const row = page.getByRole("row").filter({ hasText: "batch" }).first();
+  await expect(row).toContainText("97");
+  await expect(row).toContainText("3");
+  await expect(row).toContainText("SUCCEEDED");
+  await row.getByRole("button", { name: "Раскрыть" }).click();
+  await expect(page.getByTestId("child")).toHaveCount(3);
+  await page.screenshot({ path: out + "-light.png" });
+  await button("Плоский список").click();
+  await page.reload();
+  await expect(button("Плоский список")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await button("Заявки").click();
+  await row.getByRole("button", { name: "Открыть" }).click();
+  await expect(page.locator("canvas").first()).toBeVisible();
+  await expect(page.getByText("7,00 с", { exact: true }).first()).toBeVisible();
+  await expect(
+    page.getByText("<img src=x onerror=alert(1)>", { exact: true }).first(),
+  ).toBeVisible();
+  const chart = page.locator("canvas").first();
+  await chart.hover({ position: { x: 775, y: 32 } });
+  await chart.click({ position: { x: 775, y: 32 } });
+  await expect(page.getByTestId("attempt")).toContainText(
+    "<img src=x onerror=alert(1)>",
+  );
+  await button("Закрыть попытку").click();
+  await expect(page.getByText(/Ревизия 8 ·/)).toBeVisible();
+  const fresh = page.waitForResponse(
+    (r) => r.url().includes("/graph?") && r.status() === 200,
+  );
+  execFileSync("python3", ["-m", "tests.observability.update", "gap", browser], {
+    cwd: "..",
+  });
+  await fresh;
+  await expect(page.getByText(/Ревизия 10 ·/)).toBeVisible();
+  const afterReconnect = page.waitForResponse(
+    (r) => r.url().includes("/graph?") && r.status() === 200,
+  );
+  execFileSync("python3", ["-m", "tests.observability.update", "reconnect"], {
+    cwd: "..",
+  });
+  expect((await (await afterReconnect).json()).revision).toBe(10);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", {
+      value: true,
+      configurable: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await button("Увеличить").click();
+  const second = button("A · попытка 2");
+  await second.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("attempt")).toContainText("trace");
+  await expect(page.getByTestId("attempt")).toContainText(
+    "<img src=x onerror=alert(1)>",
+  );
+  await button("Закрыть попытку").click();
+  await expect(second).toBeFocused();
+  await button("Уменьшить").click();
+  await button("Тема").click();
+  await page.screenshot({ animations: "disabled", path: out + "-dark.png" });
+  let dropped = false;
+  const keys: string[] = [];
+  await page.route("**/reruns?*", async (route) => {
+    keys.push(route.request().headers()["idempotency-key"]);
+    if (!dropped) {
+      dropped = true;
+      await route.fetch();
+      await route.abort();
+    } else await route.continue();
+  });
+  await button("Повторить ошибки").click();
+  await page.getByLabel("Причина").fill("Сверено");
+  await button("Подтвердить").dblclick();
+  await button("Повторить запрос").click();
+  await expect(page.getByRole("status").first()).toContainText("Принято");
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBe(keys[1]);
+  await button("Каталог").click();
+  await page.getByLabel("volume_id").fill("vol-17");
+  await button("Запустить").click();
+  await page.getByLabel("Причина").fill("Проверка");
+  await button("Подтвердить").click();
+  await expect(page.getByRole("status").first()).toContainText("Создан");
+  await button("Инфраструктура").click();
+  await expect(
+    page.getByText("Поколение", { exact: false }).first(),
+  ).toBeVisible();
+  await button("Расписания").click();
+  await expect(button("Создать расписание")).toBeVisible();
+  await button("Запуски").click();
+  await button("С ошибками").click();
+  const large = page.getByRole("row").filter({ hasText: "2500" }).first();
+  const response = page.waitForResponse(
+    (r) => r.url().includes("/graph?") && r.status() === 200,
+  );
+  await large.getByRole("button", { name: "Открыть" }).click();
+  const graph = await (await response).json();
+  expect(graph.nodes.length).toBe(20);
+  expect(graph.next_cursor).toBeTruthy();
+  await button("Далее →").click();
+  await expect(button("← Назад")).toBeVisible();
+  const script = await page.locator("script[src]").first().getAttribute("src");
+  const previous = (await page.context().cookies()).find(
+    (v) => v.name === "__Host-qc_session",
+  )!;
+  execFileSync("python3", ["-m", "tests.observability.update"], { cwd: ".." });
+  expect(
+    (
+      await request.get("/api/v1/session", {
+        headers: { cookie: previous.name + "=" + previous.value },
+      })
+    ).status(),
+  ).toBe(401);
+  expect((await request.get(script!)).status()).toBe(404);
+  await expect
+    .poll(async () => page.locator("script[src]").first().getAttribute("src"), {
+      timeout: 12000,
+    })
+    .not.toBe(script);
+  await page
+    .getByLabel("Одноразовый код")
+    .fill(process.env["QC_" + browser + "_next"]!);
+  await button("Войти").click();
+  await button("С ошибками").click();
+  await row.getByRole("button", { name: "Открыть" }).click();
+  await expect(page.locator("canvas").first()).toBeVisible();
+  await button("Каталог").click();
+  await expect(page.getByLabel("volume_id")).toBeVisible();
+  await button("Выйти").click();
+  await expect(page.getByLabel("Одноразовый код")).toBeVisible();
+  writeFileSync(
+    out + ".json",
+    JSON.stringify({
+      net,
+      notices,
+      keyboard: "A/2",
+      reused: keys[0] === keys[1],
+    }),
+  );
+  expect(notices).toEqual([]);
+});

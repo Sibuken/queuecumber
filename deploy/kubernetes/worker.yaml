@@ -1,0 +1,47 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: worker-a
+spec:
+  parallelism: 1
+  completions: 1
+  backoffLimit: 3
+  template:
+    metadata:
+      labels: {app: queuecumber}
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      containers:
+        - name: worker
+          image: queuecumber:local
+          imagePullPolicy: IfNotPresent
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          envFrom: [{secretRef: {name: worker-db}}]
+          env:
+            - {name: QUEUECUMBER_APP, value: release}
+            - {name: QUEUECUMBER_BUILD, value: a}
+            - {name: QUEUECUMBER_HTTP, value: "0.0.0.0:8080"}
+            - {name: QUEUECUMBER_POOLS, value: '{"workflow":1,"async_io":2,"isolated":1,"blocking_io":1}'}
+          startupProbe:
+            httpGet: {path: /startupz, port: 8080}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8080}
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: {path: /livez, port: 8080}
+            periodSeconds: 5

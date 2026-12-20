@@ -1,0 +1,120 @@
+"""Build on host, then exercise the production bundle against isolated Axum and PostgreSQL."""
+
+import hashlib
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+from tests.support.compose import command, compose, dc, project, reports, test
+from tools.publish_ui import install
+
+panel = (reports / "panel").resolve()
+panel.mkdir()
+os.environ.update(
+    QC_PANEL=str(panel), QC_REPORT=str(reports.resolve()), QC_PROJECT=project
+)
+compose.extend(["-f", "compose.yaml", "-f", "tests/observability/stack.yaml"])
+print(reports, flush=True)
+
+
+def browser():
+    for tool in ("node", "npm"):
+        command(tool, "--version")
+    command("npm", "--prefix", "ui", "ci", timeout=300)
+    command("npm", "--prefix", "ui", "audit", "--audit-level=critical")
+    for action in ("types", "check", "test", "build"):
+        command("npm", "--prefix", "ui", "run", action)
+    source = Path("ui/dist")
+    bundle = source / "bundle.json"
+    initial = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    install(source, panel, initial)
+    os.environ["QC_RELEASE"] = initial
+    port = dc("port", "test", "8180").split(":")[-1]
+    origin = "http://localhost:" + port
+    os.environ["QC_URL"] = origin
+    keys = [
+        "QC_" + name + suffix
+        for name in ("chromium", "firefox")
+        for suffix in ("", "_next")
+    ]
+    for k in keys:
+        os.environ[k] = secrets.token_urlsafe(32)
+    dc(
+        "exec",
+        "-T",
+        *(a for key in keys for a in ("-e", key)),
+        "test",
+        "python",
+        "tests/observability/browser.py",
+        "seed",
+    )
+    permissions = sorted(
+        {
+            value
+            for value in __import__("re").findall(
+                "x-permission: ([a-z.]+)",
+                Path("spec/contracts/openapi.yaml").read_text(),
+            )
+        }
+        | {"traces.read"}
+    )
+    config = json.dumps(
+        dict(
+            demo=dict(dsn_env="QC_AUTH", permissions=permissions),
+            offline=dict(dsn_env="QC_OFFLINE", permissions=permissions),
+        )
+    )
+    dc(
+        "exec",
+        "-d",
+        "-e",
+        "QUEUECUMBER_ORIGIN=" + origin,
+        "-e",
+        "QC_OFFLINE=postgresql://qc@127.0.0.1:1/qc",
+        "-e",
+        "QUEUECUMBER_CLUSTERS=" + config,
+        "test",
+        "queuecumber",
+        "ui",
+    )
+    dc("exec", "-d", "test", "python", "tests/observability/browser.py", "relay")
+    for _ in range(100):
+        try:
+            if urlopen(origin + "/ui-version", timeout=2).read().decode() == initial:
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        raise RuntimeError("UI not ready")
+    dc("exec", "-d", "test", "queuecumber", "worker", "start")
+    print(command("npm", "--prefix", "ui", "run", "e2e", timeout=200))
+    test("python", "tests/observability/browser.py", "verify")
+
+
+try:
+    dc("build", "test", timeout=900)
+    dc("up", "-d", "--wait", "--no-build", "db", "test", "pool", "cloud")
+    dc("exec", "-T", "db", "postgres", "--version")
+    test("python", "--version")
+    test("queuecumber", "db", "migrate")
+    test("pyrefly", "check")
+    print(
+        test(
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-v",
+            "--tb=short",
+            "tests/observability",
+            "--junitxml=/tmp/results.xml",
+        )
+    )
+    browser()
+finally:
+    dc("cp", "test:/tmp/results.xml", str(reports / "results.xml"), check=False)
+    (reports / "compose.log").write_text(dc("logs", check=False))
+    dc("down", "-v", "--remove-orphans")
+    command("docker", "image", "rm", project + "-runtime", check=False)

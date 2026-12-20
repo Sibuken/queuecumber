@@ -1,0 +1,15 @@
+services:
+  west: &db
+    image: postgres:15
+    environment: {POSTGRES_USER: qc, POSTGRES_DB: qc, POSTGRES_PASSWORD: test}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "qc"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  identity: *db
+  test:
+    environment:
+      QC_AUTH: postgresql://qc:test@identity/qc
+      QC_EAST: postgresql://qc:test@db/qc
+      QC_WEST: postgresql://qc:test@west/qc

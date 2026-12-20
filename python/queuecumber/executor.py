@@ -1,22 +1,23 @@
 import asyncio
-import time
 import json
+import os
 import socket
 import sys
-import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 from . import (
-    ActivityError,
     ActivityContext,
+    ActivityError,
     EffectAbsent,
     TemporaryFailure,
     activate,
+    diagnostics,
     encode,
 )
 from . import executor_pb2 as p
-from .registry import app
+from .registry import get_app
 
 MAX = 8 << 20
 
@@ -36,7 +37,7 @@ def decode(data: p.Payload, schema: str):
 
 
 def invocation(cmd: dict) -> p.Invocation:
-    target = app.handlers[cmd["handler"]]
+    target = get_app().handlers[cmd["handler"]]
     return p.Invocation(
         handler=target.name,
         registration_id=target.registration,
@@ -83,7 +84,7 @@ def write_command(cmd: dict) -> p.WorkflowCommand:
 
 
 def read_invocation(inv: p.Invocation) -> dict:
-    if inv.queue != app.handlers[inv.handler].definition.get("queue", "default"):
+    if inv.queue != get_app().handlers[inv.handler].definition.get("queue", "default"):
         raise ValueError("queue")
     return dict(
         handler=inv.handler,
@@ -147,7 +148,9 @@ def history(activation: p.WorkflowActivation) -> list[dict]:
                 raise ValueError("step")
             event.update(read_command(c))
             if "handler" in event:
-                outputs[e.step_id] = app.handlers[event["handler"]].definition["output"]
+                outputs[e.step_id] = (
+                    get_app().handlers[event["handler"]].definition["output"]
+                )
         elif e.kind == "ChildStarted":
             event["value"] = e.child_run_id
         elif e.kind in (
@@ -186,7 +189,25 @@ async def execute(env: p.Envelope, resources, progress=None, cancel=None, permit
     request = env.workflow_activation if workflow else env.activity_task
     task = request.task
     t = task.token
-    h = app.handlers[task.handler]
+    with diagnostics.context(
+        t.run_id,
+        t.attempt_id,
+        task.handler,
+        t.step_id,
+        env.activity_task.attempt_number if not workflow else 1,
+        task.traceparent.split("-")[1] if task.traceparent else "",
+    ):
+        diagnostics.log("Started")
+        reply = await invoke(env, resources, progress, cancel, permit)
+        diagnostics.log("Finished")
+        return reply
+
+
+async def invoke(env: p.Envelope, resources, progress, cancel, permit):
+    workflow = env.HasField("workflow_activation")
+    task = (env.workflow_activation if workflow else env.activity_task).task
+    t = task.token
+    h = get_app().handlers[task.handler]
     if (
         h.registration != task.registration_id
         or not t.attempt_id
@@ -248,6 +269,7 @@ async def execute(env: p.Envelope, resources, progress=None, cancel=None, permit
 
 
 async def main(pool: str, session: str, executor: str) -> None:
+    diagnostics.start()
     reader, writer = await asyncio.open_unix_connection(sock=socket.socket(fileno=0))
 
     async def send(corr: str, **body) -> None:
@@ -290,7 +312,7 @@ async def main(pool: str, session: str, executor: str) -> None:
                 p.SignalDescriptor(name=s, schema_id=s) for s in h.definition["signals"]
             ],
         )
-        for h in app.handlers.values()
+        for h in get_app().handlers.values()
         if h.definition["pool"] == pool
     ]
     await send(
@@ -309,7 +331,7 @@ async def main(pool: str, session: str, executor: str) -> None:
         asyncio.get_running_loop().set_default_executor(
             ThreadPoolExecutor(max_workers=1)
         )
-    async with app.resources(pool) as resources:
+    async with get_app().resources(pool) as resources:
         await send(correlation, ready=p.Ready(slots=1))
         while True:
             msg = await receive()
@@ -319,14 +341,14 @@ async def main(pool: str, session: str, executor: str) -> None:
             if not msg.HasField(field):
                 raise ValueError("pool")
             task = getattr(msg, field).task
-            if app.handlers[task.handler].definition["pool"] != pool:
+            if get_app().handlers[task.handler].definition["pool"] != pool:
                 raise ValueError("wrong pool")
             progress = asyncio.Event()
             cancel = asyncio.Event()
             pending: dict[str, asyncio.Future[p.PermitReply]] = {}
 
             async def permit(policy: str, key: str) -> None:
-                if policy not in app.rates or not key:
+                if policy not in get_app().rates or not key:
                     raise ValueError("unknown policy or empty key")
                 cid = str(uuid4())
                 while True:

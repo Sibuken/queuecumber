@@ -1,0 +1,33 @@
+{
+  "name": "queuecumber-panel",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "26.13.1",
+    "npm": "11.20.0"
+  },
+  "packageManager": "npm@11.20.0",
+  "scripts": {
+    "types": "openapi-typescript ../spec/contracts/openapi.yaml -o src/api.d.ts",
+    "check": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "build": "vite build && node bundle.mjs",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@mantine/core": "8.3.18",
+    "@mantine/hooks": "8.3.18",
+    "echarts": "6.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "openapi-typescript": "7.13.0",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "vite": "8.4.4"
+  }
+}

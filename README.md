@@ -1,5 +1,34 @@
 # Queuecumber
 
+[English documentation](docs/site/en/index.md) · [Документация на русском](docs/site/ru/index.md) · [Сборка сайта](docs/README.md)
+
+Queuecumber выполняет Python workflow с журналом в PostgreSQL. Rust-воркер управляет выдачей, арендой попыток и дочерними процессами Python. Состояние этапов и результаты проверок собраны в [журнале](spec/PROGRESS.md).
+
+## Разработка
+
+Для локальной разработки нужны Python 3.13, uv, Rust из rust-toolchain.toml и Docker Compose. Выполняйте команды из корня репозитория.
+
+```sh
+uv sync --locked
+make lint
+make check-locks
+make check-package
+uv run --locked pytest --collect-only -q
+```
+
+Команда `make format` применяет форматирование Python, сортировку импортов Ruff и rustfmt. После изменения pyproject.toml запустите `make locks`. Источник версий Python — uv.lock. Файлы requirements.lock и deploy/runtime.lock генерируются для pip с хешами. Второй файл содержит только зависимости приложения. Проверки с PostgreSQL выполняются через отдельные цели make verify-NNN.
+
+| Каталог | Назначение |
+| --- | --- |
+| [python/queuecumber](python/queuecumber) | Python SDK, исполнители и обработчики API |
+| [crates/queuecumber](crates/queuecumber) | Rust-бинарник, планировщик, IPC и HTTP |
+| [migrations](migrations) и [spec/contracts](spec/contracts) | PostgreSQL, OpenAPI и Protobuf |
+| [examples](examples) | Приложения для стендов |
+| [tests](tests) и [bench](bench) | Приёмка по областям, общие функции проверок и измерения |
+| [ui](ui) и [deploy](deploy) | Панель и комплекты развёртывания |
+
+Сборка Docker по умолчанию содержит release-бинарник и зависимости приложения. Для проверок Compose собирает цель test. Для собственного приложения установите его в образ и задайте `QUEUECUMBER_APP=myapp.workflows:app` одинаково мигратору, API и воркерам. Значение выбирается из доверенной конфигурации запуска.
+
 ## 001 · Восстановление
 
 Из корня с Docker Compose v2 или новее, Python 3.13 и Make выполните
@@ -34,18 +63,20 @@ python tools/generate.py /tmp/executor.pb
 
 `make verify-002` поднимает ещё один изолированный стенд. Общая сеть связывает два разных Compose-проекта воркеров с PostgreSQL 15 и PgBouncer. Проверки останавливают пулер, принудительно завершают дочерние процессы, блокируют event loop, проверяют смену поколения и два вида остановки. Нужен Linux внутри контейнеров. Команда сохраняет журнал, снимок сессий и измерения в `reports/qc*/measurements.json` и соседних файлах.
 
-Образ содержит [пример приложения](examples/runtime.py). Для него мигратор и обе реплики используют `QUEUECUMBER_APP=runtime`. Мигратор `queuecumber db migrate` выполняется до запуска `queuecumber worker start`. У каждой сборки свой `QUEUECUMBER_BUILD`. Для плановой замены прогрейте целевую сборку с тем же каталогом и дождитесь HTTP 200 на `/readyz`. Внутри доверенной сети с настроенным `QUEUECUMBER_DSN` команда переключения выглядит так
+Образ содержит [пример приложения](examples/runtime.py). Для него мигратор и обе реплики используют `QUEUECUMBER_APP=runtime`. Мигратор `queuecumber db migrate` выполняется до запуска `queuecumber worker start`. У каждой сборки свой `QUEUECUMBER_BUILD`. Для плановой замены прогрейте целевую сборку с тем же каталогом и дождитесь HTTP 200 на `/readyz`. С версии 005 для переключения нужен [API управления](#control) и доступ ко всему пространству. В примере функция qc_code выдаёт новый одноразовый код в stdin для каждой команды.
 
 ```sh
-queuecumber deployment activate --group cloud --build b --generation 3 --key rollout-b
-queuecumber worker drain --session "$SESSION_ID" --generation 4
+qc_code | queuecumber deployment activate cloud --build-id b --expected-generation 3 \
+  --cluster demo --namespace cloud --token-stdin --reason rollout --idempotency-key rollout-b
+qc_code | queuecumber worker drain "$SESSION_ID" --expected-generation 4 \
+  --cluster demo --namespace cloud --token-stdin --reason rollout --idempotency-key "drain-$SESSION_ID"
 ```
 
-В примере текущее поколение 3. При успешной активации CLI возвращает 4. Повтор с исходным ключом и теми же аргументами возвращает прежний результат. Сессии предыдущей сборки автоматически переходят в `DRAINING`. Команда `worker drain` также работает для отдельной сессии. Перед плановым удалением дождитесь `DRAINED` в журнале или `queuecumber.worker_sessions.mode`. Таймер предупреждения не завершает работающую activity.
+В примере текущее поколение 3. При успешной активации CLI возвращает документ с generation, равным 4. Повтор с исходным ключом и теми же аргументами возвращает прежний результат. Сессии предыдущей сборки автоматически переходят в `DRAINING`. Команда `worker drain` также работает для отдельной сессии. Перед плановым удалением дождитесь `DRAINED` в журнале или `queuecumber.worker_sessions.mode`. Таймер предупреждения не завершает работающую activity.
 
 | Параметр | Значение |
 | --- | --- |
-| `QUEUECUMBER_POOLS` | Число прогретых процессов по пулам в JSON. В [стенде](runtime_tests/worker.yaml) всего пять процессов с одним слотом на процесс. Для каждого используемого пула по умолчанию запускается один процесс |
+| `QUEUECUMBER_POOLS` | Число прогретых процессов по пулам в JSON. В [стенде](tests/runtime/worker.yaml) всего пять процессов с одним слотом на процесс. Для каждого используемого пула по умолчанию запускается один процесс |
 | `QUEUECUMBER_HTTP` | Адрес проб, по умолчанию `127.0.0.1:8080`. Маршруты `/startupz`, `/livez`, `/readyz`, `/metrics` доступны без аутентификации. Не открывайте их в публичную сеть |
 | `QUEUECUMBER_DRAIN_WARN_MS` | Период до предупреждения о долгом drain, по умолчанию 300000 мс |
 | `QUEUECUMBER_TERMINATION_MS` | Бюджет остановки после SIGTERM, по умолчанию 50000 мс. Он должен укладываться во время остановки контейнера |
@@ -54,7 +85,7 @@ queuecumber worker drain --session "$SESSION_ID" --generation 4
 
 ## 003 · Семантика workflow
 
-`make verify-003` запускает [корпус историй](tests/replay), [проверки PostgreSQL и процессов](workflow_tests/test_flow.py) и опыт удаления воркера с диском во время повтора. В каталоге прогона сохраняются `commands.log`, `results.xml`, логи воркеров и `switch.json` со счётчиками отдельного HTTP-имитатора. Для примеров [групповой обработки](examples/vm_batch/__init__.py) установите `QUEUECUMBER_APP=batch` перед миграцией и запуском воркеров в отдельной тестовой БД.
+`make verify-003` запускает [корпус историй](tests/replay), [проверки PostgreSQL и процессов](tests/workflow/test_flow.py) и опыт удаления воркера с диском во время повтора. В каталоге прогона сохраняются `commands.log`, `results.xml`, логи воркеров и `switch.json` со счётчиками отдельного HTTP-имитатора. Для примеров [групповой обработки](examples/vm_batch/__init__.py) установите `QUEUECUMBER_APP=batch` перед миграцией и запуском воркеров в отдельной тестовой БД.
 
 Пример постановки через настроенный `Client` и получения отчёта
 
@@ -110,3 +141,121 @@ await client.pause_schedule("daily", False)
 ```
 
 Публикация определений из кода выполняется при миграции с заданным `QUEUECUMBER_BUILD`. Новая сборка получает право обновить расписания при активации. Через SDK оператор может менять свои определения и приостанавливать расписания обоих источников. Для однократного запуска передайте `at` с часовым поясом. Интервалы указаны в секундах. Пересечение по умолчанию оставляет последний ожидающий момент. Для обработки нескольких пропусков используйте `misfire="CATCH_UP", catch_up=3, overlap="PARALLEL"`.
+
+<a id="control"></a>
+## 005 · Управление
+
+`make verify-005` запускает отдельный Compose-проект с PostgreSQL 15, двумя кластерами исполнения, общей базой идентификации, двумя репликами API и имитаторами облака и webhook. Результаты остаются в `reports/qc*/results.xml` и `commands.log`. [Матрица команд](spec/contracts/management.md), [OpenAPI](spec/contracts/openapi.yaml), [решения и ограничения](docs/adr/005-control.md).
+
+### Локальная настройка
+
+Запускайте команды из корня проекта в образе с установленными зависимостями. Задайте DSN прямого подключения к PostgreSQL в `QUEUECUMBER_LISTEN_DSN`. Выполните `queuecumber db migrate` в каждой базе, включая базу идентификации. Для локального примера достаточно одной базы.
+
+```sh
+export QC_AUTH="$QUEUECUMBER_LISTEN_DSN"
+export QUEUECUMBER_CLUSTERS='{"demo":{"dsn_env":"QUEUECUMBER_LISTEN_DSN","permissions":["clusters.read","runs.read","catalog.read","runs.start","deployments.activate","workers.drain"]}}'
+queuecumber ui
+```
+
+По умолчанию API слушает 127.0.0.1 на порту 8170. Для другого порта задайте `QUEUECUMBER_UI_PORT`, точный `QUEUECUMBER_ORIGIN` и адрес клиента `QUEUECUMBER_API`. Во встроенном режиме задайте `QUEUECUMBER_EMBED_UI=1` при запуске `queuecumber worker start`. Пробы остаются на отдельном порту.
+
+Администратор выдаёт разрешения в QC_AUTH. Для примеров ниже используются два независимых разрешения. Строка с пустым арендатором даёт права на инфраструктуру пространства и нужна только для примеров переключения из 002.
+
+```sql
+insert into queuecumber.grants values
+ ('local','demo','cloud','project-1','{clusters.read,runs.read,catalog.read,runs.start}','{cloud.prepare_snapshot.v1}'),
+ ('local','demo','cloud','','{deployments.activate,workers.drain}','{}');
+```
+
+В другом терминале того же окружения можно выполнить команду от локального оператора. Функция выдачи кода требует административного доступа к QC_AUTH и используется только на стенде. Срок кода 60 секунд, сессии 30 минут. Запускайте функцию только с передачей вывода в stdin клиента.
+
+```sh
+qc_code() {
+  python - <<'PY'
+import hashlib, os, psycopg, secrets
+token = secrets.token_urlsafe(32)
+with psycopg.connect(os.environ["QC_AUTH"]) as conn:
+    conn.execute("insert into queuecumber.login_codes(digest,subject) values(%s,'local')",
+                 (hashlib.sha256(token.encode()).digest(),))
+print(token)
+PY
+}
+qc_code | queuecumber workflow list --cluster demo --namespace cloud --tenant project-1 --token-stdin --json
+{ qc_code; printf '%s\n' '{"volume_id":"vol-17"}'; } | queuecumber run start cloud.prepare_snapshot.v1 \
+  --workflow-version 1 --cluster demo --namespace cloud --tenant project-1 --input-file - \
+  --token-stdin --idempotency-key restore-172 --reason 'Проверка восстановления' --json
+```
+
+CLI хранит сессию в памяти процесса. Для нескольких команд передайте в `queuecumber auth login --token-stdin` код первой строкой, затем по одному JSON-массиву аргументов на строку, например `["auth","status"]` и `["auth","logout"]`. Для чтения JSON тела в такой сессии указывайте путь к файлу. При потере ответа повторяйте запрос с тем же ключом и телом.
+
+### Сетевой режим и уведомления
+
+Для сети требуется закрытый loopback upstream и прокси с TLS и OIDC на этом же хосте. Настройте внешний HTTPS origin и `QUEUECUMBER_PROXY_SECRET` длиной от 32 символов через хранилище секретов. Прокси должен удалять входящие заголовки авторизации, идентификации и пересылки, проверять OIDC и сам выставлять `X-QC-Subject` и `X-QC-Proxy` с общим секретом. В этом режиме вход выполняется пустым JSON-объектом через прокси. Каждый запрос сверяет субъекта с сессией. Прямой вход по коду отключён.
+
+Уведомления выключены по умолчанию. Для включения администратор задаёт `QUEUECUMBER_WEBHOOKS` в формате `{"demo":{"ops":"https://hooks.example.org/queuecumber"}}` и добавляет строку `('cloud','project-1','ops')` в `queuecumber.destinations` целевого кластера. Разрешены HTTPS и HTTP на 127.0.0.1 для тестового приёмника. Отправляются идентификаторы кластера и события, вид события и счётчик. Получатель должен учитывать повторы по event_id. После трёх неудачных отправок состояние exhausted видно через `notification list`.
+
+## 006 · Панель и диагностика
+
+Для сборки нужны Node.js 26.13.1 и npm 11.20.0. Для полной проверки нужны также Docker и браузеры Playwright. Из корня репозитория выполните
+
+```sh
+cd ui
+npm ci
+npm audit --audit-level=critical
+npm run types
+npm run check
+npm test
+npm run build
+npx playwright install chromium --only-shell
+npx playwright install firefox
+cd ..
+make verify-006
+```
+
+Проверка заново собирает панель. Снимки обеих тем, сетевые журналы браузеров и результаты pytest лежат в `reports/qc*/`. Для установки возьмите SHA-256 файла `bundle.json` конкретной сборки из доверенного источника, например из защищённого журнала CI отдельно от скачанного архива. Передайте его в `TRUSTED_MANIFEST_SHA256`.
+
+```sh
+python3 tools/publish_ui.py ui/dist /srv/queuecumber/panel "$TRUSTED_MANIFEST_SHA256"
+export QUEUECUMBER_UI_DIR=/srv/queuecumber/panel
+queuecumber ui
+```
+
+Предварительно выполните миграции и настройте доступ по разделу [005](#control). Откройте http://127.0.0.1:8170 и введите одноразовый код из `qc_code`. Для выбора области нужен хотя бы один проект с правом `runs.read`. В Docker смонтируйте весь каталог панели только для чтения и укажите в `QUEUECUMBER_UI_DIR` путь внутри контейнера. Node.js серверу не нужен.
+
+Установщик проверяет версию API, пути и контрольные суммы, затем атомарно заменяет файл `current` в той же файловой системе. Для критического обновления добавьте к команде установки `--critical`. Понадобятся psycopg и `QC_AUTH`. Команда удаляет все сессии из базы идентификации. После сбоя проверьте и активный комплект, и отзыв сессий, поскольку файловая система и PostgreSQL не имеют общей транзакции. [Решения и откат](docs/adr/006-observability.md).
+
+### Диагностика исполнителя
+
+Внутри обработчика используйте `from queuecumber.diagnostics import log` и `log("Начата подготовка")`. Не передавайте секреты. Маскирование известных полей не гарантирует очистки произвольного текста. Обычный `print` не проходит через буфер панели.
+
+Для отправки трасс задайте исполнителю `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://collector.example.org/v1/traces` с поддержкой OTLP/HTTP JSON. Для локального теста допустим HTTP на 127.0.0.1. Чтобы включить ссылки в панели, задайте API шаблоны `QUEUECUMBER_TRACE_URL=https://trace.example.org/{id}` и `QUEUECUMBER_LOGS_URL=https://logs.example.org/{id}`. Добавьте соответствующие права `traces.read` и `logs.read` в конфигурацию кластера и назначения пользователя.
+
+### Хранение
+
+Монитор собирает метрики каждые две секунды и примерно раз в минуту вызывает `queuecumber.cleanup(now(),32)`. Сроки меняются в единственной строке `queuecumber.retention`. По умолчанию для истории FAILED и TIMED_OUT действует срок 30 дней, для прочих закрытых запусков 7 дней, для логов 3 дня, аудита 365 дней и квитанций 90 дней. Ключи запросов имеют собственный `expires_at`. Очистка истории и графа сохраняет шаги, попытки, входы и результаты для восстановления и повторного запуска. Для полного удаления данных проекта нужна отдельная процедура.
+
+## 007 · Поставка PostgreSQL
+
+[Установка, обновление и откат](docs/runbooks/release.md) · [Резервирование и восстановление](docs/runbooks/restore.md) · [Методика проверки](docs/adr/007-release.md)
+
+Для приёмки нужны Docker с Compose, Python 3.13 в `.venv` с зависимостями из `requirements.lock`, kubectl и kind v0.30.0 в PATH, а также инструменты 006. Заранее загрузите `docker pull kindest/node:v1.34.0`. Используются одноразовые PostgreSQL 15, частные сети и собственный kubeconfig. Выполняйте `make verify-007` на выделенном хосте. Команда включает шестичасовой тест, серии на 1, 2, 4 и 8 репликах, регрессии 001–006, две 15-минутные операции, аварии, измерение панели и двадцать потерь воркера. Отведите запас времени сверх шести часов.
+
+| Команда | Что проверяет |
+| --- | --- |
+| `make test-compose`, `make test-k8s` | Смена сборок без обрыва длинной операции |
+| `make test-adapters` | Пробуждение Compose, доставка между двумя БД |
+| `make test-faults` | Изоляция A, остановка БД, восстановление и отказ сбора логов |
+| `make test-supply` | Перечень зависимостей и реакция на тестовый критический отчёт |
+| `make bench-smoke` | Короткая отладка генератора |
+| `make bench`, `make soak` | Масштабирование, всплеск и длительная нагрузка |
+| `make test-observers`, `make test-recovery-latency` | Задержка панели после сборки 006 и время восстановления |
+
+В каждом запуске выводится свой каталог `reports/qc…`. Сохраняйте журналы и CSV отдельно от общедоступных артефактов. Они содержат входные данные стенда. Собранный список компонентов находится в `reports/inventory.json`. Проверки RustSec, pip-audit, npm audit и Trivy настроены в GitHub Actions. Для публикации требуйте успешных проверок поставки и регрессий.
+
+### Отдельная бизнес-БД
+
+Установите `deploy/application.sql` в бизнес-БД. Вызовите `await enqueue(session, client, workflow, request, key=order_id)` из `queuecumber.outbox` в одной транзакции AsyncSession с прикладной записью. Ключ стабилен для одного намерения. Клиент проверяет область, разрешения, регистрацию и тип входа. Приложение само фиксирует или откатывает транзакцию.
+
+Отдельный процесс вызывает `relay(source, target, limit=32)` с двумя независимыми подключениями psycopg в autocommit. Вызывающая сторона задаёт таймаут подключения, отслеживает доступность и переоткрывает оборванное соединение. В случае пустой очереди делайте паузу. Опрос `metrics(source)` возвращает pending, review, lag_seconds. Источник хранит run_id в accepted только после фиксации старта в целевой БД. Общей транзакции двух БД нет. После сбоя один и тот же запрос может быть отправлен повторно.
+
+Окно доставки 24 часа, срок действия ключа 48 часов. Попытки используют нарастающую задержку до 300 секунд. При review сверьте namespace, tenant, workflow и request_key с request_keys и журналом получателя. Проверьте прежний run_id до принятия ручного решения. Не создавайте другой ключ автоматически. Таблица qc_starts не связана с webhook-уведомлениями.

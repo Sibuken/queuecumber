@@ -1,19 +1,95 @@
 .PHONY: verify-001
 verify-001:
 	python3 spec/tools/check_specs.py
-	python3 tests/verify.py
+	python3 -m tests.recovery.verify
 
 .PHONY: verify-002
 verify-002:
 	python3 spec/tools/check_specs.py
-	python3 runtime_tests/verify.py
+	python3 -m tests.runtime.verify
 
 .PHONY: verify-003
 verify-003:
 	python3 spec/tools/check_specs.py
-	python3 workflow_tests/verify.py
+	python3 -m tests.workflow.verify
 
 .PHONY: verify-004
 verify-004:
 	python3 spec/tools/check_specs.py
-	python3 scheduling_tests/verify.py
+	python3 -m tests.scheduling.verify
+
+.PHONY: verify-005
+verify-005:
+	python3 spec/tools/check_specs.py
+	python3 -m tests.control.verify
+
+.PHONY: verify-006
+verify-006:
+	python3 spec/tools/check_specs.py
+	python3 -m tests.observability.verify
+
+.PHONY: test-compose test-k8s
+test-compose:
+	.venv/bin/python -m tests.release.rollout compose
+test-k8s:
+	.venv/bin/python -m tests.release.rollout k8s
+
+.PHONY: test-adapters
+test-adapters:
+	PYTHONPATH=python:. .venv/bin/python -m tests.release.adapters
+
+.PHONY: test-faults
+test-faults:
+	PYTHONPATH=python:. .venv/bin/python -m tests.release.faults
+
+.PHONY: bench soak bench-smoke
+bench soak:
+	PYTHONPATH=python:. .venv/bin/python -m bench.load $@
+bench-smoke:
+	PYTHONPATH=python:. .venv/bin/python -m bench.load smoke
+
+.PHONY: verify-007 test-supply test-observers test-recovery-latency
+test-supply:
+	mkdir -p reports
+	.venv/bin/python tools/supply.py > reports/inventory.json
+	PYTHONPATH=python:. .venv/bin/python -m pytest -q tests/release/test_supply.py bench/test_load.py
+
+test-observers:
+	PYTHONPATH=python:. .venv/bin/python -m bench.observers
+test-recovery-latency:
+	PYTHONPATH=python:. .venv/bin/python -m bench.recovery
+
+verify-007:
+	python3 spec/tools/check_specs.py
+	$(MAKE) test-supply
+	$(MAKE) soak
+	$(MAKE) bench
+	$(MAKE) verify-001 verify-002 verify-003 verify-004 verify-005 verify-006
+	$(MAKE) test-compose test-k8s test-adapters test-faults
+	$(MAKE) test-observers test-recovery-latency
+
+.PHONY: locks check-locks lint format check-package
+locks:
+	uv lock
+	python3 tools/locks.py
+check-locks:
+	uv lock --check
+	python3 tools/locks.py --check
+lint:
+	.venv/bin/ruff check .
+	.venv/bin/ruff format --check .
+	.venv/bin/pyrefly check
+	cargo fmt --all -- --check
+format:
+	.venv/bin/ruff check --fix .
+	.venv/bin/ruff format .
+	cargo fmt --all
+check-package:
+	.venv/bin/python tools/check_package.py
+
+.PHONY: test-tutorial docs
+test-tutorial:
+	python3 tools/check_tutorial.py
+docs:
+	npm --prefix docs run build
+	npm --prefix docs test

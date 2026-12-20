@@ -2,11 +2,11 @@ import asyncio
 import json
 import os
 import threading
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
-from collections.abc import AsyncGenerator
 
 
 class FakeCloud:
@@ -31,7 +31,7 @@ class FakeCloud:
         )
 
     async def lookup(self, volume: str) -> str:
-        from queuecumber import UnknownEffect, EffectAbsent
+        from queuecumber import EffectAbsent, UnknownEffect
 
         evidence = await asyncio.to_thread(self.request, "lookup", volume=volume)
         if evidence == "ABSENT":

@@ -1,6 +1,7 @@
 mod control;
 mod executor;
 mod health;
+mod panel;
 mod postgres;
 mod runtime;
 mod wire;
@@ -16,7 +17,17 @@ async fn main() -> std::io::Result<()> {
         "probe" => executor::probe().await,
         "codec" => wire::codec(),
         "db migrate" => runtime::migrate().await,
-        "worker start" => runtime::worker().await,
+        "ui" => control::serve().await,
+        "worker start" => {
+            if std::env::var("QUEUECUMBER_EMBED_UI").as_deref() == Ok("1") {
+                tokio::spawn(async {
+                    if control::serve().await.is_err() {
+                        eprintln!("management unavailable");
+                    }
+                });
+            }
+            runtime::worker().await
+        }
         _ if args.len() >= 2 => control::command(&args).await,
         _ => Err(std::io::Error::other("invalid command")),
     }

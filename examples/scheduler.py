@@ -1,12 +1,13 @@
 """Small catalog for route, quota and shared API budget checks."""
 
 from dataclasses import dataclass
+
 from queuecumber import (
-    RetryPolicy,
-    App,
     ActivityContext,
-    WorkflowContext,
+    App,
+    RetryPolicy,
     UnknownEffect,
+    WorkflowContext,
 )
 
 app = App("cloud")
@@ -103,8 +104,9 @@ app.schedule("hourly", normal, "code", tenant="t", interval=3600)
 
 @app.activity(name="guarded", attempt_timeout=30)
 async def guarded(ctx: ActivityContext, x: str) -> str:
-    from pathlib import Path
     import asyncio
+    from pathlib import Path
+
     from examples.fakecloud import open_cloud
 
     Path("/tmp/at-permit").touch()

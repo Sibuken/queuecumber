@@ -1,0 +1,41 @@
+name: queuecumber-labels
+x-app: &app
+  image: ${COMPOSE_PROJECT_NAME}-app
+  environment:
+    QUEUECUMBER_APP: examples.labels:app
+    QUEUECUMBER_DSN: postgresql://qc:local-demo@db/qc
+    QUEUECUMBER_LISTEN_DSN: postgresql://qc:local-demo@db/qc
+    QUEUECUMBER_BUILD: "001"
+
+services:
+  db:
+    image: postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd
+    environment:
+      POSTGRES_USER: qc
+      POSTGRES_PASSWORD: local-demo
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "qc"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *app
+    command: ["queuecumber", "db", "migrate"]
+    depends_on:
+      db: {condition: service_healthy}
+  worker:
+    <<: *app
+    build: {context: ..}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  client:
+    <<: *app
+    profiles: [client]
+    command: ["python", "-m", "examples.labels"]
+    depends_on:
+      worker: {condition: service_healthy}

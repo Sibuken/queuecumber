@@ -1,0 +1,37 @@
+"""One order, one printable label. Run with examples/labels.compose.yaml."""
+
+import asyncio
+import os
+
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from queuecumber import App, Client, WorkflowContext
+
+app = App("cloud")
+
+
+@app.activity(name="orders.label.v1", idempotent=True)
+async def label(order: str) -> str:
+    return f"READY / {order.upper()}"
+
+
+@app.workflow(name="orders.pack.v1")
+async def pack(ctx: WorkflowContext, order: str) -> str:
+    await ctx.sleep(seconds=2)
+    return await label(order)
+
+
+async def main() -> None:
+    dsn = os.environ["QUEUECUMBER_DSN"].replace("postgresql:", "postgresql+psycopg:")
+    engine = create_async_engine(dsn)
+    try:
+        client = Client(app, "cloud", "shop", engine)
+        handle = await client.start(pack, "box-17", idempotency_key="pack-box-17")
+        print(handle.run_id)
+        print(await handle.result(timeout=30))
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,10 +1,12 @@
 """Portable selectors and immutable schedule definitions for the PostgreSQL profile."""
 
-from collections.abc import Callable
-from typing import Any
-from datetime import datetime
 import dis
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .codec import encode, typed
 
 
 def selector(fn: Callable) -> list[str]:
@@ -61,7 +63,7 @@ def schedule_definition(
     catch_up: int = 1,
     overlap: str = "LATEST",
 ) -> dict[str, Any]:
-    from . import typed, encode
+
     import json
 
     if (

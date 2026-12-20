@@ -172,6 +172,8 @@ begin
    select jsonb_agg(data||case when registration is null then '{}'::jsonb else jsonb_build_object('registration',registration) end||jsonb_build_object('seq',seq,'at',floor(extract(epoch from at)*1000),'attempt',attempt_id) order by seq) into h from history where run_id=x.run_id;
   end if;
   return jsonb_build_object('token',tok,'session',u.id,'base',x.revision,'history',h,'handler',s.handler,'input',s.input,
+    'previous',(select replace(attempt_id::text,'-','') from attempts where run_id=x.run_id and attempt_id<>a
+      order by base_revision desc,epoch desc limit 1),
     'budget_ms',floor(extract(epoch from lim-t)*1000),'effect',s.effect_id,'number',s.calls,'deadline',floor(extract(epoch from lim)*1000),'reconcile',s.original is not null);
  end loop;
  end loop;

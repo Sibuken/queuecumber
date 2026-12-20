@@ -1,0 +1,40 @@
+title: Queuecumber
+href: index.md
+navigation:
+  logo:
+    text: Queuecumber
+    url: en/index.html
+  header:
+    rightItems:
+    - type: controls
+items:
+- name: Queuecumber documentation
+  href: index.md
+- name: Getting started
+  items:
+  - name: Your first workflow
+    href: tutorial/first-workflow.md
+- name: Concepts
+  items:
+  - name: Execution and replay
+    href: concepts/execution.md
+- name: How-to guides
+  items:
+  - name: Start work safely
+    href: guides/start.md
+  - name: Decide whether to retry
+    href: guides/recovery.md
+  - name: Wait for approval and process a batch
+    href: guides/coordination.md
+  - name: Inspect a run
+    href: guides/inspect.md
+  - name: Deploy a new build while work is running
+    href: guides/deploy.md
+- name: Reference
+  items:
+  - name: Python SDK
+    href: reference/python.md
+  - name: Configuration
+    href: reference/configuration.md
+  - name: Command line
+    href: reference/cli.md

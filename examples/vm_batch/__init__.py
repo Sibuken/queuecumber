@@ -1,16 +1,17 @@
 """Small workflows used by the PostgreSQL acceptance suite."""
 
-from dataclasses import dataclass
 import asyncio
+from dataclasses import dataclass
+
 from queuecumber import (
-    App,
     ActivityContext,
-    WorkflowContext,
     ActivityError,
+    App,
+    OnFailure,
     RetryPolicy,
     TemporaryFailure,
-    OnFailure,
     UnknownEffect,
+    WorkflowContext,
 )
 
 app = App("cloud")

@@ -1,39 +1,17 @@
 import os
 import subprocess
 from uuid import uuid4
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 
 import psycopg
 import pytest
-from psycopg.types.json import Jsonb
 
-
-def connect():
-    return psycopg.connect(
-        os.environ["QUEUECUMBER_LISTEN_DSN"],
-        autocommit=True,
-        connect_timeout=3,
-        options="-c search_path=queuecumber,public -c statement_timeout=5000",
-    )
+from tests.support.postgres import call, claim, connect, finish, race, session
 
 
 @pytest.fixture
 def db():
     with connect() as c:
         yield c
-
-
-def call(db, op, **args):
-    return db.execute("select queuecumber.apply(%s,%s)", (op, Jsonb(args))).fetchone()[
-        0
-    ]
-
-
-def session(db):
-    sid = str(uuid4())
-    call(db, "register", session=sid, node="test", build="001")
-    return sid
 
 
 def start(db):
@@ -67,15 +45,16 @@ def test_ac102(db):
 
 
 async def test_ac103(db):
-    from examples.snapshot import (
-        app,
-        prepare_snapshot,
-        create_snapshot,
-        SnapshotRequest,
-    )
-    from queuecumber import Client
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    from examples.snapshot import (
+        SnapshotRequest,
+        app,
+        create_snapshot,
+        prepare_snapshot,
+    )
+    from queuecumber import Client
 
     engine = create_async_engine(
         os.environ["QUEUECUMBER_LISTEN_DSN"].replace(
@@ -111,28 +90,6 @@ async def test_ac103(db):
     assert db.execute("select count(*) from business").fetchone() == (1,)
     await engine.dispose()
     call(db, "cancel", run=h.run_id)
-
-
-def race(*ops):
-    barrier = Barrier(len(ops), timeout=5)
-
-    def run(op):
-        with connect() as c:
-            barrier.wait()
-            return op(c)
-
-    with ThreadPoolExecutor(len(ops)) as pool:
-        return list(pool.map(run, ops))
-
-
-def claim(c, s, pool="workflow"):
-    return call(c, "claim", session=s, pool=pool)
-
-
-def finish(c, j, **out):
-    return call(
-        c, "finish", session=j["session"], token=j["token"], base=j["base"], out=out
-    )
 
 
 def test_ac104(db):
@@ -362,6 +319,7 @@ def wait_for(predicate, seconds=4):
 
 def test_ac105_reconnect_capacity_earlier_timer(db):
     from pathlib import Path
+
     from examples.fakecloud import FakeCloud
 
     gate = Path("/tmp/disconnect")
@@ -532,8 +490,8 @@ def test_ac110_bad_decision(db):
 
 
 async def test_ac110_provider_evidence():
-    from examples.snapshot import check_effect, SnapshotRequest
     from examples.fakecloud import open_cloud
+    from examples.snapshot import SnapshotRequest, check_effect
     from queuecumber import ActivityContext, EffectAbsent
 
     async with open_cloud() as cloud:

@@ -1,7 +1,8 @@
 """Generate Python bindings and Rust message definitions from protoc descriptors."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
+
 from google.protobuf.descriptor_pb2 import FileDescriptorSet
 
 file = FileDescriptorSet.FromString(Path(sys.argv[1]).read_bytes()).file[0]

@@ -1,11 +1,17 @@
 from __future__ import annotations
+
 import asyncio
 import json
-from typing import Generic, Callable, Any
+from typing import Any, Callable, Generic
 from uuid import uuid4
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from . import App, Handler, WorkflowFailed, InputT, T, encode, typed, schema_id
+
+from .activity import InputT, T, WorkflowFailed
+from .app import App
+from .codec import encode, schema_id, typed
+from .workflow import Handler
 
 
 class RunHandle(Generic[T]):
@@ -190,16 +196,15 @@ class Client:
         )
         return await self.get_run(target)
 
-    async def start(
+    def start_request(
         self,
         workflow: Handler[InputT, T],
         request: InputT,
         *,
         workflow_id: str | None = None,
         idempotency_key: str | None = None,
-        session: AsyncSession | None = None,
         request_ttl: float | None = None,
-    ) -> RunHandle[T]:
+    ) -> dict[str, Any]:
         if (
             not isinstance(workflow, Handler)
             or workflow.kind != "workflow"
@@ -227,6 +232,25 @@ class Client:
                 j["dedup"] = json.loads(encode(key))
         if request_ttl is not None:
             j["ttl_ms"] = round(request_ttl * 1000)
+        return j
+
+    async def start(
+        self,
+        workflow: Handler[InputT, T],
+        request: InputT,
+        *,
+        workflow_id: str | None = None,
+        idempotency_key: str | None = None,
+        session: AsyncSession | None = None,
+        request_ttl: float | None = None,
+    ) -> RunHandle[T]:
+        j = self.start_request(
+            workflow,
+            request,
+            workflow_id=workflow_id,
+            idempotency_key=idempotency_key,
+            request_ttl=request_ttl,
+        )
         stmt = text("select queuecumber.apply('start',cast(:request as jsonb))")
         args = {"request": json.dumps(j)}
         if session is None:

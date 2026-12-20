@@ -1,0 +1,20 @@
+import pytest
+from jsonschema import Draft202012Validator
+
+from tests.control.contract import api, operations
+
+
+@pytest.mark.parametrize(
+    "operation",
+    "login sessionStatus logout listClusters watchClusters getInput getResult rerun listReviews listAudit listWorkers getDeployment listQueues listLimits listSchedules getSchedule applySchedule pauseSchedule resumeSchedule listNotifications".split(),
+)
+def test_ac502_contract(operation):
+    _, _, op = operations[operation]
+    assert op["x-permission"] and "default" in op["responses"]
+    if body := op.get("requestBody"):
+        item = body["content"]["application/json"]
+        validator = Draft202012Validator(
+            {"components": api["components"], **item["schema"]}
+        )
+        validator.validate(item["example"])
+        assert not validator.is_valid(item["example"] | dict(extra=1))

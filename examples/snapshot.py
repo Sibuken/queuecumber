@@ -1,9 +1,8 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
-from queuecumber import ActivityContext, App, WorkflowContext
-
 from examples.fakecloud import FakeCloud, open_cloud
+from queuecumber import ActivityContext, App, WorkflowContext
 
 app = App(name="cloud")
 
@@ -83,3 +82,19 @@ async def check_effect(
 )
 async def checked(ctx: ActivityContext[FakeCloud], request: SnapshotRequest) -> str:
     return await ctx.resources.create_snapshot(request.volume_id)
+
+
+def record_snapshot(conn, run_id: str, actor: str, request: SnapshotRequest) -> None:
+    """Business record in the same transaction as the manual start."""
+    conn.execute(
+        "insert into manual_operations values(%s,%s,%s)",
+        (run_id, request.volume_id, actor),
+    )
+
+
+app.manual_starts[prepare_snapshot.name] = record_snapshot
+
+
+@app.workflow(name="cloud.approval.v1", signals=(str,))
+async def await_approval(ctx: WorkflowContext, request: SnapshotRequest) -> str:
+    return await ctx.wait_signal(str)

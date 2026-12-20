@@ -23,6 +23,8 @@ fn status(ok: bool) -> StatusCode {
     }
 }
 pub async fn start() -> Result<watch::Sender<Health>> {
+    SNAPSHOT.get_or_init(|| watch::channel(String::new()).0);
+    tokio::spawn(monitor());
     let (tx, rx) = watch::channel(Health {
         started: false,
         ready: false,
@@ -60,7 +62,68 @@ async fn ready(State(rx): State<Receiver>) -> StatusCode {
 async fn metrics(State(rx): State<Receiver>) -> String {
     let h = *rx.borrow();
     format!(
-        "queuecumber_restarts_total {}\nqueuecumber_available_slots {}\nqueuecumber_busy_slots {}\n",
-        h.restarts, h.available, h.busy
+        "queuecumber_restarts_total {}\nqueuecumber_available_slots {}\nqueuecumber_busy_slots {}\nqueuecumber_loop_blocks {}\n{}",
+        h.restarts,
+        h.available,
+        h.busy,
+        BLOCKS.load(Ordering::Relaxed),
+        SNAPSHOT.get().unwrap().borrow().clone()
     )
+}
+
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
+static BLOCKS: AtomicU64 = AtomicU64::new(0);
+static SNAPSHOT: OnceLock<watch::Sender<String>> = OnceLock::new();
+pub fn loop_blocked() {
+    BLOCKS.fetch_add(1, Ordering::Relaxed);
+}
+
+async fn monitor() {
+    let Ok(dsn) = std::env::var("QUEUECUMBER_LISTEN_DSN") else {
+        return;
+    };
+    let Ok(mut config) = dsn.parse::<tokio_postgres::Config>() else {
+        return;
+    };
+    config.application_name("qc-metrics");
+    let mut timer = tokio::time::interval(Duration::from_secs(2));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        let Ok((db, conn)) = config.connect(tokio_postgres::NoTls).await else {
+            continue;
+        };
+        tokio::spawn(conn);
+        if db
+            .batch_execute("set statement_timeout=1500")
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let mut cycles = 0;
+        loop {
+            let Ok(row) = db.query_one("select queuecumber.monitoring()", &[]).await else {
+                break;
+            };
+            let data: serde_json::Value = row.get(0);
+            if let Some(fields) = data.as_object() {
+                let snapshot = fields
+                    .iter()
+                    .map(|(key, value)| format!("queuecumber_{key} {value}\n"))
+                    .collect::<String>();
+                SNAPSHOT.get().unwrap().send_replace(snapshot);
+            }
+            if cycles == 0 {
+                let _ = db
+                    .execute("select queuecumber.cleanup(now(),32)", &[])
+                    .await;
+            }
+            cycles = (cycles + 1) % 30;
+            timer.tick().await;
+        }
+    }
 }

@@ -1,0 +1,5 @@
+lang: en
+langs: [en, ru]
+allowHtml: false
+search:
+  provider: local

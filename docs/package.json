@@ -1,0 +1,11 @@
+{
+  "name": "queuecumber-docs",
+  "private": true,
+  "scripts": {
+    "build": "yfm build -i site -o dist --strict --static-content",
+    "test": "node check.mjs"
+  },
+  "devDependencies": {
+    "@diplodoc/cli": "5.73.3"
+  }
+}

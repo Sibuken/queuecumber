@@ -1,14 +1,17 @@
 """Install schema and publish the local catalog in one transaction."""
 
 import os
-from pathlib import Path
-from typing import cast, LiteralString
+from typing import LiteralString, cast
+
 import psycopg
 from psycopg.types.json import Jsonb
 
+from .registry import get_app
+from .resources import resource
+
 
 def migrate() -> None:
-    from .registry import app
+    app = get_app()
 
     with (
         psycopg.connect(
@@ -17,10 +20,9 @@ def migrate() -> None:
         conn.transaction(),
     ):
         conn.execute("select pg_advisory_xact_lock(17439001)")
-        conn.execute(cast(LiteralString, Path("migrations/001.sql").read_text()))
-        conn.execute(cast(LiteralString, Path("migrations/002.sql").read_text()))
-        conn.execute(cast(LiteralString, Path("migrations/003.sql").read_text()))
-        conn.execute(cast(LiteralString, Path("migrations/004.sql").read_text()))
+        for revision in range(1, 8):
+            sql = resource("migrations", f"{revision:03d}.sql")
+            conn.execute(cast(LiteralString, sql))
         for h in app.handlers.values():
             conn.execute(
                 "insert into catalog values(%s,%s,%s) on conflict do nothing",

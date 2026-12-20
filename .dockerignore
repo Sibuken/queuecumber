@@ -5,3 +5,11 @@
 target
 reports
 spec/reference
+
+ui
+.agents
+.codex
+docs/node_modules
+docs/dist
+dist
+**/*.egg-info

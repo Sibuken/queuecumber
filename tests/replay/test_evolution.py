@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
+
 import pytest
-from queuecumber import App, ActivityError, activate
+
+from queuecumber import ActivityError, App, activate
 
 app = App("replay")
 archive = json.loads(Path(__file__).with_name("v1.json").read_text())

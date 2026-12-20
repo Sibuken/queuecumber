@@ -1,0 +1,42 @@
+# Install alongside KEDA. Exposes demand without automatically deleting busy pods.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata: {name: wake-a}
+spec:
+  pollingInterval: 2
+  minReplicaCount: 0
+  maxReplicaCount: 1
+  successfulJobsHistoryLimit: 2
+  jobTargetRef:
+    template:
+      spec:
+        automountServiceAccountToken: false
+        restartPolicy: Never
+        terminationGracePeriodSeconds: 60
+        containers:
+          - name: worker
+            image: queuecumber:local
+            envFrom: [{secretRef: {name: worker-db}}]
+            env:
+              - {name: QUEUECUMBER_APP, value: release}
+              - {name: QUEUECUMBER_BUILD, value: a}
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 10001
+              allowPrivilegeEscalation: false
+              capabilities: {drop: ["ALL"]}
+  triggers:
+    - type: postgresql
+      authenticationRef: {name: wake-db}
+      metadata:
+        targetQueryValue: "1"
+        query: "select coalesce(max(queuecumber.wake_demand('default',null)),0) from queuecumber.deployments where worker_group='cloud' and build='a'"
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata: {name: wake-db}
+spec:
+  secretTargetRef:
+    - parameter: connection
+      name: watcher-db
+      key: WATCH_DSN

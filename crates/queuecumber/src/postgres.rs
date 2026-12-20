@@ -30,6 +30,11 @@ impl Db {
         });
         Ok(Self(client))
     }
+    pub async fn demand(&self, queue: &str, pool: &str, build: &str) -> Result<bool> {
+        // Standby builds must warm every route before the activation barrier.
+        self.0.query_typed("select build<>$3 or queuecumber.wake_demand($1,$2)>0 from queuecumber.deployments where namespace='cloud' and worker_group='cloud'",
+        &[(&queue,Type::TEXT),(&pool,Type::TEXT),(&build,Type::TEXT)]).await.map_err(Error::other)?.first().map(|r|r.get(0)).ok_or_else(||Error::other("missing deployment"))
+    }
     pub async fn init(&self) -> Result<Value> {
         let sql = "select jsonb_build_object(
                     'session',gen_random_uuid(),

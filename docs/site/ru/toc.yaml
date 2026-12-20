@@ -1,0 +1,40 @@
+title: Queuecumber
+href: index.md
+navigation:
+  logo:
+    text: Queuecumber
+    url: ru/index.html
+  header:
+    rightItems:
+    - type: controls
+items:
+- name: Документация Queuecumber
+  href: index.md
+- name: С чего начать
+  items:
+  - name: Первый workflow
+    href: tutorial/first-workflow.md
+- name: Основные понятия
+  items:
+  - name: Выполнение и воспроизведение
+    href: concepts/execution.md
+- name: Практические руководства
+  items:
+  - name: Безопасный запуск
+    href: guides/start.md
+  - name: Решите, можно ли повторить операцию
+    href: guides/recovery.md
+  - name: Дождитесь согласования и обработайте партию
+    href: guides/coordination.md
+  - name: Диагностика запуска
+    href: guides/inspect.md
+  - name: Обновление без прерывания работы
+    href: guides/deploy.md
+- name: Справочники
+  items:
+  - name: Python SDK
+    href: reference/python.md
+  - name: Конфигурация
+    href: reference/configuration.md
+  - name: Командная строка
+    href: reference/cli.md

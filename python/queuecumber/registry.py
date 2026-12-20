@@ -1,12 +1,33 @@
-"""Only locally configured application registries may supply code."""
+"""Resolve a trusted deployment setting once, separately from client imports."""
 
 import os
+from functools import cache
+from importlib import import_module
 
-if os.getenv("QUEUECUMBER_APP") == "scheduler":
-    from examples.scheduler import app as app
-elif os.getenv("QUEUECUMBER_APP") == "batch":
-    from examples.vm_batch import app as app
-elif os.getenv("QUEUECUMBER_APP") == "runtime":
-    from examples.runtime import app as app
-else:
-    from examples.snapshot import app as app
+from .app import App
+
+_EXAMPLES = {
+    "batch": "examples.vm_batch:app",
+    "diagnostics": "examples.diagnostics:app",
+    "release": "examples.release:app",
+    "runtime": "examples.runtime:app",
+    "scheduler": "examples.scheduler:app",
+    "snapshot": "examples.snapshot:app",
+}
+
+
+def load_app(target: str) -> App:
+    module, _, attribute = _EXAMPLES.get(target, target).partition(":")
+    if not attribute.isidentifier() or not all(
+        part.isidentifier() for part in module.split(".")
+    ):
+        raise ValueError("QUEUECUMBER_APP must be module:attribute or an example name")
+    application = getattr(import_module(module), attribute)
+    if not isinstance(application, App):
+        raise TypeError("QUEUECUMBER_APP must reference a queuecumber.App")
+    return application
+
+
+@cache
+def get_app() -> App:
+    return load_app(os.environ.get("QUEUECUMBER_APP", "snapshot"))

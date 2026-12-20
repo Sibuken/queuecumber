@@ -1,13 +1,13 @@
 x-runtime: &runtime
   image: ${COMPOSE_PROJECT_NAME}-runtime
-  build: .
+  build: {context: ., target: test}
   environment: &env
     QUEUECUMBER_DSN: postgresql://qc:test@pool:6432/qc
     QUEUECUMBER_LISTEN_DSN: postgresql://qc:test@db/qc
     CLOUD_URL: http://cloud:8000
 services:
   db:
-    image: postgres:15
+    image: postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd
     environment: {POSTGRES_USER: qc, POSTGRES_DB: qc, POSTGRES_PASSWORD: test}
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "qc"]
@@ -15,7 +15,7 @@ services:
       timeout: 2s
       retries: 30
   pool:
-    image: edoburu/pgbouncer:latest
+    image: edoburu/pgbouncer@sha256:60da975e9d47dd4785df5f855ee803dd54a185cc9509a6c81497b18756cabc08
     environment:
       DB_HOST: db
       DB_USER: qc

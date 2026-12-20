@@ -277,7 +277,11 @@ impl Executor {
         let process = command
             .args(["-m", "queuecumber.executor", pool, &session, &id])
             .stdin(Stdio::from(OwnedFd::from(child)))
-            .stdout(Stdio::inherit())
+            .stdout(if init["probe"] == true {
+                Stdio::null()
+            } else {
+                Stdio::inherit()
+            })
             .kill_on_drop(true)
             .spawn()?;
         // Command retains the child socket. Release it before waiting for Ready or EOF.
@@ -383,7 +387,9 @@ impl Executor {
             input: Some(payload(&j["input"], &def["input"])?),
             registration_id: Some(string(&def["registration"])?),
             deadline_unix_ms: j["deadline"].as_i64(),
-            ..Default::default()
+            traceparent: j["previous"]
+                .as_str()
+                .map(|id| format!("00-{id}-{}-01", &id[16..])),
         };
         let mut env = self.envelope(&corr);
         let wf = self.pool == "workflow";
@@ -553,7 +559,7 @@ impl Executor {
 
 pub async fn probe() -> Result<()> {
     let cat: Value = serde_json::from_reader(std::io::stdin())?;
-    let init = json!({"session":"00000000-0000-4000-8000-000000000001","workflow":"00000000-0000-4000-8000-000000000002","async_io":"00000000-0000-4000-8000-000000000003","catalog":cat});
+    let init = json!({"probe":true,"session":"00000000-0000-4000-8000-000000000001","workflow":"00000000-0000-4000-8000-000000000002","async_io":"00000000-0000-4000-8000-000000000003","catalog":cat});
     let j = json!({"token":{"namespace":"cloud","tenant_id":"project-1","run_id":init["session"],"command_id":init["workflow"],"attempt_id":init["async_io"],"step_id":"","epoch":1},"handler":"cloud.prepare_snapshot.v1","input":{"volume_id":"vol-17"},"base":1,"history":[{"seq":1,"event":"WorkflowStarted"}]});
     timeout(Duration::from_secs(8), async {
         let mut wf = Executor::start("workflow", &init).await?;

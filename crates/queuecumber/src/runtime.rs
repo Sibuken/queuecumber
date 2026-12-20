@@ -41,7 +41,7 @@ fn duration(key: &str, default: u64) -> Result<Duration> {
     Ok(Duration::from_millis(ms))
 }
 
-fn pools(init: &Value) -> Result<Vec<String>> {
+fn pools(init: &Value) -> Result<Vec<(String, bool)>> {
     let mut counts: BTreeMap<String, usize> = if let Ok(raw) = env::var("QUEUECUMBER_POOLS") {
         serde_json::from_str(&raw).map_err(|_| Error::other("QUEUECUMBER_POOLS"))?
     } else {
@@ -56,10 +56,10 @@ fn pools(init: &Value) -> Result<Vec<String>> {
     }
     let mut names = vec![];
     for (pool, n) in counts {
-        if !(1..=16).contains(&n) || !defs.values().any(|d| d["pool"] == pool) {
+        if n > 16 || !defs.values().any(|d| d["pool"] == pool) {
             return Err(Error::other("invalid pool capacity"));
         }
-        names.extend(std::iter::repeat_n(pool, n));
+        names.extend(std::iter::repeat_n((pool, n == 0), n.max(1)));
     }
     if names.len() > 32 {
         return Err(Error::other("slot limit"));
@@ -149,6 +149,7 @@ struct Slot {
     pool: String,
     offer: Option<oneshot::Sender<Job>>,
     warm: bool,
+    lazy: bool,
 }
 struct Process {
     index: usize,
@@ -182,7 +183,37 @@ impl Process {
             }
         }
     }
-    async fn supervise(mut self, init: Value) -> Result<()> {
+    async fn supervise(mut self, init: Value, lazy: bool) -> Result<()> {
+        if lazy {
+            let queue = env::var("QUEUECUMBER_QUEUE").unwrap_or_else(|_| "default".into());
+            let build = env::var("QUEUECUMBER_BUILD").unwrap_or_else(|_| "001".into());
+            let mut connection = None;
+            loop {
+                let demand = async {
+                    if connection.is_none() {
+                        connection = Some(Db::new().await?);
+                    }
+                    connection
+                        .as_ref()
+                        .unwrap()
+                        .demand(&queue, &self.pool, &build)
+                        .await
+                };
+                tokio::select! {
+                    _=self.stop.changed()=>return Ok(()),
+                    result=timeout(Duration::from_secs(3),demand)=>match result{
+                        Ok(Ok(true))=>break,
+                        Ok(Ok(false))=>{},
+                        _=>connection=None,
+                    }
+                }
+                sleep(Duration::from_millis(500)).await;
+                if *self.stop.borrow() {
+                    return Ok(());
+                }
+            }
+        }
+
         let mut failures = VecDeque::new();
         loop {
             if *self.stop.borrow() {
@@ -200,6 +231,9 @@ impl Process {
                 Ok(Err(e)) => e,
                 Err(e) => Error::other(e),
             };
+            if error.to_string().contains("loop heartbeat timeout") {
+                health::loop_blocked();
+            }
             eprintln!(
                 "process failure pool={} index={} reason={error}",
                 self.pool, self.index
@@ -254,7 +288,7 @@ impl Scheduler {
             "build": self.build,
             "active": env::var_os("STANDBY").is_none(),
             "slots": slots,
-            "ready": self.slots.iter().all(|s| s.warm) && !self.stopping
+            "ready": self.slots.iter().all(|s| s.warm || s.lazy) && !self.stopping
         });
         let status = db
             .control(if self.registered { "pulse" } else { "register" }, &request)
@@ -344,18 +378,19 @@ pub async fn worker() -> Result<()> {
     let (tx, mut rx) = mpsc::channel(128);
     let (stop, _) = watch::channel(false);
     let mut tasks = JoinSet::new();
-    for (index, pool) in pools(&init)?.into_iter().enumerate() {
+    for (index, (pool, lazy)) in pools(&init)?.into_iter().enumerate() {
         let process = Process {
             index,
             pool: pool.clone(),
             events: tx.clone(),
             stop: stop.subscribe(),
         };
-        tasks.spawn(process.supervise(init.clone()));
+        tasks.spawn(process.supervise(init.clone(), lazy));
         scheduler.slots.push(Slot {
             pool,
             offer: None,
             warm: false,
+            lazy,
         });
     }
     let mut draining = None;
@@ -412,8 +447,9 @@ pub async fn worker() -> Result<()> {
         }
         health.send_modify(|h| {
             h.updated = Instant::now();
-            h.ready =
-                connection_ok && !scheduler.stopping && scheduler.slots.iter().all(|s| s.warm);
+            h.ready = connection_ok
+                && !scheduler.stopping
+                && scheduler.slots.iter().all(|s| s.warm || s.lazy);
             if h.ready && !h.started {
                 println!("ready {}", scheduler.session);
             }
@@ -444,6 +480,7 @@ pub async fn worker() -> Result<()> {
                 Event::Available(i,offer) => {
                     scheduler.slots[i].offer = Some(offer);
                     scheduler.slots[i].warm = true;
+                    scheduler.slots[i].lazy = false;
                 },
                 Event::Failed(i) => {
                     scheduler.slots[i].offer = None;

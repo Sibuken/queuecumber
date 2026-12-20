@@ -3,8 +3,8 @@ info:
   title: Queuecumber Management API
   version: 1.0.0
   description: >
-    Целевой контракт ядра v1. Префикс указан в путях. Пробы и метрики обслуживаются
-    на отдельном внутреннем порту. Остальные операции специфицированы в management.md.
+    Контракт управления v1. Префикс указан в путях. Пробы и метрики обслуживаются
+    на отдельном внутреннем порту. Правила повторов и авторизации описаны в management.md.
     Любой ответ об успешной записи возвращается только после commit.
 security:
   - session: []
@@ -39,6 +39,7 @@ paths:
                         workflow: { $ref: '#/components/schemas/Name' }
                         version: { $ref: '#/components/schemas/Name' }
                         manual_start: { type: boolean }
+                        signals: { type: object, additionalProperties: { type: object } }
                         input_schema: { type: object, description: JSON Schema после удаления закрытых метаданных }
         default: { $ref: '#/components/responses/Error' }
 
@@ -419,6 +420,863 @@ paths:
               x-data-schema: { $ref: '#/components/schemas/StreamEvent' }
         default: { $ref: '#/components/responses/Error' }
 
+  /api/v1/session:
+    post:
+      operationId: login
+      parameters: []
+      responses:
+        '200':
+          description: login
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - subject
+                - csrf
+                - expires_at
+                properties:
+                  subject:
+                    $ref: '#/components/schemas/Name'
+                  csrf:
+                    $ref: '#/components/schemas/Name'
+                  expires_at:
+                    $ref: '#/components/schemas/Timestamp'
+              example:
+                subject: operator
+                csrf: example
+                expires_at: '2026-01-02T00:00:00Z'
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: session.exchange
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: []
+              properties:
+                token:
+                  $ref: '#/components/schemas/Name'
+              additionalProperties: false
+            example:
+              token: one-time-example
+    get:
+      operationId: sessionStatus
+      parameters: []
+      responses:
+        '200':
+          description: sessionStatus
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - subject
+                - csrf
+                - expires_at
+                properties:
+                  subject:
+                    $ref: '#/components/schemas/Name'
+                  csrf:
+                    $ref: '#/components/schemas/Name'
+                  expires_at:
+                    $ref: '#/components/schemas/Timestamp'
+                  scopes:
+                    type: array
+                    items:
+                      type: object
+                      required: [cluster, namespace, tenant, permissions]
+                      properties:
+                        cluster: { type: string }
+                        namespace: { type: string }
+                        tenant: { type: string }
+                        permissions: { type: array, items: { type: string } }
+              example:
+                subject: operator
+                csrf: example
+                expires_at: '2026-01-02T00:00:00Z'
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: session.read
+    delete:
+      operationId: logout
+      parameters:
+      - $ref: '#/components/parameters/Csrf'
+      responses:
+        '200':
+          description: logout
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - revoked
+                properties:
+                  revoked:
+                    type: boolean
+              example:
+                revoked: true
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: session.revoke
+  /api/v1/clusters:
+    get:
+      operationId: listClusters
+      parameters: []
+      responses:
+        '200':
+          description: listClusters
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - cluster_id
+                      - available
+                      properties:
+                        cluster_id:
+                          $ref: '#/components/schemas/Segment'
+                        available:
+                          type: boolean
+                        last_sync: { $ref: '#/components/schemas/Timestamp' }
+              example:
+                items:
+                - cluster_id: demo
+                  available: true
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: clusters.read
+  /api/v1/events:
+    get:
+      operationId: watchClusters
+      parameters:
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - in: query
+        name: clusters
+        required: true
+        schema:
+          $ref: '#/components/schemas/Name'
+      responses:
+        '200':
+          description: watchClusters
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              x-data-schema:
+                $ref: '#/components/schemas/StreamEvent'
+              example: |
+                event: reset
+                data: {"cluster_id":"demo","namespace":"cloud","tenant_id":"t"}
+
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: runs.read
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/input:
+    get:
+      operationId: getInput
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+      responses:
+        '200':
+          description: getInput
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - value
+                properties:
+                  value: {}
+              example:
+                value: example
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: inputs.read
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/result:
+    get:
+      operationId: getResult
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+      responses:
+        '200':
+          description: getResult
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - value
+                properties:
+                  value: {}
+              example:
+                value: example
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: results.read
+  /api/v1/clusters/{cluster_id}/runs/{run_id}/reruns:
+    post:
+      operationId: rerun
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Run'
+      - $ref: '#/components/parameters/Csrf'
+      - $ref: '#/components/parameters/Key'
+      responses:
+        '202':
+          description: rerun
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - receipt_id
+                - run_id
+                properties:
+                  receipt_id:
+                    $ref: '#/components/schemas/Uuid'
+                  run_id:
+                    $ref: '#/components/schemas/Uuid'
+              example:
+                receipt_id: 11111111-1111-4111-8111-111111111111
+                run_id: 11111111-1111-4111-8111-111111111111
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: runs.rerun
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - reason
+              - failed_only
+              properties:
+                reason:
+                  $ref: '#/components/schemas/Reason'
+                failed_only:
+                  type: boolean
+              additionalProperties: false
+            example:
+              reason: repeat
+              failed_only: true
+  /api/v1/clusters/{cluster_id}/reviews:
+    get:
+      operationId: listReviews
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      responses:
+        '200':
+          description: listReviews
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - run_id
+                      - revision
+                      - step_id
+                      - attempt_id
+                      - effect_id
+                      properties:
+                        run_id:
+                          $ref: '#/components/schemas/Uuid'
+                        revision:
+                          $ref: '#/components/schemas/Counter'
+                        step_id:
+                          $ref: '#/components/schemas/Name'
+                        attempt_id:
+                          $ref: '#/components/schemas/Uuid'
+                        effect_id:
+                          $ref: '#/components/schemas/Name'
+              example:
+                items:
+                - run_id: 11111111-1111-4111-8111-111111111111
+                  revision: 3
+                  step_id: s1
+                  attempt_id: 11111111-1111-4111-8111-111111111111
+                  effect_id: disk
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: review.resolve
+  /api/v1/clusters/{cluster_id}/audit:
+    get:
+      operationId: listAudit
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - { name: tenant_id, in: query, schema: { $ref: '#/components/schemas/Name' }, description: Без арендатора доступен только аудит инфраструктуры пространства }
+      responses:
+        '200':
+          description: listAudit
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - command_id
+                      - subject
+                      - action
+                      - target
+                      - at
+                      - outcome
+                      - reason
+                      properties:
+                        command_id:
+                          $ref: '#/components/schemas/Uuid'
+                        subject:
+                          $ref: '#/components/schemas/Name'
+                        action:
+                          $ref: '#/components/schemas/Name'
+                        target:
+                          $ref: '#/components/schemas/Name'
+                        at:
+                          $ref: '#/components/schemas/Timestamp'
+                        outcome:
+                          $ref: '#/components/schemas/Name'
+                        reason:
+                          $ref: '#/components/schemas/Reason'
+              example:
+                items:
+                - command_id: 11111111-1111-4111-8111-111111111111
+                  subject: operator
+                  action: cancelRun
+                  target: 11111111-1111-4111-8111-111111111111
+                  at: '2026-01-01T00:00:00Z'
+                  outcome: accepted
+                  reason: cancel
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: audit.read
+  /api/v1/clusters/{cluster_id}/workers:
+    get:
+      operationId: listWorkers
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      responses:
+        '200':
+          description: listWorkers
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - worker_session_id
+                      - state
+                      - build_id
+                      - active
+                      properties:
+                        worker_session_id:
+                          $ref: '#/components/schemas/Uuid'
+                        state:
+                          $ref: '#/components/schemas/Name'
+                        build_id:
+                          $ref: '#/components/schemas/Name'
+                        active:
+                          type: boolean
+              example:
+                items:
+                - worker_session_id: 11111111-1111-4111-8111-111111111111
+                  state: SERVING
+                  build_id: '001'
+                  active: true
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: workers.read
+  /api/v1/clusters/{cluster_id}/deployments/{group}:
+    get:
+      operationId: getDeployment
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - in: path
+        name: group
+        required: true
+        schema:
+          $ref: '#/components/schemas/Segment'
+      responses:
+        '200':
+          description: getDeployment
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - group
+                - build_id
+                - generation
+                properties:
+                  group:
+                    $ref: '#/components/schemas/Name'
+                  build_id:
+                    $ref: '#/components/schemas/Name'
+                  generation:
+                    $ref: '#/components/schemas/Counter'
+              example:
+                group: cloud
+                build_id: '001'
+                generation: 1
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: deployments.read
+  /api/v1/clusters/{cluster_id}/queues:
+    get:
+      operationId: listQueues
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      responses:
+        '200':
+          description: listQueues
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - queue
+                      - pool
+                      - depth
+                      - reason
+                      properties:
+                        queue:
+                          $ref: '#/components/schemas/Name'
+                        pool:
+                          $ref: '#/components/schemas/Name'
+                        depth:
+                          $ref: '#/components/schemas/Counter'
+                        reason:
+                          $ref: '#/components/schemas/Name'
+              example:
+                items:
+                - queue: default
+                  pool: workflow
+                  depth: 1
+                  reason: WAITING_SLOT
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: queues.read
+  /api/v1/clusters/{cluster_id}/limits:
+    get:
+      operationId: listLimits
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      responses:
+        '200':
+          description: listLimits
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - name
+                      - capacity
+                      - used
+                      properties:
+                        name:
+                          $ref: '#/components/schemas/Name'
+                        capacity:
+                          $ref: '#/components/schemas/Counter'
+                        used:
+                          $ref: '#/components/schemas/Counter'
+              example:
+                items:
+                - name: disk
+                  capacity: 10
+                  used: 3
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: limits.read
+  /api/v1/clusters/{cluster_id}/notifications:
+    get:
+      operationId: listNotifications
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      responses:
+        '200':
+          description: listNotifications
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - event_id
+                      - state
+                      - attempts
+                      properties:
+                        event_id:
+                          $ref: '#/components/schemas/Uuid'
+                        state:
+                          $ref: '#/components/schemas/Name'
+                        attempts:
+                          $ref: '#/components/schemas/Counter'
+              example:
+                items:
+                - event_id: 11111111-1111-4111-8111-111111111111
+                  state: FAILED
+                  attempts: 3
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: notifications.read
+  /api/v1/clusters/{cluster_id}/schedules:
+    get:
+      operationId: listSchedules
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      responses:
+        '200':
+          description: listSchedules
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - owner
+                      - version
+                      - paused
+                      - skipped
+                      properties:
+                        id:
+                          $ref: '#/components/schemas/Name'
+                        owner:
+                          $ref: '#/components/schemas/Name'
+                        version:
+                          $ref: '#/components/schemas/Counter'
+                        paused:
+                          type: boolean
+                        skipped:
+                          $ref: '#/components/schemas/Counter'
+              example:
+                items:
+                - id: daily
+                  owner: api
+                  version: 1
+                  paused: false
+                  skipped: 0
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: schedules.read
+    post:
+      operationId: applySchedule
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Csrf'
+      - $ref: '#/components/parameters/Key'
+      responses:
+        '202':
+          description: applySchedule
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - receipt_id
+                properties:
+                  receipt_id:
+                    $ref: '#/components/schemas/Uuid'
+              example:
+                receipt_id: 11111111-1111-4111-8111-111111111111
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: schedules.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - reason
+              - expected_version
+              - id
+              - workflow
+              - version
+              - input
+              - zone
+              - misfire
+              - overlap
+              - catch_up
+              properties:
+                reason:
+                  $ref: '#/components/schemas/Reason'
+                expected_version:
+                  $ref: '#/components/schemas/Counter'
+                id:
+                  $ref: '#/components/schemas/Segment'
+                workflow:
+                  $ref: '#/components/schemas/Name'
+                version:
+                  $ref: '#/components/schemas/Name'
+                input: {}
+                zone:
+                  $ref: '#/components/schemas/Name'
+                misfire:
+                  type: string
+                  enum:
+                  - SKIP
+                  - COALESCE
+                  - CATCH_UP
+                overlap:
+                  type: string
+                  enum:
+                  - PARALLEL
+                  - SKIP
+                  - LATEST
+                catch_up:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                interval_ms:
+                  type: integer
+                  minimum: 1
+                cron:
+                  $ref: '#/components/schemas/Name'
+                at:
+                  $ref: '#/components/schemas/Timestamp'
+              additionalProperties: false
+              oneOf:
+              - required:
+                - interval_ms
+              - required:
+                - cron
+              - required:
+                - at
+            example:
+              reason: maintenance
+              expected_version: 0
+              id: daily
+              workflow: cloud.prepare_snapshot.v1
+              version: '1'
+              input:
+                volume_id: vol-17
+              zone: UTC
+              misfire: COALESCE
+              overlap: LATEST
+              catch_up: 1
+              interval_ms: 60000
+  /api/v1/clusters/{cluster_id}/schedules/{id}:
+    get:
+      operationId: getSchedule
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - in: path
+        name: id
+        required: true
+        schema:
+          $ref: '#/components/schemas/Segment'
+      responses:
+        '200':
+          description: getSchedule
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - id
+                - owner
+                - version
+                - paused
+                - skipped
+                properties:
+                  id:
+                    $ref: '#/components/schemas/Name'
+                  owner:
+                    $ref: '#/components/schemas/Name'
+                  version:
+                    $ref: '#/components/schemas/Counter'
+                  paused:
+                    type: boolean
+                  skipped:
+                    $ref: '#/components/schemas/Counter'
+              example:
+                id: daily
+                owner: api
+                version: 1
+                paused: false
+                skipped: 0
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: schedules.read
+  /api/v1/clusters/{cluster_id}/schedules/{id}/pause:
+    post:
+      operationId: pauseSchedule
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - in: path
+        name: id
+        required: true
+        schema:
+          $ref: '#/components/schemas/Segment'
+      - $ref: '#/components/parameters/Csrf'
+      - $ref: '#/components/parameters/Key'
+      responses:
+        '202':
+          description: pauseSchedule
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - receipt_id
+                properties:
+                  receipt_id:
+                    $ref: '#/components/schemas/Uuid'
+              example:
+                receipt_id: 11111111-1111-4111-8111-111111111111
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: schedules.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - reason
+              - expected_version
+              properties:
+                reason:
+                  $ref: '#/components/schemas/Reason'
+                expected_version:
+                  $ref: '#/components/schemas/Counter'
+              additionalProperties: false
+            example:
+              reason: maintenance
+              expected_version: 1
+  /api/v1/clusters/{cluster_id}/schedules/{id}/resume:
+    post:
+      operationId: resumeSchedule
+      parameters:
+      - $ref: '#/components/parameters/Cluster'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Tenant'
+      - in: path
+        name: id
+        required: true
+        schema:
+          $ref: '#/components/schemas/Segment'
+      - $ref: '#/components/parameters/Csrf'
+      - $ref: '#/components/parameters/Key'
+      responses:
+        '202':
+          description: resumeSchedule
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - receipt_id
+                properties:
+                  receipt_id:
+                    $ref: '#/components/schemas/Uuid'
+              example:
+                receipt_id: 11111111-1111-4111-8111-111111111111
+        default:
+          $ref: '#/components/responses/Error'
+      x-permission: schedules.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - reason
+              - expected_version
+              properties:
+                reason:
+                  $ref: '#/components/schemas/Reason'
+                expected_version:
+                  $ref: '#/components/schemas/Counter'
+              additionalProperties: false
+            example:
+              reason: maintenance
+              expected_version: 1
+
   /startupz:
     get:
       operationId: startup
@@ -541,6 +1399,8 @@ components:
         revision: { $ref: '#/components/schemas/Counter' }
         created_at: { $ref: '#/components/schemas/Timestamp' }
         queue: { $ref: '#/components/schemas/Name' }
+        source_run: { $ref: '#/components/schemas/Uuid' }
+        stopped: { type: boolean }
         parent_run_id: { $ref: '#/components/schemas/Uuid' }
         root_run_id: { $ref: '#/components/schemas/Uuid' }
         eligible_at: { $ref: '#/components/schemas/Timestamp' }
@@ -566,6 +1426,8 @@ components:
         worker_session_id: { $ref: '#/components/schemas/Uuid' }
         build_id: { $ref: '#/components/schemas/Name' }
         trace_id: { type: string }
+        trace_url: { type: string }
+        logs_url: { type: string }
         error_code: { type: string }
         outcome: { type: string }
     StreamEvent:
@@ -577,6 +1439,8 @@ components:
         tenant_id: { $ref: '#/components/schemas/Name' }
         run_id: { $ref: '#/components/schemas/Uuid' }
         revision: { $ref: '#/components/schemas/Counter' }
+        available: { type: boolean }
+        last_sync: { $ref: '#/components/schemas/Timestamp' }
         items: { type: array, items: { $ref: '#/components/schemas/Run' } }
     Problem:
       type: object
