@@ -7,12 +7,13 @@ import subprocess
 import sys
 
 import psycopg
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from bench.cold import cold
 from examples.lab.release import app, empty
 from queuecumber.client import Client
-from queuecumber.outbox import enqueue, metrics, relay
+from queuecumber.outbox import OutboxStart, enqueue, metrics, relay
 from tests.release.lab import Lab, wait
 
 
@@ -69,7 +70,6 @@ async def outbox(lab):
     lab.env["QUEUECUMBER_OUTBOX_DSN"] = business
     engine = create_async_engine(source.replace("postgresql:", "postgresql+psycopg:"))
     client = Client(app, "cloud", "test", engine)
-    from sqlalchemy import text
 
     async with AsyncSession(engine) as session:
         for i in range(3):
@@ -79,6 +79,22 @@ async def outbox(lab):
                 await session.rollback()
             else:
                 await session.commit()
+        pending = await session.scalars(
+            select(OutboxStart)
+            .where(
+                OutboxStart.namespace == "cloud",
+                OutboxStart.tenant == "test",
+                OutboxStart.workflow == empty.name,
+                OutboxStart.accepted.is_(None),
+                OutboxStart.review.is_(False),
+            )
+            .order_by(OutboxStart.request_key)
+        )
+        rows = pending.all()
+        assert [row.request_key for row in rows] == ["0", "1"]
+        assert all(
+            row.request["key"] == row.request_key and row.attempts == 0 for row in rows
+        )
     await engine.dispose()
     cli("migrate")
     assert json.loads(cli("status"))["pending"] == 2

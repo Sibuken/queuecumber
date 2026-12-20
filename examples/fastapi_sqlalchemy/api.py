@@ -4,15 +4,20 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from examples.application import app
-from examples.fastapi_sqlalchemy.storage import business_engine, metadata, orders
+from examples.fastapi_sqlalchemy.storage import (
+    business_engine,
+    metadata,
+    orders,
+    packing_slips,
+)
 from examples.fastapi_sqlalchemy.workflows import Parcel, fulfill
 from queuecumber import Client
-from queuecumber.outbox import enqueue
+from queuecumber.outbox import OutboxStart, enqueue
 
 
 class Order(BaseModel):
@@ -63,15 +68,19 @@ async def create(order: Order, request: Request):
 
 @api.get("/orders/{order_id}")
 async def status(order_id: str, request: Request):
-    async with request.app.state.engine.connect() as conn:
-        row = (
-            await conn.execute(
-                text("""select accepted,review,boxes from qc_starts
-            left join packing_slips on order_id=:order_id
-            where namespace='cloud' and tenant='shop' and workflow=:workflow and request_key=:key"""),
-                dict(workflow=fulfill.name, key=f"pack-{order_id}", order_id=order_id),
-            )
-        ).one_or_none()
+    query = (
+        select(OutboxStart.accepted, OutboxStart.review, packing_slips.c.boxes)
+        .select_from(OutboxStart)
+        .outerjoin(packing_slips, packing_slips.c.order_id == order_id)
+        .where(
+            OutboxStart.namespace == "cloud",
+            OutboxStart.tenant == "shop",
+            OutboxStart.workflow == fulfill.name,
+            OutboxStart.request_key == f"pack-{order_id}",
+        )
+    )
+    async with AsyncSession(request.app.state.engine) as session:
+        row = (await session.execute(query)).one_or_none()
     if row is None:
         raise HTTPException(404, "Unknown order")
     state = "review" if row.review else ("accepted" if row.accepted else "pending")

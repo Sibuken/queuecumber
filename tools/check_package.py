@@ -106,6 +106,8 @@ assert load_app('__main__:app') is app
 from alembic.script import ScriptDirectory
 from queuecumber.backends.postgresql.migrations import configuration
 from queuecumber.backends.postgresql.migrations.outbox import render
+from queuecumber.outbox import OutboxStart
+assert OutboxStart.__tablename__ == 'qc_starts'
 assert 'qc_starts' in render()
 assert ScriptDirectory.from_config(configuration()).get_base() == '0001_journal'
 assert 'qc_worker' in script('roles')

@@ -2,53 +2,23 @@
 
 from io import StringIO
 
-import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy.dialects import postgresql
+from alembic.operations.ops import CreateIndexOp, CreateTableOp
+
+from ..models import OutboxStart
 
 
 def upgrade(operations: Operations) -> None:
-    operations.create_table(
-        "qc_starts",
-        sa.Column("namespace", sa.Text(), primary_key=True),
-        sa.Column("tenant", sa.Text(), primary_key=True),
-        sa.Column("workflow", sa.Text(), primary_key=True),
-        sa.Column("request_key", sa.Text(), primary_key=True),
-        sa.Column("request", postgresql.JSONB(), nullable=False),
-        sa.Column(
-            "created",
-            sa.DateTime(timezone=True),
-            nullable=False,
-            server_default=sa.func.statement_timestamp(),
-        ),
-        sa.Column(
-            "deadline",
-            sa.DateTime(timezone=True),
-            nullable=False,
-            server_default=sa.text("statement_timestamp() + interval '24 hours'"),
-        ),
-        sa.Column(
-            "due",
-            sa.DateTime(timezone=True),
-            nullable=False,
-            server_default=sa.func.statement_timestamp(),
-        ),
-        sa.Column(
-            "attempts", sa.BigInteger(), nullable=False, server_default=sa.text("0")
-        ),
-        sa.Column("accepted", sa.Uuid()),
-        sa.Column("review", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("last_error", sa.Text()),
-        if_not_exists=True,
-    )
-    operations.create_index(
-        "qc_starts_due",
-        "qc_starts",
-        ["due"],
-        postgresql_where=sa.text("accepted IS NULL AND NOT review"),
-        if_not_exists=True,
-    )
+    """Install the mapped table and index without changing application revisions."""
+    table = OutboxStart.metadata.tables[OutboxStart.__tablename__]
+    create = CreateTableOp.from_table(table)
+    create.if_not_exists = True
+    operations.invoke(create)
+    for index in table.indexes:
+        add_index = CreateIndexOp.from_index(index)
+        add_index.if_not_exists = True
+        operations.invoke(add_index)
 
 
 def render() -> str:

@@ -59,6 +59,8 @@ python -m queuecumber.outbox migrate
 python -m queuecumber.outbox status
 ```
 
+Query delivery state with the SQLAlchemy model `queuecumber.outbox.OutboxStart` in the business database. The outbox installer manages the table independently of your application migrations.
+
 Use `queuecumber.outbox.enqueue` inside the same SQLAlchemy transaction as the business change. Run the relay separately with access to both databases. Review [transaction boundaries](https://sibuken.github.io/queuecumber/en/guides/start.html) and [retry safety](https://sibuken.github.io/queuecumber/en/guides/recovery.html) before sending external requests.
 
 [English documentation](https://sibuken.github.io/queuecumber/en/) · [Russian documentation](https://sibuken.github.io/queuecumber/ru/)

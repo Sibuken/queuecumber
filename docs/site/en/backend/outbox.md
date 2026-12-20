@@ -60,6 +60,32 @@ async def accept(engine, order_id: str, units: int) -> None:
 
 `enqueue` requires an active transaction and a nonempty key. It uses the client to validate the input and prepare a request, then writes through the supplied session. Rolling back removes both writes. The client in this example is bound to the business engine for request preparation only. Use a [journal client](client.md) for run status and results.
 
+### Query delivery status with SQLAlchemy
+
+Use `OutboxStart` with the application's session. The model has its own metadata. The installer above creates the table and index, so no migration needs to be added to your application. If Alembic autogeneration inspects all tables, exclude `qc_starts` from its scope to prevent a proposed drop.
+
+Use all four key fields to find one request. The values below match the order example.
+
+```python
+from sqlalchemy import select
+
+from queuecumber.outbox import OutboxStart
+
+
+async def delivery_status(session, order_id: str):
+    query = select(
+        OutboxStart.accepted, OutboxStart.review, OutboxStart.attempts
+    ).where(
+        OutboxStart.namespace == "cloud",
+        OutboxStart.tenant == "shop",
+        OutboxStart.workflow == "demo.order.v1",
+        OutboxStart.request_key == f"pack-{order_id}",
+    )
+    return (await session.execute(query)).one_or_none()
+```
+
+A missing row means the request was not found. A non-null `accepted` is the run ID. Otherwise, `review` distinguishes a request that needs attention from one awaiting delivery. Use `enqueue` for writes and leave delivery fields to the relay.
+
 ## 3. Start the relay
 
 Give the relay two runtime connections. `QUEUECUMBER_OUTBOX_DSN` points to the application database. `QUEUECUMBER_DSN` points to the journal. Run the relay under a supervisor that restarts it after a connection failure.
