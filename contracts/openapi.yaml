@@ -3,9 +3,9 @@ info:
   title: Queuecumber Management API
   version: 1.0.0
   description: >
-    Контракт управления v1. Префикс указан в путях. Пробы и метрики обслуживаются
-    на отдельном внутреннем порту. Правила повторов и авторизации описаны в management.md.
-    Любой ответ об успешной записи возвращается только после commit.
+    Management API v1. Paths include the prefix. Probes and metrics use
+    a separate internal port. Retry and authorization rules are documented in management.md.
+    Successful writes return only after commit.
 security:
   - session: []
 paths:
@@ -18,11 +18,11 @@ paths:
       - $ref: '#/components/parameters/Limit'
     get:
       operationId: listWorkflows
-      summary: Получить разрешённые определения workflow и схемы ручного запуска
+      summary: Get permitted definitions of workflow and manual launch schemas
       x-permission: catalog.read
       responses:
         '200':
-          description: Страница каталога
+          description: Catalog page
           content:
             application/json:
               schema:
@@ -40,7 +40,7 @@ paths:
                         version: { $ref: '#/components/schemas/Name' }
                         manual_start: { type: boolean }
                         signals: { type: object, additionalProperties: { type: object } }
-                        input_schema: { type: object, description: JSON Schema после удаления закрытых метаданных }
+                        input_schema: { type: object, description: JSON Schema with private metadata removed }
         default: { $ref: '#/components/responses/Error' }
 
   /api/v1/clusters/{cluster_id}/runs:
@@ -50,13 +50,13 @@ paths:
       - $ref: '#/components/parameters/Tenant'
     get:
       operationId: listRuns
-      summary: Показать корневые заявки, плоский список или потомков одного запуска
+      summary: List root requests, all runs or descendants of one run
       x-permission: runs.read
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
         - { name: view, in: query, schema: { type: string, enum: [roots, flat, children], default: roots } }
-        - { name: parent_run_id, in: query, schema: { $ref: '#/components/schemas/Uuid' }, description: Обязателен только для view=children }
+        - { name: parent_run_id, in: query, schema: { $ref: '#/components/schemas/Uuid' }, description: Required only for view=children }
         - { name: workflow, in: query, schema: { $ref: '#/components/schemas/Name' } }
         - { name: state, in: query, schema: { $ref: '#/components/schemas/RunState' } }
         - { name: has_errors, in: query, schema: { type: boolean } }
@@ -64,7 +64,7 @@ paths:
         - { name: until, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
       responses:
         '200':
-          description: Запуски от новых к старым
+          description: Runs from newest to oldest
           content:
             application/json:
               schema:
@@ -77,7 +77,7 @@ paths:
         default: { $ref: '#/components/responses/Error' }
     post:
       operationId: startWorkflow
-      summary: Создать запуск только для явно объявленного workflow
+      summary: Start a run only for an explicitly declared workflow
       x-permission: runs.start
       parameters:
         - $ref: '#/components/parameters/Key'
@@ -93,9 +93,9 @@ paths:
               properties:
                 workflow: { $ref: '#/components/schemas/Name' }
                 version: { $ref: '#/components/schemas/Name' }
-                input: { description: JSON-значение по зарегистрированной схеме }
+                input: { description: JSON-value matching the registered schema }
                 reason: { $ref: '#/components/schemas/Reason' }
-            example: { workflow: cloud.prepare_snapshot.v1, version: '1', input: { volume_id: vol-17 }, reason: Проверка восстановления }
+            example: { workflow: cloud.prepare_snapshot.v1, version: '1', input: { volume_id: vol-17 }, reason: Recovery check }
       responses:
         '201': { $ref: '#/components/responses/Start' }
         '200': { $ref: '#/components/responses/Start' }
@@ -111,11 +111,11 @@ paths:
       - $ref: '#/components/parameters/Run'
     get:
       operationId: getRun
-      summary: Прочитать состояние запуска и агрегаты без прикладных аргументов
+      summary: Read run status and aggregates without business arguments
       x-permission: runs.read
       responses:
         '200':
-          description: Текущее состояние
+          description: Current status
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Run' }
@@ -132,11 +132,11 @@ paths:
       - $ref: '#/components/parameters/Limit'
     get:
       operationId: getHistory
-      summary: Прочитать упорядоченную проекцию истории без сырых payload
+      summary: Read the ordered history projection without raw payload
       x-permission: runs.read
       responses:
         '200':
-          description: События в порядке seq по возрастанию
+          description: Events ordered by seq ascending
           content:
             application/json:
               schema:
@@ -171,14 +171,14 @@ paths:
       - $ref: '#/components/parameters/Limit'
     get:
       operationId: getGraph
-      summary: Получить шаги, интервалы и рёбра из зафиксированной истории
+      summary: Get steps, intervals and edges from committed history
       x-permission: runs.read
       parameters:
         - { name: since, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
         - { name: until, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
       responses:
         '200':
-          description: Страница узлов с указателями на предшественников
+          description: Page of nodes referencing predecessors
           content:
             application/json:
               schema:
@@ -212,11 +212,11 @@ paths:
       - $ref: '#/components/parameters/Limit'
     get:
       operationId: getAttemptLogs
-      summary: Получить сохранившиеся последние записи попытки
+      summary: Get the latest retained attempt records
       x-permission: logs.read
       responses:
         '200':
-          description: Признак неполноты охватывает обрезку и известные пропуски
+          description: The incomplete flag covers truncation and known gaps
           content:
             application/json:
               schema:
@@ -246,7 +246,7 @@ paths:
       - $ref: '#/components/parameters/Run'
     post:
       operationId: cancelRun
-      summary: Запретить последующие старты без отмены начатых дочерних запусков
+      summary: Prevent future starts while allowing running children to finish
       x-permission: runs.cancel
       parameters:
         - $ref: '#/components/parameters/Key'
@@ -264,7 +264,7 @@ paths:
       - $ref: '#/components/parameters/Run'
     post:
       operationId: sendSignal
-      summary: Принять типизированный сигнал с дедупликацией по run_id и signal_id
+      summary: Accept a typed signal deduplicated by run_id and signal_id
       x-permission: runs.signal
       parameters:
         - $ref: '#/components/parameters/Key'
@@ -280,7 +280,7 @@ paths:
               properties:
                 signal_id: { $ref: '#/components/schemas/Name' }
                 signal_type: { $ref: '#/components/schemas/Name' }
-                payload: { description: Значение по объявленной схеме сигнала }
+                payload: { description: Value matching the declared signal schema }
                 reason: { $ref: '#/components/schemas/Reason' }
       responses:
         '202': { $ref: '#/components/responses/Accepted' }
@@ -296,7 +296,7 @@ paths:
       - $ref: '#/components/parameters/Run'
     post:
       operationId: resolveReview
-      summary: Зафиксировать подтверждённый оператором исход шага
+      summary: Record a step outcome verified by an operator
       x-permission: review.resolve
       parameters:
         - $ref: '#/components/parameters/Key'
@@ -315,7 +315,7 @@ paths:
                 attempt_id: { $ref: '#/components/schemas/Uuid' }
                 effect_id: { $ref: '#/components/schemas/Name' }
                 decision: { type: string, enum: [confirm_success, confirm_failure] }
-                result: { description: Типизированный результат успешного шага }
+                result: { description: Typed result of a successful step }
                 error_code: { $ref: '#/components/schemas/Name' }
                 reason: { $ref: '#/components/schemas/Reason' }
               oneOf:
@@ -337,7 +337,7 @@ paths:
       - { name: worker_session_id, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
     post:
       operationId: drainWorker
-      summary: Закрыть допуск к новым попыткам для одной сессии воркера
+      summary: Stop admitting new attempts for one worker session
       x-permission: workers.drain
       parameters:
         - $ref: '#/components/parameters/Key'
@@ -364,7 +364,7 @@ paths:
       - { name: group, in: path, required: true, schema: { $ref: '#/components/schemas/Segment' } }
     post:
       operationId: activateBuild
-      summary: Переключить допуск новых попыток совместимой группы воркеров
+      summary: Switch admission for a compatible worker group
       x-permission: deployments.activate
       parameters:
         - $ref: '#/components/parameters/Key'
@@ -383,7 +383,7 @@ paths:
                 reason: { $ref: '#/components/schemas/Reason' }
       responses:
         '200':
-          description: Новая активная сборка после фиксации переключения
+          description: Active build after the switch commits
           content:
             application/json:
               schema:
@@ -403,13 +403,13 @@ paths:
       - $ref: '#/components/parameters/Tenant'
     get:
       operationId: watchEvents
-      summary: Обновления представления через SSE
+      summary: View updates via SSE
       x-permission: runs.read
       parameters:
         - { name: run_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
       responses:
         '200':
-          description: События snapshot, changed, reset со структурой данных StreamEvent
+          description: Events snapshot, changed, reset with data structure StreamEvent
           content:
             text/event-stream:
               schema: { type: string }
@@ -734,7 +734,7 @@ paths:
       parameters:
       - $ref: '#/components/parameters/Cluster'
       - $ref: '#/components/parameters/Namespace'
-      - { name: tenant_id, in: query, schema: { $ref: '#/components/schemas/Name' }, description: Без арендатора доступен только аудит инфраструктуры пространства }
+      - { name: tenant_id, in: query, schema: { $ref: '#/components/schemas/Name' }, description: Without a tenant only namespace infrastructure audit is available }
       responses:
         '200':
           description: listAudit
@@ -1286,7 +1286,7 @@ paths:
   /startupz:
     get:
       operationId: startup
-      summary: Завершена начальная инициализация процесса
+      summary: Process initialization complete
       security: []
       responses:
         '200': { $ref: '#/components/responses/Healthy' }
@@ -1294,7 +1294,7 @@ paths:
   /livez:
     get:
       operationId: liveness
-      summary: Работает цикл супервизора
+      summary: Supervisor loop running
       security: []
       responses:
         '200': { $ref: '#/components/responses/Healthy' }
@@ -1302,7 +1302,7 @@ paths:
   /readyz:
     get:
       operationId: readiness
-      summary: Реплика готова и не выводится из работы
+      summary: Replica ready and not draining
       security: []
       responses:
         '200': { $ref: '#/components/responses/Healthy' }
@@ -1310,11 +1310,11 @@ paths:
   /metrics:
     get:
       operationId: metrics
-      summary: Метрики на внутреннем порту мониторинга
+      summary: Metrics on the internal monitoring port
       security: []
       responses:
         '200':
-          description: Экспозиция Prometheus без высококардинальных идентификаторов
+          description: Exposition of Prometheus without high-cardinality identifiers
           content:
             text/plain:
               schema: { type: string }
@@ -1347,22 +1347,22 @@ components:
               reason: { $ref: '#/components/schemas/Reason' }
   responses:
     Healthy:
-      description: Успех без внутренних сведений
+      description: Success without internal details
       content:
         text/plain:
           schema: { type: string, const: ok }
     Unhealthy:
-      description: Недоступно без внутренних сведений
+      description: Unavailable without internal details
       content:
         text/plain:
           schema: { type: string, const: unavailable }
     Error:
-      description: Код и правила повтора см. в management.md
+      description: For codes and retry rules see. in management.md
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Problem' }
     Start:
-      description: Идентификатор принятого либо уже существующего запуска
+      description: ID of the accepted or existing run
       content:
         application/json:
           schema:
@@ -1373,7 +1373,7 @@ components:
               outcome: { type: string, enum: [created, reused, joined] }
               history_available: { type: boolean }
     Accepted:
-      description: Команда принята и записана. Конечный исход проверяется отдельно.
+      description: Command accepted and recorded. Check the final outcome separately.
       content:
         application/json:
           schema:
@@ -1417,7 +1417,7 @@ components:
         has_errors: { type: boolean }
         summary:
           type: object
-          description: Взаимоисключающие счётчики позиций группы, нулевые значения можно опустить
+          description: Mutually exclusive group item counts. Zero values may be omitted
           additionalProperties: { $ref: '#/components/schemas/Counter' }
     Interval:
       type: object

@@ -1,26 +1,25 @@
-# Выпуск Python SDK в PyPI
+# Publishing the Python SDK to PyPI
 
-[Python package](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) собирает исходный архив и универсальный wheel на CPython 3.14. При push в master, pull request и ручном запуске без версии workflow сохраняет артефакт `python-package` на 14 дней. Для публикации запустите тот же workflow вручную с версией из ветки master. Actions отправит пакет в PyPI и создаст тег и GitHub Release с теми же файлами.
+The [Python package workflow](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) builds an sdist and a universal wheel with CPython 3.14. Pushes to master, pull requests and manual runs without a version retain the python-package artifact for 14 days. A manual run on master with a version also uploads to PyPI and creates a tag and GitHub Release with the same files.
 
-## Первичная настройка владельцем
+## Owner setup
 
-1. В [настройках окружений GitHub](https://github.com/Sibuken/queuecumber/settings/environments) создайте окружение `pypi`. Разрешите публикацию только из ветки `master`, включите подтверждение выпуска проверяющим и ограничьте создание релизных тегов доверенными участниками.
-2. Если проект ещё не создан, откройте [Publishing в аккаунте PyPI](https://pypi.org/manage/account/publishing/) и добавьте ожидающего издателя GitHub. Для уже созданного проекта используйте раздел Publishing в настройках самого проекта.
+1. Create the [GitHub environment](https://github.com/Sibuken/queuecumber/settings/environments) named pypi. Restrict publication to master, require reviewer approval and limit release tag creation to trusted contributors.
+2. For a new project register a pending GitHub publisher in [PyPI account publishing](https://pypi.org/manage/account/publishing/). For an existing project use its Publishing settings.
 
-| Поле | Значение |
+| Field | Value |
 |---|---|
-| PyPI Project Name | `queuecumber` |
-| Owner | `Sibuken` |
-| Repository name | `queuecumber` |
-| Workflow name | `pypi.yml` |
-| Environment name | `pypi` |
+| PyPI project | queuecumber |
+| Owner | Sibuken |
+| Repository | queuecumber |
+| Workflow | pypi.yml |
+| Environment | pypi |
 
-PyPI создаст проект при успешной первой загрузке. Регистрация издателя не резервирует имя. У задания публикации есть только разрешение `id-token: write`. Оно скачивает проверенные файлы текущего запуска и выполняет `uv publish --trusted-publishing always` через OIDC. Исходный код в этом задании не извлекается. См. [публикацию с uv](https://docs.astral.sh/uv/guides/package/#publishing-your-package). API-токен PyPI в GitHub не требуется. См. [инструкцию PyPI](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) и [руководство PyPA](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/).
+Registration does not reserve a name. PyPI creates the project on first successful upload. The publishing job has only `id-token: write`. It downloads the current run's checked files and uses `uv publish --trusted-publishing always` with OIDC. It needs neither a checkout nor a PyPI API token. See [uv](https://docs.astral.sh/uv/guides/package/#publishing-your-package), [PyPI](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) and [PyPA](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/).
 
-## Проверка до релиза
+## Preflight
 
-1. Установите новую версию в `pyproject.toml`, проверьте `python/README.md`, обновите lock-файлы командой `make locks`. Имя тега должно в точности совпадать с версией с префиксом `v`.
-2. Выполните локальные проверки из корня проекта. Для повторной сборки выберите новый каталог. Пример для версии 0.1.0.
+Update pyproject.toml and python/README.md, then run `make locks`. The tag is the exact version prefixed with v. Use a fresh output directory for each build. This example uses 0.1.0.
 
 ```sh
 make lint check-locks test-supply
@@ -28,15 +27,15 @@ make lint check-locks test-supply
 uvx --from twine==7.0.0 twine check --strict reports/sdk-0.1.0/*
 ```
 
-3. Отправьте проверенный коммит в master. Дождитесь успешных проверок Python package, recovery и Supply checks. Проверьте содержимое артефакта и контрольные суммы в сводке сборки. Скрипт собирает wheel из исходного архива, проверяет версию, лицензию, файлы схем, устанавливает wheel в чистое окружение и проверяет импорты.
+Push the checked commit to master and wait for Python package, recovery and Supply checks. Inspect the artifact and checksums in the build summary. The build creates the wheel from the sdist, checks version, license and schema files, then verifies installation and imports in a clean environment.
 
-## Публикация
+## Release
 
-1. Откройте [Actions → Python package](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) и выберите **Run workflow**. Укажите ветку `master`.
-2. В поле `version` введите версию из `pyproject.toml` без префикса, например `0.1.0`. Пустое поле запускает проверку без публикации. Заранее создавать тег или GitHub Release не нужно.
-3. Запустите workflow. Сборка проверит отсутствие тега, результаты recovery и Supply checks для выбранного SHA и совпадение версии. Перед подтверждением задания в окружении `pypi` проверьте SHA и хеши артефактов текущего запуска.
-4. После успешной загрузки в PyPI отдельное задание с правом `contents: write` создаст тег `v0.1.0` на том же коммите и GitHub Release с архивами и списком изменений. Если упал только этот шаг, проверьте состояние тега и релиза, затем повторите только неуспешное задание через **Re-run failed jobs**.
+1. Select **Run workflow** on master in [Python package](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml).
+2. Enter the version without the v prefix. Leave it empty for verification only. Let the workflow create both the tag and release.
+3. The build checks version, tag availability and recovery and supply results for the selected SHA. Verify the SHA and hashes from this run before approving the pypi job.
+4. After upload, a separate job with `contents: write` creates the tag at the same commit and attaches both files and release notes. If only that step failed, check tag and release state and choose **Re-run failed jobs**.
 
-После публикации проверьте [страницу пакета](https://pypi.org/project/queuecumber/) и установку в чистом окружении Python 3.14. Убедитесь, что доступны `python -m queuecumber.outbox --help` и импорт `from queuecumber import App, Client`. Бинарник воркера распространяется отдельно.
+Verify the [package page](https://pypi.org/project/queuecumber/) and a clean Python 3.14 installation. Test `python -m queuecumber.outbox --help` and `from queuecumber import App, Client`. The worker binary ships separately.
 
-Если загрузка прервалась, проверьте, какие файлы успели появиться в PyPI. При ошибке OIDC сверьте владельца, репозиторий, имя файла workflow и окружение с настройкой издателя. Для исправления уже опубликованной сборки подготовьте новую версию и отдельный релиз.
+After an interrupted upload check which files reached PyPI. For OIDC failures compare owner, repository, workflow filename and environment with publisher settings. Correct a published build with a new version and release.

@@ -1,50 +1,46 @@
-# Queuecumber examples
+# Queuecumber by example
 
-[Русский](README.ru.md)
+Start with one shipping label. Then follow an order from an HTTP request to a warehouse packing slip. Run the commands from the repository root with Python 3.14 and uv.
 
-Start in the repository root with Python 3.14 and uv. Try a single deterministic workflow locally.
+## Run your first workflow
 
 ```sh
 uv run --locked python -m examples.hello.basic
 # READY / BOX-17
 ```
 
-[Basic](hello/basic.py) calls `activate` with an empty history. It needs only the Python SDK. It does not persist a run or execute activities.
+Open [basic.py](hello/basic.py) and change the order number. This calls the Python SDK's `activate` with an empty history. It runs locally, without a database or worker. It does not record a run or execute activities.
 
-## Pick a scenario
+## Choose a task
 
-For the remaining commands use Docker Compose v2 on Linux or macOS. The first run builds the Rust worker. The [launcher](stack.py) creates a unique Compose project with temporary PostgreSQL 15 databases, binds ports on localhost and removes the project on exit. Logs stay in the printed directory under `reports/`. Run from the repository root.
+| Goal | Start here | Check the result |
+|---|---|---|
+| Recover from a temporary lookup failure | [Retry a read](hello/retry.py) | The second attempt returns the order ID |
+| Wait for a manager | [Send a signal](hello/approval.py) | The order is approved, or expires after a minute |
+| Accept an order and prepare it for shipping | [FastAPI and SQLAlchemy](fastapi_sqlalchemy/README.md) | Two submissions produce a single packing slip |
+| Separate I/O, CPU and mixed workloads | [Plan steel cuts](workloads/README.md) | Check warehouse demand, minimize waste and verify both worker pools |
+| Move a carrier quote from Prefect | [Compare both implementations](from_prefect/README.md) | Both return the same shipping label |
+| Measure request latency | [Benchmark](benchmark/README.md) · [Results](benchmark/comparison.md) | See when work starts and when the HTTP client receives the result |
+
+## Run with a worker
+
+Use Docker Compose v2 on Linux or macOS. Run this setup once for the examples. FastAPI and Prefect live in a [separate environment](pyproject.toml).
 
 ```sh
 uv sync --project examples --locked
 examples/.venv/bin/python -m examples.stack retry
+# BOX-17 found on attempt 2
 examples/.venv/bin/python -m examples.stack approval
-examples/.venv/bin/python -m examples.stack orders
+# BOX-17 approved
 ```
 
-| Example | What to look for |
-| --- | --- |
-| [Retry](hello/retry.py) | A read fails with TemporaryFailure on attempt 1. The second attempt returns `BOX-17 found on attempt 2`. |
-| [Approval](hello/approval.py) | A manager sends a signal with a stable ID. Remove the signal and increase the client timeout above 60 seconds to observe expiry. |
-| [FastAPI and SQLAlchemy](fastapi_sqlalchemy/api.py) | An order and a request to start a workflow share one transaction. |
-| [Moving from Prefect](from_prefect/README.md) | Compare a flow and workflow using the same domain types and carrier call. |
-| [HTTP benchmark](benchmark/README.md) | Compare elapsed time through FastAPI, Prefect and Queuecumber. |
+Try removing the call to `sdk.signal` in [approval.py](hello/approval.py) and raising the client timeout to 75 seconds. Watch the workflow expire after 60 seconds. Restore the call before running the checks.
 
-## Submit an order
+The first run builds the Rust worker. Each command creates its own Compose project and PostgreSQL 15 databases, binds ports on localhost and removes the project on exit. The printed folder under `reports/` holds the logs. Start with `compose.log` if a service fails to start.
 
-Keep `orders` running. Open the printed Swagger URL or set BASE in a second terminal to its origin, without `/docs`.
+## Find the code behind each example
 
-```sh
-curl -i "$BASE/orders" -H 'Content-Type: application/json' -d '{"order_id":"BOX-17","units":11}'
-curl "$BASE/orders/BOX-17"
-```
-
-Try the same POST twice. Both return 202 and share one request key. Change the quantity to 12 to get 409. GET shows delivery to the journal. `pending` awaits the relay, `accepted` includes the run ID and `review` needs operator attention. Acceptance alone says nothing about whether [packing](fastapi_sqlalchemy/workflows.py) has finished. The [integration check](stack.py) reads the run result and expects two boxes. Ctrl+C removes the temporary databases.
-
-The API writes only to the orders database. The relay reads its `qc_starts` table and starts the workflow in the separate journal database. Keep external effects in activities. For a real API add authentication and manage business schema changes through your own migrations.
-
-## Explore further
-
-[Application](application.py) holds the shared client setup. [Catalog](catalog.py) imports worker handlers without FastAPI or Prefect. The separate [lock](uv.lock) keeps example packages out of the SDK. With the root development environment installed by `uv sync --locked`, run `make test-examples` for type checks, rollback, duplicate delivery requests, result checks and an HTTP smoke test.
-
-See [labels](labels.py) for the documentation tutorial, [snapshots](snapshot/__init__.py), [batch processing](vm_batch/__init__.py) and [scheduling](scheduler/__init__.py) for larger workflows. [Lab](lab/) contains fixtures for the project's acceptance tests.
+- [application.py](application.py) configures the app and client. [catalog.py](catalog.py) registers the handlers that run in the worker.
+- [stack.py](stack.py) starts temporary services and checks the examples. To run all checks, use `uv sync --locked` followed by `make test-examples`.
+- [Labels](labels.py) accompanies the [first workflow tutorial](../docs/site/en/tutorial/first-workflow.md). Explore [snapshots](snapshot/__init__.py), [batch processing](vm_batch/__init__.py) and [scheduling](scheduler/__init__.py) for larger workflows.
+- [lab](lab/) contains fixtures for the project's acceptance tests.

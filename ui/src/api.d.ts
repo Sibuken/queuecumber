@@ -18,7 +18,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Получить разрешённые определения workflow и схемы ручного запуска */
+        /** Get permitted definitions of workflow and manual launch schemas */
         get: operations["listWorkflows"];
         put?: never;
         post?: never;
@@ -40,10 +40,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Показать корневые заявки, плоский список или потомков одного запуска */
+        /** List root requests, all runs or descendants of one run */
         get: operations["listRuns"];
         put?: never;
-        /** Создать запуск только для явно объявленного workflow */
+        /** Start a run only for an explicitly declared workflow */
         post: operations["startWorkflow"];
         delete?: never;
         options?: never;
@@ -64,7 +64,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Прочитать состояние запуска и агрегаты без прикладных аргументов */
+        /** Read run status and aggregates without business arguments */
         get: operations["getRun"];
         put?: never;
         post?: never;
@@ -89,7 +89,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Прочитать упорядоченную проекцию истории без сырых payload */
+        /** Read the ordered history projection without raw payload */
         get: operations["getHistory"];
         put?: never;
         post?: never;
@@ -114,7 +114,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Получить шаги, интервалы и рёбра из зафиксированной истории */
+        /** Get steps, intervals and edges from committed history */
         get: operations["getGraph"];
         put?: never;
         post?: never;
@@ -140,7 +140,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Получить сохранившиеся последние записи попытки */
+        /** Get the latest retained attempt records */
         get: operations["getAttemptLogs"];
         put?: never;
         post?: never;
@@ -165,7 +165,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Запретить последующие старты без отмены начатых дочерних запусков */
+        /** Prevent future starts while allowing running children to finish */
         post: operations["cancelRun"];
         delete?: never;
         options?: never;
@@ -188,7 +188,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Принять типизированный сигнал с дедупликацией по run_id и signal_id */
+        /** Accept a typed signal deduplicated by run_id and signal_id */
         post: operations["sendSignal"];
         delete?: never;
         options?: never;
@@ -211,7 +211,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Зафиксировать подтверждённый оператором исход шага */
+        /** Record a step outcome verified by an operator */
         post: operations["resolveReview"];
         delete?: never;
         options?: never;
@@ -233,7 +233,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Закрыть допуск к новым попыткам для одной сессии воркера */
+        /** Stop admitting new attempts for one worker session */
         post: operations["drainWorker"];
         delete?: never;
         options?: never;
@@ -255,7 +255,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Переключить допуск новых попыток совместимой группы воркеров */
+        /** Switch admission for a compatible worker group */
         post: operations["activateBuild"];
         delete?: never;
         options?: never;
@@ -275,7 +275,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Обновления представления через SSE */
+        /** View updates via SSE */
         get: operations["watchEvents"];
         put?: never;
         post?: never;
@@ -564,7 +564,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Завершена начальная инициализация процесса */
+        /** Process initialization complete */
         get: operations["startup"];
         put?: never;
         post?: never;
@@ -581,7 +581,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Работает цикл супервизора */
+        /** Supervisor loop running */
         get: operations["liveness"];
         put?: never;
         post?: never;
@@ -598,7 +598,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Реплика готова и не выводится из работы */
+        /** Replica ready and not draining */
         get: operations["readiness"];
         put?: never;
         post?: never;
@@ -615,7 +615,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Метрики на внутреннем порту мониторинга */
+        /** Metrics on the internal monitoring port */
         get: operations["metrics"];
         put?: never;
         post?: never;
@@ -660,7 +660,7 @@ export interface components {
             next_wake_at?: components["schemas"]["Timestamp"];
             wait_reason?: string;
             has_errors: boolean;
-            /** @description Взаимоисключающие счётчики позиций группы, нулевые значения можно опустить */
+            /** @description Mutually exclusive group item counts. Zero values may be omitted */
             summary: {
                 [key: string]: components["schemas"]["Counter"];
             };
@@ -698,7 +698,7 @@ export interface components {
         };
     };
     responses: {
-        /** @description Успех без внутренних сведений */
+        /** @description Success without internal details */
         Healthy: {
             headers: {
                 [name: string]: unknown;
@@ -707,7 +707,7 @@ export interface components {
                 "text/plain": "ok";
             };
         };
-        /** @description Недоступно без внутренних сведений */
+        /** @description Unavailable without internal details */
         Unhealthy: {
             headers: {
                 [name: string]: unknown;
@@ -716,7 +716,7 @@ export interface components {
                 "text/plain": "unavailable";
             };
         };
-        /** @description Код и правила повтора см. в management.md */
+        /** @description For codes and retry rules see. in management.md */
         Error: {
             headers: {
                 [name: string]: unknown;
@@ -725,7 +725,7 @@ export interface components {
                 "application/json": components["schemas"]["Problem"];
             };
         };
-        /** @description Идентификатор принятого либо уже существующего запуска */
+        /** @description ID of the accepted or existing run */
         Start: {
             headers: {
                 [name: string]: unknown;
@@ -739,7 +739,7 @@ export interface components {
                 };
             };
         };
-        /** @description Команда принята и записана. Конечный исход проверяется отдельно. */
+        /** @description Command accepted and recorded. Check the final outcome separately. */
         Accepted: {
             headers: {
                 [name: string]: unknown;
@@ -791,7 +791,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Страница каталога */
+            /** @description Catalog page */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -806,7 +806,7 @@ export interface operations {
                             signals?: {
                                 [key: string]: Record<string, never>;
                             };
-                            /** @description JSON Schema после удаления закрытых метаданных */
+                            /** @description JSON Schema with private metadata removed */
                             input_schema: Record<string, never>;
                         }[];
                     };
@@ -823,7 +823,7 @@ export interface operations {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
                 view?: "roots" | "flat" | "children";
-                /** @description Обязателен только для view=children */
+                /** @description Required only for view=children */
                 parent_run_id?: components["schemas"]["Uuid"];
                 workflow?: components["schemas"]["Name"];
                 state?: components["schemas"]["RunState"];
@@ -839,7 +839,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Запуски от новых к старым */
+            /** @description Runs from newest to oldest */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -879,13 +879,13 @@ export interface operations {
                  *       "input": {
                  *         "volume_id": "vol-17"
                  *       },
-                 *       "reason": "Проверка восстановления"
+                 *       "reason": "Recovery check"
                  *     }
                  */
                 "application/json": {
                     workflow: components["schemas"]["Name"];
                     version: components["schemas"]["Name"];
-                    /** @description JSON-значение по зарегистрированной схеме */
+                    /** @description JSON-value matching the registered schema */
                     input: unknown;
                     reason: components["schemas"]["Reason"];
                 };
@@ -914,7 +914,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Текущее состояние */
+            /** @description Current status */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -944,7 +944,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description События в порядке seq по возрастанию */
+            /** @description Events ordered by seq ascending */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -988,7 +988,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Страница узлов с указателями на предшественников */
+            /** @description Page of nodes referencing predecessors */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1029,7 +1029,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Признак неполноты охватывает обрезку и известные пропуски */
+            /** @description The incomplete flag covers truncation and known gaps */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1094,7 +1094,7 @@ export interface operations {
                 "application/json": {
                     signal_id: components["schemas"]["Name"];
                     signal_type: components["schemas"]["Name"];
-                    /** @description Значение по объявленной схеме сигнала */
+                    /** @description Value matching the declared signal schema */
                     payload: unknown;
                     reason: components["schemas"]["Reason"];
                 };
@@ -1132,7 +1132,7 @@ export interface operations {
                     effect_id: components["schemas"]["Name"];
                     /** @enum {string} */
                     decision: "confirm_success" | "confirm_failure";
-                    /** @description Типизированный результат успешного шага */
+                    /** @description Typed result of a successful step */
                     result?: unknown;
                     error_code?: components["schemas"]["Name"];
                     reason: components["schemas"]["Reason"];
@@ -1204,7 +1204,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Новая активная сборка после фиксации переключения */
+            /** @description Active build after the switch commits */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1236,7 +1236,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description События snapshot, changed, reset со структурой данных StreamEvent */
+            /** @description Events snapshot, changed, reset with data structure StreamEvent */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1600,7 +1600,7 @@ export interface operations {
         parameters: {
             query: {
                 namespace: components["parameters"]["Namespace"];
-                /** @description Без арендатора доступен только аудит инфраструктуры пространства */
+                /** @description Without a tenant only namespace infrastructure audit is available */
                 tenant_id?: components["schemas"]["Name"];
             };
             header?: never;
@@ -2171,7 +2171,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Экспозиция Prometheus без высококардинальных идентификаторов */
+            /** @description Exposition of Prometheus without high-cardinality identifiers */
             200: {
                 headers: {
                     [name: string]: unknown;

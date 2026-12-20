@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package queuecumber.executor.v1;
 
-// Локальный протокол. Один кадр содержит один Envelope.
-// Числовые enum с нулевым значением запрещены в прикладном сообщении.
+// Local protocol. One frame contains one Envelope.
+// Application messages must not use enum value zero.
 message Envelope {
   uint32 protocol_major = 1;
   uint32 protocol_minor = 2;
@@ -93,7 +93,7 @@ message Ready {
   uint32 slots = 1;
 }
 
-// Пустой step_id допустим только для активации workflow.
+// An empty step_id is valid only for workflow activation.
 message Token {
   string namespace = 1;
   string tenant_id = 2;
@@ -120,7 +120,7 @@ message WorkflowActivation {
   bool more_pages = 4;
 }
 
-// Для длинной истории при согласованной возможности history-pages.
+// For long histories when history-pages has been negotiated.
 message HistoryPage {
   Token token = 1;
   uint64 base_revision = 2;
@@ -144,7 +144,7 @@ message HistoryEvent {
   }
 }
 
-// Ссылки на определения разрешаются исключительно по каталогу приложения.
+// Resolve definition references only through the application catalog.
 message Invocation {
   string handler = 1;
   string registration_id = 2;
@@ -239,8 +239,8 @@ message ActivityTask {
   bool reconcile = 6;
 }
 
-// Для сверки success подтверждает результат исходного эффекта.
-// unknown не даёт разрешения на безусловный повтор.
+// During reconciliation, success confirms the original effect.
+// An unknown result does not authorize an unconditional retry.
 message ActivityCompletion {
   Token token = 1;
   oneof outcome {

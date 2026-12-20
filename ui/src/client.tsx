@@ -49,12 +49,12 @@ function bounded(x: unknown, level = 0): void {
       (!Number.isFinite(x) || Math.abs(x) > Number.MAX_SAFE_INTEGER)) ||
     (typeof x === "string" && x.length > 65536)
   )
-    throw Error("Недопустимый ответ");
+    throw Error("Invalid response");
   if (x && typeof x === "object") {
     const entries = Object.entries(x);
-    if (entries.length > 5000) throw Error("Слишком много объектов");
+    if (entries.length > 5000) throw Error("Too many objects");
     for (const [k, v] of entries) {
-      if (k.length > 1024) throw Error("Недопустимое поле");
+      if (k.length > 1024) throw Error("Invalid field");
       bounded(v, level + 1);
     }
   }
@@ -67,16 +67,16 @@ export class ApiError extends Error {
     super(
       (
         {
-          400: "Проверьте параметры",
-          401: "Требуется вход",
-          403: "Нет доступа",
-          404: "Объект не найден",
-          409: "Конфликт. Проверьте актуальные данные",
-          410: "История удалена",
-          422: "Проверьте значения полей",
-          503: "Кластер недоступен",
+          400: "Check parameters",
+          401: "Sign in required",
+          403: "Access denied",
+          404: "Object not found",
+          409: "Conflict. Check current data",
+          410: "History deleted",
+          422: "Check field values",
+          503: "Cluster unavailable",
         } as Record<number, string>
-      )[status] || "Ошибка сервера",
+      )[status] || "Server error",
     );
   }
 }
@@ -115,7 +115,7 @@ export function useRead<T>(path: string, infra = false) {
         if (!c.signal.aborted)
           set({
             key: endpoint,
-            error: e instanceof ApiError ? e.message : "Связь прервана",
+            error: e instanceof ApiError ? e.message : "Disconnected",
           });
       });
     return () => c.abort();
@@ -133,8 +133,8 @@ export function Paging({
 }) {
   return next || back ? (
     <footer>
-      {back && <button onClick={back}>← Назад</button>}
-      {next && <button onClick={() => go(next)}>Далее →</button>}
+      {back && <button onClick={back}>← Back</button>}
+      {next && <button onClick={() => go(next)}>Next →</button>}
     </footer>
   ) : null;
 }

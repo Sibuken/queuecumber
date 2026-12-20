@@ -44,7 +44,7 @@ export function Confirm({
     if (!pending.current) {
       const reason = String(new FormData(form).get("reason")).trim();
       if (!reason) {
-        fail("Укажите причину");
+        fail("Enter a reason");
         return;
       }
       pending.current = {
@@ -73,10 +73,10 @@ export function Confirm({
       });
       close(
         (result.outcome === "created"
-          ? "Создан запуск"
+          ? "Run created"
           : result.outcome
-            ? "Найден запуск"
-            : "Принято") +
+            ? "Run found"
+            : "Accepted") +
           " · " +
           (result.run_id || result.receipt_id || intent.target),
       );
@@ -84,7 +84,7 @@ export function Confirm({
       if (abort.current.signal.aborted) return;
       if (e instanceof ApiError && e.status < 500) {
         if (e.status === 409) {
-          close(e.message + " · " + e.code + ". Подтвердите заново.");
+          close(e.message + " · " + e.code + ". Confirm again.");
           return;
         }
         pending.current = null;
@@ -92,7 +92,7 @@ export function Confirm({
         fail(e.message + " · " + e.code);
       } else {
         retry(true);
-        fail("Исход неизвестен. Сохранён ключ " + key);
+        fail("Outcome unknown. Key saved " + key);
       }
     } finally {
       running.current = false;
@@ -117,16 +117,16 @@ export function Confirm({
         <code>{intent.target}</code>
         <p>{intent.effect}</p>
         <label>
-          Причина
+          Reason
           <input name="reason" maxLength={1024} required readOnly={uncertain} />
         </label>
         {error && <p role="alert">{error}</p>}
         <footer>
           <button type="button" disabled={waiting} onClick={() => close("")}>
-            Закрыть
+            Close
           </button>
           <button className={s.primary} disabled={waiting || stale}>
-            {uncertain ? "Повторить запрос" : "Подтвердить"}
+            {uncertain ? "Retry request" : "Confirm"}
           </button>
         </footer>
       </form>
@@ -170,7 +170,7 @@ function Fields({
           submit(shape.properties ? data : data.value);
           set("");
         } catch {
-          set("Проверьте JSON и типы полей");
+          set("Check JSON and field types");
         }
       }}
     >
@@ -184,7 +184,7 @@ function Fields({
               ["number", "integer"].includes(f.type || "") ? "number" : "text"
             }
             step={f.type === "number" ? "any" : undefined}
-            placeholder={f.type === "string" ? "Строка" : f.type + " · JSON"}
+            placeholder={f.type === "string" ? "Row" : f.type + " · JSON"}
             defaultValue={String(value ?? "")}
           />
         </label>
@@ -206,9 +206,9 @@ export function Catalog() {
   return (
     <>
       {!data ? (
-        <p role={error ? "alert" : undefined}>{error || "Загрузка…"}</p>
+        <p role={error ? "alert" : undefined}>{error || "Loading…"}</p>
       ) : !data.items.length ? (
-        "Каталог пуст"
+        "Empty catalog"
       ) : (
         data.items.map((w) => (
           <section key={w.workflow}>
@@ -216,14 +216,14 @@ export function Catalog() {
             <h2>{w.workflow}</h2>
             <Fields
               shape={w.input_schema}
-              button="Запустить"
+              button="Start"
               disabled={!w.manual_start || nav.stale}
               submit={(input) =>
                 nav.ask({
-                  title: "Запустить workflow",
+                  title: "Start workflow",
                   path: "runs",
                   target: w.workflow,
-                  effect: "Новая заявка в проекте " + nav.scope.tenant,
+                  effect: "New request in project " + nav.scope.tenant,
                   body: { workflow: w.workflow, version: w.version, input },
                 })
               }
@@ -255,15 +255,15 @@ export function RunControls({ run: r }: { run: Run }) {
           disabled={nav.stale}
           onClick={() =>
             nav.ask({
-              title: "Отменить запуск",
+              title: "Cancel run",
               target: r.run_id,
               path: root + "cancel",
-              effect: "Новые дети не стартуют. Начатые смогут завершиться.",
+              effect: "No new children will start. Existing children can finish.",
               body: {},
             })
           }
         >
-          Отменить
+          Cancel
         </button>
       )}
       {r.closed_at &&
@@ -274,30 +274,30 @@ export function RunControls({ run: r }: { run: Run }) {
             disabled={nav.stale}
             onClick={() =>
               nav.ask({
-                title: "Повторить ошибки",
+                title: "Retry failed items",
                 target: r.run_id,
                 path: root + "reruns",
                 effect: group
-                  ? "Новая заявка только для неудачных позиций · " +
+                  ? "Create a request for failed items only · " +
                     ((r.summary.failed || 0) + (r.summary.timed_out || 0))
-                  : "Будет создан новый связанный запуск.",
+                  : "This will create a new linked run.",
                 body: { failed_only: group },
               })
             }
           >
-            Повторить ошибки
+            Retry failed items
           </button>
         )}
       {Object.entries(w?.signals || {}).map(([key, shape]) => (
         <details key={key}>
-          <summary>Сигнал · {key}</summary>
+          <summary>Signal · {key}</summary>
           <Fields
             shape={shape as Shape}
             disabled={nav.stale}
-            button="Отправить"
+            button="Send"
             submit={(payload) =>
               nav.ask({
-                title: "Отправить сигнал",
+                title: "Send signal",
                 target: r.run_id,
                 path: root + "signals",
                 body: {
@@ -305,7 +305,7 @@ export function RunControls({ run: r }: { run: Run }) {
                   signal_id: crypto.randomUUID(),
                   payload,
                 },
-                effect: "Сигнал сохранится до ожидания.",
+                effect: "The signal will be saved until the workflow waits for it.",
               })
             }
           />
@@ -323,7 +323,7 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
     [error, set] = useState("");
   return (
     <details>
-      <summary>{item ? "Редактировать" : "Новое определение"}</summary>
+      <summary>{item ? "Edit" : "New definition"}</summary>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -340,9 +340,9 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
                   ? { at: new Date(period).toISOString() }
                   : { interval_ms: Number(period) };
             nav.ask({
-              title: "Применить расписание",
+              title: "Apply schedule",
               target: String(form.id),
-              effect: "Следующие запуски будут созданы по новому определению.",
+              effect: "Future runs will use the new definition.",
               path: "schedules",
               body: {
                 expected_version: item?.version || 0,
@@ -359,7 +359,7 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
             });
             set("");
           } catch {
-            set("Проверьте JSON, workflow и период");
+            set("Check JSON, workflow and period");
           }
         }}
       >
@@ -381,11 +381,11 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
           </select>
         </label>
         <label>
-          Вход JSON
+          Input JSON
           <input required name="input" />
         </label>
         <label>
-          Часовой пояс
+          Time zone
           <input
             required
             name="zone"
@@ -393,15 +393,15 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
           />
         </label>
         <label>
-          Тип
+          Type
           <select name="mode" defaultValue={item?.cron ? "cron" : "interval"}>
-            <option value="interval">Интервал, мс</option>
+            <option value="interval">Interval, ms</option>
             <option>cron</option>
-            <option value="at">Момент ISO</option>
+            <option value="at">Timestamp ISO</option>
           </select>
         </label>
         <label>
-          Период
+          Period
           <input
             required
             name="period"
@@ -409,7 +409,7 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
           />
         </label>
         <label>
-          Пропуски
+          Missed runs
           <select name="misfire">
             <option>SKIP</option>
             <option>COALESCE</option>
@@ -417,7 +417,7 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
           </select>
         </label>
         <label>
-          Лимит
+          Limit
           <input
             name="catch_up"
             type="number"
@@ -427,7 +427,7 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
           />
         </label>
         <label>
-          Перекрытие
+          Overlap
           <select name="overlap">
             <option>LATEST</option>
             <option>SKIP</option>
@@ -435,7 +435,7 @@ function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
           </select>
         </label>
         {error}
-        <button disabled={nav.stale}>Применить</button>
+        <button disabled={nav.stale}>Apply</button>
       </form>
     </details>
   );
@@ -451,9 +451,9 @@ function Review({ item }: { item: Item }) {
         const v = String(new FormData(e.currentTarget).get("evidence"));
         try {
           nav.ask({
-            title: "Подтвердить сверку",
+            title: "Confirm review",
             effect:
-              "Записать исход без повторного вызова. Ревизия " + item.revision,
+              "Record the outcome without calling again. Revision " + item.revision,
             target: String(item.effect_id),
             path: "runs/" + item.run_id + "/review",
             body: {
@@ -468,56 +468,56 @@ function Review({ item }: { item: Item }) {
             },
           });
         } catch {
-          fail("Ожидается результат JSON");
+          fail("Awaiting result JSON");
         }
       }}
     >
       <select
-        aria-label="Решение"
+        aria-label="Decision"
         value={decision}
         onChange={(e) => change(e.target.value)}
       >
-        <option value="confirm_success">Успех</option>
-        <option value="confirm_failure">Ошибка</option>
+        <option value="confirm_success">Success</option>
+        <option value="confirm_failure">Failure</option>
       </select>
       <label>
         {decision === "confirm_success"
-          ? "Проверенный результат JSON"
-          : "Код ошибки"}
+          ? "Verified result JSON"
+          : "Error code"}
         <input required name="evidence" />
       </label>
       {error}
-      <button disabled={nav.stale}>Сверить</button>
+      <button disabled={nav.stale}>Review</button>
     </form>
   );
 }
 const queueReasons: Record<string, [string, string]> = {
   LOCK: [
-    "Блокировка ресурса",
-    "Проверьте более ранние запуски с тем же ресурсом и открытые сверки.",
+    "Resource lock",
+    "Check earlier runs using the same resource and any open reviews.",
   ],
-  QUOTA: ["Достигнут лимит", "Сравните занятые места с лимитом параллелизма."],
-  DELAY: ["Отложенная команда", "Дождитесь срока выдачи команды."],
+  QUOTA: ["Limit reached", "Compare occupied slots with the concurrency limit."],
+  DELAY: ["Deferred command", "Wait until the command is due."],
   RATE: [
-    "Ограничение частоты",
-    "Проверьте срок следующего допуска и политику частоты.",
+    "Rate limit",
+    "Check the next eligible time and rate policy.",
   ],
-  WINDOW: ["Ожидание окна", "Проверьте доступность окна выполнения."],
+  WINDOW: ["Waiting for a slot", "Check the execution window."],
   UNKNOWN_ROUTE: [
-    "Неизвестный маршрут",
-    "Проверьте регистрацию обработчика, версию и очередь.",
+    "Unknown route",
+    "Check handler registration, version and queue.",
   ],
   SLEEPING_POOL: [
-    "Пул не запущен",
-    "Проверьте число исполнителей и механизм пробуждения.",
+    "Pool stopped",
+    "Check the executor count and wakeup mechanism.",
   ],
   UNAVAILABLE_BUILD: [
-    "Нет подходящей сборки",
-    "Сверьте активную сборку с каталогом воркеров.",
+    "No matching build",
+    "Compare the active build with the worker catalog.",
   ],
   WAITING_SLOT: [
-    "Ожидание выдачи",
-    "Проверьте свободные слоты и скорость разбора очереди.",
+    "Awaiting dispatch",
+    "Check free slots and queue throughput.",
   ],
 };
 
@@ -525,23 +525,23 @@ function QueueRows({ rows }: { rows: Item[] }) {
   return (
     <div className={s.queues}>
       <p>
-        Возраст считается с разрешённого срока выдачи. Блокировки ресурса
-        относятся к запускам Queuecumber.
+        Age starts when the command becomes eligible. Resource locks
+        apply to runs Queuecumber.
       </p>
       <div
         className={s.scroll}
         tabIndex={0}
         role="region"
-        aria-label="Очереди по пулам"
+        aria-label="Queues by pool"
       >
-        <table aria-label="Диагностика очередей">
+        <table aria-label="Queue diagnostics">
           <thead>
             <tr>
-              <th>Очередь и пул</th>
-              <th>Команд</th>
-              <th>Возраст</th>
-              <th>Ближайший срок</th>
-              <th>Причина и проверка</th>
+              <th>Queue and pool</th>
+              <th>Commands</th>
+              <th>Age</th>
+              <th>Next due</th>
+              <th>Cause and checks</th>
             </tr>
           </thead>
           <tbody>
@@ -557,7 +557,7 @@ function QueueRows({ rows }: { rows: Item[] }) {
                   <td>{String(item.depth)}</td>
                   <td>
                     {typeof item.age_seconds === "number"
-                      ? item.age_seconds + " с"
+                      ? item.age_seconds + " s"
                       : "—"}
                   </td>
                   <td>
@@ -621,9 +621,9 @@ function List({
     <section>
       <h2>{title}</h2>
       {!data ? (
-        <p role={error ? "alert" : undefined}>{error || "Загрузка…"}</p>
+        <p role={error ? "alert" : undefined}>{error || "Loading…"}</p>
       ) : !rows.length ? (
-        "Нет записей"
+        "No entries"
       ) : path === "queues" ? (
         <QueueRows rows={rows} />
       ) : (
@@ -636,7 +636,7 @@ function List({
               {Object.entries(item).map(([k, v]) => (
                 <div key={k}>
                   <dt>
-                    {k === "generation" ? "Поколение" : k.replaceAll("_", " ")}
+                    {k === "generation" ? "Generation" : k.replaceAll("_", " ")}
                   </dt>
                   <dd>{k.endsWith("_at") ? date(String(v)) : pretty(v)}</dd>
                 </div>
@@ -644,7 +644,7 @@ function List({
             </dl>
             {typeof item.run_id === "string" && (
               <button onClick={() => nav.open(String(item.run_id))}>
-                Открыть
+                Open
               </button>
             )}
             {path === "reviews" && <Review item={item} />}
@@ -654,11 +654,11 @@ function List({
                   disabled={nav.stale}
                   onClick={() =>
                     nav.ask({
-                      title: "Расписание",
+                      title: "Schedule",
                       target: String(item.id),
                       effect: item.paused
-                        ? "Возобновить создание заявок"
-                        : "Приостановить следующие старты",
+                        ? "Resume creating requests"
+                        : "Pause future runs",
                       path:
                         "schedules/" +
                         segment(String(item.id)) +
@@ -667,7 +667,7 @@ function List({
                     })
                   }
                 >
-                  {item.paused ? "Возобновить" : "Пауза"}
+                  {item.paused ? "Resume" : "Pause"}
                 </button>
                 {item.owner === "api" && (
                   <Schedule item={item} workflows={workflows} />
@@ -681,12 +681,12 @@ function List({
                     disabled={nav.stale || item.state !== "SERVING"}
                     onClick={() =>
                       nav.ask({
-                        title: "Вывести реплику",
+                        title: "Drain replica",
                         path: "workers/" + item.worker_session_id + "/drain",
                         infra: true,
                         target: String(item.worker_session_id),
                         effect:
-                          "Новые попытки прекратятся. Поколение " +
+                          "New attempts will stop. Generation " +
                           deployment.generation,
                         body: {
                           expected_generation: deployment.generation,
@@ -702,11 +702,11 @@ function List({
                     disabled={nav.stale || !item.ready}
                     onClick={() =>
                       nav.ask({
-                        title: "Сменить сборку",
+                        title: "Switch build",
                         target: String(item.build_id),
                         infra: true,
                         effect:
-                          "Переключить группу cloud. Поколение " +
+                          "Switch group cloud. Generation " +
                           deployment.generation,
                         path: "deployments/cloud/activate",
                         body: {
@@ -716,7 +716,7 @@ function List({
                       })
                     }
                   >
-                    Активировать
+                    Activate
                   </button>
                 )}
               </>
@@ -737,10 +737,10 @@ export function Operations({ page }: { page: number }) {
     return (
       <>
         {nav.rights.includes("audit.read") && (
-          <List path="audit" title="Команды проекта" />
+          <List path="audit" title="Project commands" />
         )}
         {nav.infra.includes("audit.read") && (
-          <List path="audit" infra title="Инфраструктура" />
+          <List path="audit" infra title="Infrastructure" />
         )}
       </>
     );
@@ -748,53 +748,53 @@ export function Operations({ page }: { page: number }) {
     return (
       <>
         {nav.rights.includes("schedules.write") && (
-          <button onClick={() => set(!create)}>Создать расписание</button>
+          <button onClick={() => set(!create)}>Create schedule</button>
         )}
         {create && (
           <section>
             <Schedule workflows={workflows} />
           </section>
         )}
-        <List path="schedules" title="План запусков" workflows={workflows} />
+        <List path="schedules" title="Run plan" workflows={workflows} />
       </>
     );
   return (
     <>
       {page === 2 ? (
         <>
-          <List path="runs?has_errors=true" title="С ошибками" />
+          <List path="runs?has_errors=true" title="Failed" />
           <List
             path="runs?view=flat&state=NON_DETERMINISTIC"
-            title="Расхождение истории"
+            title="History divergence"
           />
           <List
             path="runs?view=flat&state=NEEDS_REVIEW"
-            title="Остановленные шаги и компенсации"
+            title="Stopped steps and compensations"
           />
           {nav.rights.includes("review.resolve") && (
-            <List path="reviews" title="Сверки" />
+            <List path="reviews" title="Reviews" />
           )}
           {nav.rights.includes("notifications.read") && (
-            <List attention path="notifications" title="Сбои доставки" />
+            <List attention path="notifications" title="Delivery failures" />
           )}
         </>
       ) : (
         <>
-          <List infra path="deployments/cloud" title="Активная сборка" />
-          <List infra path="limits" title="Лимиты" />
+          <List infra path="deployments/cloud" title="Active build" />
+          <List infra path="limits" title="Limits" />
         </>
       )}
       <List
         infra
         attention={page === 2}
         path="queues"
-        title={page === 2 ? "Нет исполнителя" : "Очереди"}
+        title={page === 2 ? "No executor" : "Queues"}
       />
       <List
         infra
         attention={page === 2}
         path="workers"
-        title={page === 2 ? "Просроченный drain" : "Воркеры"}
+        title={page === 2 ? "Overdue drain" : "Workers"}
       />
     </>
   );

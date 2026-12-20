@@ -1,19 +1,21 @@
-# 003 · Восстановление композиции Python workflow
+# 003 · Recovering composed Python workflows
 
-Принято 20.12.2026 для профиля PostgreSQL 15.
+Accepted for PostgreSQL 15 on December 20, 2026.
 
-## Решение
+## Decisions
 
-- Позиция команды определяется номером вызова. В группе к ней добавляется индекс ветви. Для сравнения при replay используются вид операции, путь, нормализованный вход, окно, политика компенсации, схема и идентификатор регистрации. Идентификатор включает неизменную политику activity. Служебные поля строки PostgreSQL в сравнении не участвуют. Локальный реестр хранит одну регистрацию на имя. Несовместимое изменение требует нового имени и сохранения старого обработчика.
-- Запись решения, всех отложенных компенсаций и следующей команды выполняется в одной транзакции. Завершение ребёнка фиксируется в его строке. Незаполненное поле исхода в связи с закрытым ребёнком служит устойчивым заданием доставки. Под блокировкой родителя пересчёт заполняет только пустые исходы. WAIT проверяется при записи намерения закрытия и при доставке. В начале ветви захват берёт блокировку родителя до блокировки ребёнка. Для окна группы оставшиеся команды получают бесконечный срок доступности до освобождения места.
-- Обновление родителя непосредственно из транзакции завершения ребёнка потребовало бы обратного порядка блокировок. Сохранение Python-корутины на всё время ожидания заняло бы единственный слот. Выбранный вариант допускает повторную доставку после отказа и потерю уведомлений. Стоимость поиска ожидающих связей и размер кадров полной истории нужно измерить на этапе нагрузочных испытаний.
-- Ошибка workflow сохраняется в намерении закрытия до окончания компенсаций. При STOP повтор оператора возобновляет текущую позицию с прежним идентификатором эффекта. При CONTINUE отказ остаётся виден в журнале. После неопределённого эффекта запрет повтора оставляет сверку открытой. Таймаут попытки и отсутствие прикладного heartbeat прекращают локальное выполнение. Итог принимает PostgreSQL с проверкой срока и владельца.
-- Область ключей включает пространство, проект и workflow. Транзакция берёт блокировку ключа запроса перед блокировкой активной работы. Ручной повтор блокирует исходные позиции в порядке входа и записывает связи с новым запуском. Для произвольного составного входа родителя потребуется отдельное правило построения подгруппы. Автоматически угадывать соответствие полей опасно.
+Command position follows call order and, inside a group, branch index. Replay compares operation, path, normalized input, window, compensation policy, schema and registration ID. The ID covers immutable activity policy. PostgreSQL row metadata is excluded. One local registration exists per name. Introduce a new name for incompatible changes and keep the old handler.
 
-## Совместимость и откат
+Record the decision, deferred compensations and next command together. A child commits completion on its own row. An empty outcome on the link to a closed child represents pending delivery. Under the parent lock, fill only empty outcomes. Check WAIT both when recording closing intent and on delivery. When starting a branch lock the parent before the child. Keep commands outside the group window ineligible until capacity opens.
 
-Мигратор под общей блокировкой в одной транзакции устанавливает функции и расширения 001–003. Для прежних строк регистрации восстанавливаются по неизменному каталогу. Окно совместимости ограничено обработчиками с теми же схемами и регистрациями. Перед включением новых команд нужно обновить все допускаемые воркеры. Для отката остановить создание новых запусков, завершить или изолировать активные истории 003 и вернуть совместимую сборку. Сохранить историю и дополнительные таблицы. Восстановление из резервной копии требует отдельной сверки внешних эффектов.
+Updating the parent in the child completion transaction would reverse lock order. Keeping a coroutine alive through the wait would consume the only slot. Durable links tolerate repeated delivery and missed notifications. Measure pending-link scans and full-history frame sizes under load.
 
-## Область испытаний
+Keep the original workflow error in closing intent through compensation. Under STOP, operator resume retries the current position with the original effect ID. Under CONTINUE, failures stay visible. Keep uncertain effects open for review if retry is unsafe. Attempt timeout or missing application heartbeat stops local execution. PostgreSQL checks ownership before accepting a result.
 
-Проверен доверенный Python-код и локальная роль PostgreSQL. Проверки детерминизма ограничивают доступные операции, изоляция недоверенного кода вне профиля. Обмен укладывается в один кадр 8 МиБ. Для воспроизводимости срок очереди, время ожидания повтора и истечение бизнес-дедлайна в отдельных опытах изменяются в тестовой БД. Смена сборки использует один образ с разными идентификаторами совместимых воркеров. Изменения кода отдельно проверяются на сохранённых историях. Распределённые резервы и удержание квоты при неопределённом исходе относятся к T402.
+## Compatibility and rollback
+
+Apply functions and extensions for 001–003 in one transaction under a shared migration lock. Restore old registrations from the unchanged catalog. Preserve schemas and registration IDs across compatible changes. Upgrade all eligible workers before enabling new commands. To roll back, stop starts, finish or isolate active histories that use new commands and restore a compatible build. Keep the extra tables and history. Reconcile external effects separately after database restoration.
+
+## Test boundaries
+
+Tests use trusted Python and a local PostgreSQL role. Determinism checks restrict operations without sandboxing untrusted code. Messages fit one 8 MiB frame. Some tests adjust queue, retry and workflow deadlines in the test database. Build switching uses one image with distinct compatible worker identities. Replay tests cover code changes. T402 exercises distributed reservations and retention of quotas during uncertain effects.

@@ -80,6 +80,8 @@ def main() -> None:
             test(
                 "pytest",
                 "-q",
+                "--tb=short",
+                "-x",
                 "-p",
                 "no:cacheprovider",
                 "tests/recovery",

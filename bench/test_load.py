@@ -18,9 +18,9 @@ def test_ac706():
 
 def test_ac706_partial_report(tmp_path):
     text, missing = summarize([tmp_path])
-    assert "0 из 360" in text and "0 из 20" in text
+    assert "0 of 360" in text and "0 of 20" in text
     assert "1-empty-burst" in text and missing
-    with pytest.raises(ValueError, match="дважды"):
+    with pytest.raises(ValueError, match="twice"):
         summarize([tmp_path, tmp_path])
 
 
@@ -152,28 +152,28 @@ def test_ac706_report_distinguishes_targets_from_missing_data(tmp_path):
     )
     text, missing = summarize([tmp_path])
     assert not missing and "3.14.11" in text
-    assert "p95 51 мс" in text and "20 из 20" in text and "p95 2200 мс" in text
+    assert "p95 51 ms" in text and "20 of 20" in text and "p95 2200 ms" in text
     assert "50MiB" in text and "51 / 51 / 51" in text
-    assert "65321" in text and "Смена сборки на минуте 90.0" in text
-    assert "Холодный старт" in text and "2125.0 / 2125.0 / 2125.0" in text
+    assert "65321" in text and "Build switch at minute 90.0" in text
+    assert "Compose cold start" in text and "2125.0 / 2125.0 / 2125.0" in text
     save("cold", cold[:-1])
     assert any("lease" in item for item in summarize([tmp_path])[1])
     save("cold", cold + cold[:1])
-    with pytest.raises(ValueError, match="Повтор холодного"):
+    with pytest.raises(ValueError, match="Duplicate cold"):
         summarize([tmp_path])
     save("cold", cold)
     save("rollout", [])
-    assert "Смена сборки — нет записи" in summarize([tmp_path])[1]
+    assert "Build switch — missing record" in summarize([tmp_path])[1]
     save("rollout", [dict(at=5400, build="b")])
     profiles[0]["ms"] = {}
     save("profiles", profiles)
     assert summarize([tmp_path])[1]
     save("profiles", profiles + profiles[:1])
-    with pytest.raises(ValueError, match="Повтор серии"):
+    with pytest.raises(ValueError, match="Duplicate series"):
         summarize([tmp_path])
     profiles[0]["open"] = 1
     save("profiles", profiles)
-    with pytest.raises(ValueError, match="завершённых"):
+    with pytest.raises(ValueError, match="completed"):
         summarize([tmp_path])
 
 

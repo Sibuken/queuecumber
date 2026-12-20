@@ -31,11 +31,11 @@ def test_ac706_impact():
     missing = []
     text = impact(samples(), EVENT, missing)
     assert not missing
-    assert "CPU оставшегося воркера, % | 20.00 | 30.00 | +10.00" in text
-    assert "Память Docker, МиБ | 512.00 | 256.00 | -256.00" in text
-    assert "Сумма RSS, МиБ | 2.00 | 1.00 | -1.00" in text
-    assert "Максимум очереди | 0.00 | 1.00 | +1.00" in text
-    assert "очередь 9" in text
+    assert "CPU of surviving worker, % | 20.00 | 30.00 | +10.00" in text
+    assert "Docker memory, MiB | 512.00 | 256.00 | -256.00" in text
+    assert "Total RSS, MiB | 2.00 | 1.00 | -1.00" in text
+    assert "Peak queue depth | 0.00 | 1.00 | +1.00" in text
+    assert "queue 9" in text
     assert mib("1024KiB / 2GiB") == 1
     with pytest.raises(ValueError):
         mib("unknown")
@@ -49,7 +49,7 @@ def test_ac706_partial_impact():
     for row in rows:
         for worker in row["workers"]:
             worker.pop("rss_kib")
-    assert "Сумма RSS, МиБ | — | — | —" in impact(rows, EVENT, [])
+    assert "Total RSS, MiB | — | — | —" in impact(rows, EVENT, [])
     rows[-1]["workers"][0]["Container"] = "replacement"
     with pytest.raises(ValueError):
         impact(rows, EVENT, [])

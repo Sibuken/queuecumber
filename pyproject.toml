@@ -48,7 +48,7 @@ packages = ["queuecumber", "queuecumber.contracts", "queuecumber.migrations", "q
 
 [tool.setuptools.package-dir]
 queuecumber = "python/queuecumber"
-"queuecumber.contracts" = "spec/contracts"
+"queuecumber.contracts" = "contracts"
 "queuecumber.migrations" = "migrations"
 "queuecumber.deploy" = "deploy"
 

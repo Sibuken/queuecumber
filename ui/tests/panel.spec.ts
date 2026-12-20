@@ -36,39 +36,39 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     page.getByRole("button", { name, exact: true }).first();
   const login = async () => {
     await page
-      .getByLabel("Одноразовый код")
+      .getByLabel("One-time code")
       .fill(process.env["QC_" + browser]!);
-    await button("Войти").click();
+    await button("Sign in").click();
   };
   await page.goto("/");
   await login();
-  await page.getByLabel("Область").selectOption("1");
+  await page.getByLabel("Scope").selectOption("1");
   await expect(
-    page.getByText("Кластер недоступен", { exact: true }),
+    page.getByText("Cluster unavailable", { exact: true }),
   ).toBeVisible();
-  await button("Каталог").click();
+  await button("Catalog").click();
   await expect(
-    page.getByText("Кластер недоступен", { exact: true }),
+    page.getByText("Cluster unavailable", { exact: true }),
   ).toBeVisible();
-  await page.getByLabel("Область").selectOption("0");
-  await button("С ошибками").click();
+  await page.getByLabel("Scope").selectOption("0");
+  await button("Failed").click();
   const row = page.getByRole("row").filter({ hasText: "batch" }).first();
   await expect(row).toContainText("97");
   await expect(row).toContainText("3");
   await expect(row).toContainText("SUCCEEDED");
-  await row.getByRole("button", { name: "Раскрыть" }).click();
+  await row.getByRole("button", { name: "Expand" }).click();
   await expect(page.getByTestId("child")).toHaveCount(3);
   await page.screenshot({ path: out + "-light.png" });
-  await button("Плоский список").click();
+  await button("Flat list").click();
   await page.reload();
-  await expect(button("Плоский список")).toHaveAttribute(
+  await expect(button("Flat list")).toHaveAttribute(
     "aria-pressed",
     "true",
   );
-  await button("Заявки").click();
-  await row.getByRole("button", { name: "Открыть" }).click();
+  await button("Requests").click();
+  await row.getByRole("button", { name: "Open" }).click();
   await expect(page.locator("canvas").first()).toBeVisible();
-  await expect(page.getByText("7,00 с", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("7.00 s", { exact: true }).first()).toBeVisible();
   await expect(
     page.getByText("<img src=x onerror=alert(1)>", { exact: true }).first(),
   ).toBeVisible();
@@ -78,8 +78,8 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   await expect(page.getByTestId("attempt")).toContainText(
     "<img src=x onerror=alert(1)>",
   );
-  await button("Закрыть попытку").click();
-  await expect(page.getByText(/Ревизия 8 ·/)).toBeVisible();
+  await button("Close attempt").click();
+  await expect(page.getByText(/Revision 8 ·/)).toBeVisible();
   const fresh = page.waitForResponse(
     (r) => r.url().includes("/graph?") && r.status() === 200,
   );
@@ -91,7 +91,7 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     },
   );
   await fresh;
-  await expect(page.getByText(/Ревизия 10 ·/)).toBeVisible();
+  await expect(page.getByText(/Revision 10 ·/)).toBeVisible();
   const afterReconnect = page.waitForResponse(
     (r) => r.url().includes("/graph?") && r.status() === 200,
   );
@@ -110,18 +110,18 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     Reflect.deleteProperty(document, "hidden");
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await button("Увеличить").click();
-  const second = button("A · попытка 2");
+  await button("Zoom in").click();
+  const second = button("A · attempt 2");
   await second.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("attempt")).toContainText("trace");
   await expect(page.getByTestId("attempt")).toContainText(
     "<img src=x onerror=alert(1)>",
   );
-  await button("Закрыть попытку").click();
+  await button("Close attempt").click();
   await expect(second).toBeFocused();
-  await button("Уменьшить").click();
-  await button("Тема").click();
+  await button("Zoom out").click();
+  await button("Theme").click();
   await page.screenshot({ animations: "disabled", path: out + "-dark.png" });
   let dropped = false;
   const keys: string[] = [];
@@ -133,46 +133,46 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
       await route.abort();
     } else await route.continue();
   });
-  await button("Повторить ошибки").click();
-  await page.getByLabel("Причина").fill("Сверено");
-  await button("Подтвердить").dblclick();
-  await button("Повторить запрос").click();
-  await expect(page.getByRole("status").first()).toContainText("Принято");
+  await button("Retry failed items").click();
+  await page.getByLabel("Reason").fill("Reviewed");
+  await button("Confirm").dblclick();
+  await button("Retry request").click();
+  await expect(page.getByRole("status").first()).toContainText("Accepted");
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBe(keys[1]);
-  await button("Каталог").click();
+  await button("Catalog").click();
   await page.getByLabel("volume_id").fill("vol-17");
-  await button("Запустить").click();
-  await page.getByLabel("Причина").fill("Проверка");
-  await button("Подтвердить").click();
-  await expect(page.getByRole("status").first()).toContainText("Создан");
-  await button("Инфраструктура").click();
-  const queues = page.getByRole("table", { name: "Диагностика очередей" });
+  await button("Start").click();
+  await page.getByLabel("Reason").fill("Check");
+  await button("Confirm").click();
+  await expect(page.getByRole("status").first()).toContainText("Run created");
+  await button("Infrastructure").click();
+  const queues = page.getByRole("table", { name: "Queue diagnostics" });
   const delayed = queues
     .getByRole("row")
-    .filter({ hasText: "Ограничение частоты" });
+    .filter({ hasText: "Rate limit" });
   await expect(
-    delayed.getByRole("cell", { name: "0 с", exact: true }),
+    delayed.getByRole("cell", { name: "0 s", exact: true }),
   ).toBeVisible();
   await expect(delayed).toContainText("RATE");
   await queues.screenshot({ animations: "disabled", path: out + "-queues.png" });
   await expect(
-    page.getByText("Поколение", { exact: false }).first(),
+    page.getByText("Generation", { exact: false }).first(),
   ).toBeVisible();
-  await button("Расписания").click();
-  await expect(button("Создать расписание")).toBeVisible();
-  await button("Запуски").click();
-  await button("С ошибками").click();
+  await button("Schedules").click();
+  await expect(button("Create schedule")).toBeVisible();
+  await button("Runs").click();
+  await button("Failed").click();
   const large = page.getByRole("row").filter({ hasText: "2500" }).first();
   const response = page.waitForResponse(
     (r) => r.url().includes("/graph?") && r.status() === 200,
   );
-  await large.getByRole("button", { name: "Открыть" }).click();
+  await large.getByRole("button", { name: "Open" }).click();
   const graph = await (await response).json();
   expect(graph.nodes.length).toBe(20);
   expect(graph.next_cursor).toBeTruthy();
-  await button("Далее →").click();
-  await expect(button("← Назад")).toBeVisible();
+  await button("Next →").click();
+  await expect(button("← Back")).toBeVisible();
   const script = await page.locator("script[src]").first().getAttribute("src");
   const previous = (await page.context().cookies()).find(
     (v) => v.name === "__Host-qc_session",
@@ -192,16 +192,16 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     })
     .not.toBe(script);
   await page
-    .getByLabel("Одноразовый код")
+    .getByLabel("One-time code")
     .fill(process.env["QC_" + browser + "_next"]!);
-  await button("Войти").click();
-  await button("С ошибками").click();
-  await row.getByRole("button", { name: "Открыть" }).click();
+  await button("Sign in").click();
+  await button("Failed").click();
+  await row.getByRole("button", { name: "Open" }).click();
   await expect(page.locator("canvas").first()).toBeVisible();
-  await button("Каталог").click();
+  await button("Catalog").click();
   await expect(page.getByLabel("volume_id")).toBeVisible();
-  await button("Выйти").click();
-  await expect(page.getByLabel("Одноразовый код")).toBeVisible();
+  await button("Sign out").click();
+  await expect(page.getByLabel("One-time code")).toBeVisible();
   writeFileSync(
     out + ".json",
     JSON.stringify({

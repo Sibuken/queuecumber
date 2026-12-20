@@ -1,31 +1,31 @@
 .PHONY: verify-001
 verify-001:
-	python3 spec/tools/check_specs.py
+	python3 tools/check_contracts.py
 	python3 -m tests.recovery.verify
 
 .PHONY: verify-002
 verify-002:
-	python3 spec/tools/check_specs.py
+	python3 tools/check_contracts.py
 	python3 -m tests.runtime.verify
 
 .PHONY: verify-003
 verify-003:
-	python3 spec/tools/check_specs.py
+	python3 tools/check_contracts.py
 	python3 -m tests.workflow.verify
 
 .PHONY: verify-004
 verify-004:
-	python3 spec/tools/check_specs.py
+	python3 tools/check_contracts.py
 	python3 -m tests.scheduling.verify
 
 .PHONY: verify-005
 verify-005:
-	python3 spec/tools/check_specs.py
+	python3 tools/check_contracts.py
 	python3 -m tests.control.verify
 
 .PHONY: verify-006
 verify-006:
-	python3 spec/tools/check_specs.py
+	python3 tools/check_contracts.py
 	python3 -m tests.observability.verify
 
 .PHONY: test-compose test-k8s

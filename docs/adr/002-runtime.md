@@ -1,9 +1,9 @@
-# 002. Исполнители и смена сборки
+# 002 · Executors and build changes
 
-Принято 20 декабря 2026 года для профиля PostgreSQL.
+Accepted for PostgreSQL on December 20, 2026.
 
-Один прогретый Python-процесс обслуживает один слот. Бюджет пула равен числу процессов. Это позволяет точно определить затронутую попытку при блокировке event loop. Очередь выбирается по сохранённому пулу регистрации. Синхронный обработчик запускается в единственном потоке выделенного исполнителя. Переход на несколько одновременных корутин в процессе стоит рассмотреть после измерения памяти и задержки при смешанной нагрузке. Тогда понадобятся маршрутизация ACK по корреляции и отдельный контроль каждой аренды.
+A warm Python process serves one slot. Pool capacity equals its process count, so a stalled event loop identifies one affected attempt. Routing follows the registered pool. Synchronous handlers use one dedicated executor thread. Reconsider concurrent coroutines per process after measuring memory and latency under mixed load. This would require routing acknowledgments by correlation ID and tracking each lease independently.
 
-Rust управляет жизненным циклом каждого слота независимо. После трёх перезапусков за минуту очередной отказ оставляет слот выключенным до замены воркера. Срыв heartbeat во время активации требует проверки аренды и восстановления по записанной политике. Способность продолжать работу у соседних пулов проверяется отдельно от готовности к переключению сборки.
+Rust supervises slots independently. After three restarts in a minute, another failure disables that slot until worker replacement. If heartbeats fail during activation, check the lease and recover under the recorded policy. Test whether other pools continue serving separately from readiness for a build switch.
 
-Команда активации захватывает ту же строку deployments, которую читает захват работы с FOR SHARE. Пульс сессии обновляет сведения о прогретой ёмкости. Только PostgreSQL меняет допуск, уведомление ускоряет наблюдение. При смене сборки прежние сессии переходят в DRAINING. Порог предупреждения не завершает их попытки. При откате нужно заново прогреть совместимую сборку и активировать её с последним поколением и новым ключом. Удалять расширения схемы при открытых попытках нельзя.
+Activation locks the same deployments row that claims read with FOR SHARE. Session heartbeats publish warm capacity. PostgreSQL determines admission. Notifications accelerate detection. Old sessions enter DRAINING and their attempts continue past the warning threshold. To roll back, warm a compatible build and activate with the latest generation and a fresh key. Preserve schema extensions while attempts remain open.

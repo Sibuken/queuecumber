@@ -2,7 +2,7 @@ FROM rust:1.100.0-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e7
 WORKDIR /src
 COPY Cargo.* rust-toolchain.toml ./
 COPY crates crates
-COPY spec/contracts/executor.proto spec/contracts/
+COPY contracts/executor.proto contracts/
 RUN cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked
 FROM build AS release-build
 RUN cargo build --locked --release
@@ -13,9 +13,9 @@ COPY requirements.lock .
 RUN pip install --require-hashes --no-cache-dir -r requirements.lock
 COPY --from=build /src/target/debug/queuecumber /usr/local/bin/
 COPY . .
-RUN protoc -I spec/contracts --descriptor_set_out=/tmp/executor.pb executor.proto && \
+RUN protoc -I contracts --descriptor_set_out=/tmp/executor.pb executor.proto && \
     sha256sum python/queuecumber/executor_pb2.py python/queuecumber/executor_pb2.pyi crates/queuecumber/src/messages.in >/tmp/checks && \
-    protoc -I spec/contracts --pyi_out=python/queuecumber executor.proto && python tools/generate.py /tmp/executor.pb && sha256sum -c /tmp/checks && \
+    protoc -I contracts --pyi_out=python/queuecumber executor.proto && python tools/generate.py /tmp/executor.pb && sha256sum -c /tmp/checks && \
     ruff check . && ruff format --check .
 ENV PYTHONPATH=/app/python:/app PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001
@@ -30,7 +30,7 @@ COPY python/queuecumber python/queuecumber
 COPY examples examples
 COPY migrations python/queuecumber/migrations
 COPY deploy/application.sql python/queuecumber/deploy/application.sql
-COPY spec/contracts/openapi.yaml python/queuecumber/contracts/openapi.yaml
+COPY contracts/openapi.yaml python/queuecumber/contracts/openapi.yaml
 ENV PYTHONPATH=/app/python:/app PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001
 RUN queuecumber --version && python -c "import queuecumber.executor, queuecumber.management"

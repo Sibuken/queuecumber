@@ -14,5 +14,4 @@ def resource(folder: Literal["contracts", "migrations", "deploy"], name: str) ->
     if package.parent.name != "python":
         raise FileNotFoundError(f"Missing package resource {folder}/{name}")
     root = package.parents[1]
-    source = root / "spec" if folder == "contracts" else root
-    return (source / folder / name).read_text(encoding="utf-8")
+    return (root / folder / name).read_text(encoding="utf-8")

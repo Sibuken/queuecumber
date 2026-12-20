@@ -2,7 +2,7 @@ from pathlib import Path
 
 import yaml
 
-api = yaml.safe_load(Path("spec/contracts/openapi.yaml").read_text())
+api = yaml.safe_load(Path("contracts/openapi.yaml").read_text())
 operations = {
     op["operationId"]: (p, m, op)
     for p, path in api["paths"].items()

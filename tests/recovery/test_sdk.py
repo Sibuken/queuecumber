@@ -7,7 +7,7 @@ import pytest
 from examples.snapshot import SnapshotRequest, create_snapshot, prepare_snapshot
 from queuecumber import App, RetryPolicy, WorkflowContext, activate
 
-archive = json.loads(Path("spec/acceptance/snapshot.json").read_text())[
+archive = json.loads(Path("tests/recovery/snapshot.json").read_text())[
     "expected_projection"
 ]
 

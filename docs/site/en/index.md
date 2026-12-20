@@ -24,4 +24,4 @@ Start with [Your first workflow](tutorial/first-workflow.md). You will submit a 
 
 This guide describes the PostgreSQL 15 profile in the [source repository](https://github.com/Sibuken/queuecumber). Release acceptance is in progress. The examples use disposable data.
 
-[Русская версия](../ru/index.md)
+[Russian edition](../ru/index.md)

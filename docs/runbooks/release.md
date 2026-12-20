@@ -1,16 +1,16 @@
-# PostgreSQL 15 · установка и обновление
+# Installing and upgrading PostgreSQL 15 deployments
 
-Исходный каталог команд — корень репозитория. Сборка `docker build -t queuecumber:local .` содержит пример `release` для локального стенда. Для поставки задавайте разные неизменяемые идентификаторы сборок и ссылки на проверенные образы по digest. Во время перехода обе сборки должны иметь ёмкость для обслуживаемых маршрутов. Сохраните поколение, список сессий, открытые запуски и резервную копию.
+Run commands from the repository root. Build the local release example with `docker build -t queuecumber:local .`. For deployments, assign distinct immutable build IDs and use verified image digests. Both builds need capacity for their routes during handover. Record the generation, sessions and open runs and take a backup.
 
-## Клиентская база и outbox
+## Business database and outbox
 
-Для раздельной установки направьте мигратор Queuecumber на техническую БД. В клиентской БД создайте только таблицу qc_starts и индекс. Сначала передайте в QUEUECUMBER_OUTBOX_DSN реквизиты мигратора клиентской БД.
+Target the Queuecumber migrator at the journal database. Only qc_starts and its index are required in the business database. First supply its migration credentials through QUEUECUMBER_OUTBOX_DSN.
 
 ```sh
 docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN "$QC_IMAGE" queuecumber outbox migrate
 ```
 
-После подготовки технической БД и регистрации обработчиков используйте отдельные рабочие логины. Приложению нужны SELECT, INSERT и UPDATE для qc_starts, процессу доставки нужны SELECT и UPDATE. Задайте одинаковую схему поиска таблицы. Для доставки QUEUECUMBER_OUTBOX_DSN ведёт в клиентскую БД, QUEUECUMBER_DSN — в техническую БД с правами вызова функции старта и доступа к её данным. Проверьте конфигурацию разовой отправкой и статусом, затем запустите доставку под супервизором.
+After migrating the journal and registering handlers, switch to separate runtime logins. Grant the application SELECT, INSERT and UPDATE on qc_starts and grant the relay SELECT and UPDATE. Configure matching search paths. The relay uses QUEUECUMBER_OUTBOX_DSN for the business database and QUEUECUMBER_DSN for the journal with permission to call the start function and access its data. Run one batch, check status, then supervise the continuous relay.
 
 ```sh
 docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN -e QUEUECUMBER_DSN "$QC_IMAGE" queuecumber outbox relay
@@ -20,24 +20,24 @@ docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN -e QUEUECUMBER
 
 ## Compose
 
-1. Создайте отдельную сеть и базу. Передайте через хранилище секретов прямой `QUEUECUMBER_LISTEN_DSN` владельца схемы и отдельный `WORKER_DSN`. Воркерам не нужны права владельца БД, доступ к Docker, токенам панели и назначениям пользователей. Разворачивайте доверенный код в пределах одной базы. SQL-функции работают с правами вызывающей стороны, поэтому рабочая роль имеет доступ к данным всех арендаторов. Не используйте её для внешних клиентов.
-2. Установите `QC_NETWORK`, `QC_IMAGE`, `QUEUECUMBER_APP=release`, `QUEUECUMBER_POOLS='{"workflow":1,"async_io":2,"isolated":1,"blocking_io":1}'`. Выполните совместимую миграцию одним процессом.
+1. Create a dedicated network and database. Provide the schema owner's direct QUEUECUMBER_LISTEN_DSN and a separate WORKER_DSN through a secret store. Workers need no ownership, Docker access, panel tokens or user grants. Run trusted code within one database. SQL functions use caller privileges, so the worker role can access every tenant's data. Never expose it to external clients.
+2. Set QC_NETWORK, QC_IMAGE, QUEUECUMBER_APP=release and `QUEUECUMBER_POOLS='{"workflow":1,"async_io":2,"isolated":1,"blocking_io":1}'`. Run the compatible migration once.
 
 ```sh
 docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_LISTEN_DSN -e QUEUECUMBER_APP -e QUEUECUMBER_BUILD "$QC_IMAGE" queuecumber db migrate
 psql -v ON_ERROR_STOP=1 -1 -f deploy/roles.sql
 ```
 
-Команда psql использует PGHOST, PGDATABASE и отдельную роль администратора. Назначьте рабочему логину членство в qc_worker, логину наблюдателя в qc_watcher. Настройте идентификацию по README. Выделите для мигратора и управления отдельные соединения. Ограничьте доступ к порту 8080 сетью мониторинга. Заложите запас подключений под перекрытие групп и отдельные подключения Python, метрик, LISTEN и продлений аренды.
+Use PGHOST, PGDATABASE and a separate administrator role for psql. Assign qc_worker to the worker login and qc_watcher to the observer. Configure identity as described in the [README](../../README.md#control). Reserve connections for management, migration, overlapping groups, Python, metrics, LISTEN and lease renewal. Restrict port 8080 to monitoring.
 
-3. Поднимите первую группу и проверьте её healthcheck. В примере имена проектов разные. Первая активация также требует актуального поколения. Перед обновлением передайте новый QC_IMAGE, повторите миграцию для B с её QUEUECUMBER_BUILD.
+3. Start the first group and verify its health. Use distinct project names. Even initial activation needs the current generation. For upgrades supply a new QC_IMAGE and repeat migration with B's QUEUECUMBER_BUILD before bringing up B.
 
 ```sh
 QC_BUILD=a docker compose -p cloud-a -f deploy/compose.yaml up -d --wait
 QC_BUILD=b docker compose -p cloud-b -f deploy/compose.yaml up -d --wait
 ```
 
-4. Если миграция, прогрев или проверка совместимости B не прошли, сохраните A. При успешном прогреве примените команды из раздела 002 README, подставляя ожидаемое поколение и уникальный ключ операции. Переключение выполняется в PostgreSQL. Readiness сама по себе права на захват не даёт. Не удаляйте A до подтверждения `DRAINED` для всех сохранённых сессий. При прерывании сверьте журнал и повторите исходную команду с тем же ключом.
+4. Keep A if migration, warmup or compatibility checks fail. Otherwise use the [activation commands](../../README.md#002--processes-and-rolling-upgrades) with the expected generation and a unique operation key. PostgreSQL grants admission separately from readiness. Wait until all recorded A sessions report DRAINED before removal. After an interruption inspect the journal and retry the original command with the same key.
 
 ```sql
 select namespace, worker_group, build, generation from queuecumber.deployments;
@@ -45,28 +45,24 @@ select id, build, mode, ready, expires_at from queuecumber.worker_sessions order
 select run_id, step_id, build, lease_until from queuecumber.attempts where state='RUNNING';
 ```
 
-5. После завершения A удалите только проект cloud-a. Для отката снова прогрейте совместимый предыдущий образ в отдельной группе и выполните новую активацию с текущим поколением. Не уменьшайте номер поколения. При несовместимой истории оставьте B и подготовьте исправленную совместимую сборку. Не откатывайте БД ради смены кода.
+5. Remove only cloud-a after A finishes. To roll back, warm the previous compatible image in a separate group and activate it with the current generation. Never decrement the generation. If history is incompatible keep B and prepare a compatible fix. Never restore an older database to roll back code.
 
 ## Kubernetes
 
-Используйте изолированный namespace. Передайте через Secret worker-db переменные QUEUECUMBER_DSN и QUEUECUMBER_LISTEN_DSN рабочего логина. Мигратор с отдельным Secret запускается до воркеров той же командой, что в Compose. В `deploy/kubernetes/worker.yaml` установите образ и build. Создайте отдельные Job worker-a и worker-b. Для нескольких реплик задайте одинаковые parallelism и completions. Дождитесь готовности подов B, выполните ту же активацию через API и дождитесь DRAINED всех сессий A и Complete старой Job. До этого управляющий процесс не должен удалять Job или снижать parallelism. Не используйте замену работающей Job на месте. Для остановки после SIGTERM бюджет воркера составляет 50 с из 60 с площадки.
+Use an isolated namespace. Supply worker QUEUECUMBER_DSN and QUEUECUMBER_LISTEN_DSN through the worker-db Secret. Run the migrator first using a separate Secret and the same command as Compose. Set image and build in deploy/kubernetes/worker.yaml. Create separate worker-a and worker-b Jobs. Set parallelism and completions equally for multiple replicas. Wait for B readiness, activate via the API, then await DRAINED for all A sessions and Complete for the old Job. Until then keep the Job and its parallelism intact. Avoid in-place replacement. Allow 50 seconds for worker shutdown within the platform's 60-second SIGTERM budget.
 
-## Пробуждение
+## Waking idle workers
 
-Оставляйте минимум одну реплику без наблюдателя. Ноль для отдельного пула в QUEUECUMBER_POOLS включает запуск первого процесса по запросу живым супервизором. Перед активацией кандидат прогревает все маршруты. Запущенный локальный процесс остаётся до drain.
+Keep at least one replica unless an observer is active. Zero for a pool in QUEUECUMBER_POOLS tells a live supervisor to launch the first executor on demand. A candidate warms every route before activation. Local executors stay alive until drain.
 
-Для нуля контейнеров запустите на хосте под супервизором `python -m queuecumber.watcher cloud-b` с переменными Compose, QC_BUILD=b и WATCH_DSN. Перед снятием последней реплики выполните `python -m queuecumber.watcher cloud-b --check-minimum 0`. Проверка отклонит отсутствие свежей регистрации наблюдателя. Применяйте обычный drain и повторно проверьте регистрацию перед удалением. Наблюдатель умеет запускать только сервис worker из deploy/compose.yaml. При смене образа используйте новое имя проекта.
+To scale to zero containers, supervise `python -m queuecumber.watcher cloud-b` on the host with Compose variables, QC_BUILD=b and WATCH_DSN. Before removing the last replica run `python -m queuecumber.watcher cloud-b --check-minimum 0`. It rejects missing or stale watcher registration. Drain normally and recheck registration before removal. The watcher can launch only the worker service in deploy/compose.yaml. Use a fresh project name for each image.
 
-Для Kubernetes при наличии KEDA используйте `deploy/kubernetes/demand.yaml` и Secret watcher-db с ключом WATCH_DSN. Согласуйте build в SQL, контейнере и имени ScaledJob. Проверьте готовность триггера и видимость внешней метрики до снятия прогретой Job. Завершайте работающие Job через drain. В обоих примерах используется очередь default. При недоступной метрике сохраните прогретую группу.
+For Kubernetes with KEDA use deploy/kubernetes/demand.yaml and the watcher-db Secret with WATCH_DSN. Match the build in SQL, container and ScaledJob name. Verify trigger readiness and external metric visibility before removing the warm Job. Drain running Jobs. Both examples use the default queue. Retain the warm group if the metric is unavailable.
 
-## Проверка образов
+## Image checks
 
-`python tools/supply.py` выводит перечень компонентов с закреплёнными версиями.
-`python tools/supply.py --images` перечисляет цели Trivy. В них входят образ
-Queuecumber и базовые образы Rust и Python из Dockerfile. Внешние PostgreSQL
-и PgBouncer остаются в перечне и в интеграционных тестах. За обновление этих
-сервисов и проверку их пакетов отвечает оператор инфраструктуры.
+`python tools/supply.py` lists pinned components. The --images option lists Trivy targets including Queuecumber and the Rust and Python base images. External PostgreSQL and PgBouncer stay in inventory and integration tests. Their infrastructure operator owns updates and package scans.
 
-## Отключение уязвимого маршрута
+## Disabling a vulnerable route
 
-Остановите новые запросы на прокси и отзовите разрешение запуска для затронутого workflow. Приостановите связанные расписания, relay и наблюдатели. Если безопасный образ готов, переключите допуск и дождитесь drain. Иначе выполните drain всех обслуживающих сессий, запретите их автоматический перезапуск, проверьте отсутствие новых попыток. Для отключённого UI отзовите сессии, закройте маршрут и временно снимите QUEUECUMBER_UI_DIR. Зафиксируйте компонент, digest, версию исправления и интервал риска. Возобновляйте приём после проверки исправленного состава, прав, изоляции и открытых историй.
+Stop new proxy requests and revoke start permission for the workflow. Pause its schedules, relay and watchers. If a safe image is ready, switch admission and wait for drain. Otherwise drain every serving session, prevent automatic restarts and verify that no new attempts start. For a disabled UI revoke sessions, close the route and temporarily unset QUEUECUMBER_UI_DIR. Record the component, digest, fixed version and exposure window. Reopen only after verifying the patched inventory, permissions, isolation and open histories.

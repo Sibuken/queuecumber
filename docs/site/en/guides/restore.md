@@ -66,4 +66,4 @@ Each command prints its own report directory. The logical drill compares table c
 
 The drill compares every Queuecumber table at the pause and again after recovery. In a separate transaction it expires an uncertain operation's lease and runs two recovery passes. Expect one attempt, one review event and zero ready commands in `simulated_expiry`. The transaction rolls back. The temporary backup and WAL are deleted when the drill exits. Test access to your production backup storage separately.
 
-[Русская версия](../../ru/guides/restore.md)
+[Russian edition](../../ru/guides/restore.md)

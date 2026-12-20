@@ -18,3 +18,4 @@ dist/
 docs/node_modules/
 
 examples/.venv/
+/spec/

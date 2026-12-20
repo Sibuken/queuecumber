@@ -56,7 +56,7 @@ def browser():
             value
             for value in __import__("re").findall(
                 "x-permission: ([a-z.]+)",
-                Path("spec/contracts/openapi.yaml").read_text(),
+                Path("contracts/openapi.yaml").read_text(),
             )
         }
         | {"traces.read"}

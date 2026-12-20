@@ -17,7 +17,7 @@ from examples.lab.fakecloud import FakeCloud
 from examples.snapshot import SnapshotRequest, app, prepare_snapshot, recover, review
 from queuecumber import Client
 
-fixture = json.loads(Path("spec/acceptance/snapshot.json").read_text())
+fixture = json.loads(Path("tests/recovery/snapshot.json").read_text())
 dsn = os.environ["QUEUECUMBER_LISTEN_DSN"]
 cloud = FakeCloud()
 

@@ -1,25 +1,25 @@
-# 004 · Координация планировщиков в PostgreSQL
+# 004 · Coordinating schedulers in PostgreSQL
 
-Принято 20.12.2026 для доверенного профиля PostgreSQL 15.
+Accepted for the trusted PostgreSQL 15 profile on December 20, 2026.
 
-## Маршруты и справедливость
+## Routes and fairness
 
-Постоянное представление маршрутов строится из каталога регистраций. Сессия обслуживает одну очередь и публикует временную доступность пулов. Конкретный обработчик, версия и политика входят в идентификатор регистрации. Поддерживается одна регистрация на имя. При несовместимом изменении нужен новый идентификатор обработчика. Перед активацией проверяется готовность совместимых сессий на каждом маршруте.
+Persistent routes come from the registration catalog. Each session serves one queue and advertises temporary pool availability. Handler, version and policy determine registration identity. Give incompatible handlers a new name. Activation requires ready compatible sessions for every route.
 
-Вместо независимых локальных счётчиков используется курсор на пространство, очередь и пул. PostgreSQL хранит позицию в цикле из двенадцати стартов и последний ключ каждого класса. Позиция изменяется только при выдаче. Готовые команды одного ключа упорядочены по сроку и ID. Другая реплика пропускает заблокированную строку курсора и пробует снова при следующей проверке. Для каждой позиции рассматриваются до 32 кандидатов на класс. При высокой конкуренции нужно измерить задержку на строке курсора и стоимость поиска до изменения размера порции. Пропорции характеризуют число стартов, длительность обработчиков может различаться.
+A database cursor per namespace, queue and pool stores the position in a twelve-start cycle and the last key in each class. Only dispatch advances it. Sort ready commands for one key by due time and ID. Replicas skip locked cursors until the next scan. Examine up to 32 candidates per class and position. Measure contention and search cost before changing batch size. Weights govern start counts. Handler durations can differ.
 
-Прямые селекторы вида `lambda x: x` и `lambda x: x.project.id` преобразуются в путь к полю JSON при регистрации. Используйте отдельное строковое поле для вычисляемого ключа. Так БД извлекает ключ при создании команды без исполнения пользовательского кода внутри транзакции. Область квоты включает namespace, имя лимита и ключ. Для взаимного исключения достаточно namespace и явного ключа. При конфликте REJECT внешняя постановка отклоняется, дочерняя позиция завершается с RESOURCE_CONFLICT, у расписания увеличивается число пропусков. Занятое место группы и распределённый резерв возвращаются однократно. Для ожидающих ветвей хранится признак фактического входа в окно. Ранний отказ вне окна не освобождает чужое место.
+Registration turns selectors like `lambda x: x` and `lambda x: x.project.id` into JSON paths. Supply computed keys as dedicated string fields so transactions can extract them without executing user code. Quotas use namespace, limit name and key. Mutual exclusion uses namespace and explicit key. REJECT refuses external submissions, reports RESOURCE_CONFLICT to child positions and increments skipped ticks for schedules. Return group slots and distributed reservations once. Track actual admission so that an early failure outside the window cannot release someone else's slot.
 
-## Частота
+## Rate limits
 
-Общий token bucket использует часы БД и строку по пространству, политике и ключу. Допуск перед запуском и запись попытки фиксируются вместе. Запрос из Python получает собственный ID корреляции. Сохранённая пара политики и ключа защищает от подмены даже во время ожидания. Получив время следующей проверки, Python освобождает канал управления на период ожидания. Транзакция закрыта, попытка и слот остаются заняты. Повтор после обрыва использует тот же ID. По истечении времени попытки внешние эффекты требуют обычной сверки. Допуск при потере процесса не возвращается. Конфигурация зарегистрированной политики неизменна, изменение требует нового имени.
+A shared token bucket uses database time and one row per namespace, policy and key. Commit admission with the attempt. Each Python request gets a correlation ID. Bind the policy and key even while waiting. After learning the next check time, Python releases the control channel and closes the transaction while retaining the attempt and slot. Reuse the ID after disconnection. Reconcile timed-out effects normally. Lost processes do not refund admissions. New policy settings require a new name.
 
-## Календарь
+## Calendar
 
-Стабильное имя расписания закреплено за владельцем. Определения из кода сохраняются по сборке. Пауза не зависит от версии. Снятие паузы пропускает истекшие за паузу моменты. Воркер захватывает до 16 строк расписаний через SKIP LOCKED и продвигает курсор в транзакции с созданием запуска и записью уникальной пары имени и времени UTC. При занятости по умолчанию сохраняется только последний момент. Срок очереди отсчитывается от фактической доступности.
+Each stable schedule name has one owner. Code definitions are versioned by build. Pauses survive version changes. Resuming skips ticks missed during the pause. Claim at most 16 rows using SKIP LOCKED. Advance the cursor, create the run and record a unique schedule name and UTC instant together. By default retain only the latest pending instant during overlap. Queue time starts at actual eligibility.
 
-Используется пятикомпонентный числовой cron со списками, диапазонами и шагами. Воскресенье кодируется 0 или 7. Если ограничены оба поля дня, достаточно совпадения одного из них. Проверяются реальные моменты UTC в зоне IANA. Несуществующее время пропускается, повторяющееся даёт две позиции. Поиск ограничен восемью годами. Для частого cron после длительного простоя стоимость подсчёта пропусков растёт с их числом. Для фиксированного периода используется арифметика интервалов. Стратегия SKIP допускает задержку планировщика менее секунды. COALESCE выбирает последний момент. CATCH_UP выбирает от 1 до 100 последних моментов и обрабатывает их по возрастанию. Политики пересечения LATEST, SKIP и PARALLEL применяются после отбора пропусков.
+Five-field numeric cron supports lists, ranges and steps. Sunday is 0 or 7. When both day fields are constrained, either may match. Evaluate real UTC instants in the IANA zone. Skip nonexistent times and emit two positions for repeated times. Search at most eight years. Counting missed cron ticks grows with their number. Fixed periods use interval arithmetic. SKIP tolerates less than one second of scheduler delay. COALESCE selects the latest tick. CATCH_UP takes the latest 1–100 ticks in chronological order. Apply LATEST, SKIP or PARALLEL overlap afterward.
 
-## Совместимость и откат
+## Compatibility and rollback
 
-Миграции выполняются целиком под общей блокировкой. Старые определения без настроек получают default, normal и прежнюю версию. Перед включением новых маршрутов и запросов PermitRequest обновите все обслуживающие их воркеры. Для отката приостановите расписания, остановите новые постановки, дождитесь завершения активных попыток и сохраните открытые сверки. Возврат к прежней сборке допустим только при совместимости её каталога с открытыми историями. Таблицы позиций, резервов, разрешений и истории сохраняются. Нагрузочные испытания и сетевой API управления относятся к последующим этапам.
+Migrate under a common lock. Older definitions inherit default, normal and their prior version. Upgrade workers before enabling new routes and PermitRequest. To roll back, pause schedules, stop new starts, drain attempts and preserve unresolved reviews. Restore a build compatible with all open histories. Keep schedule positions, reservations, admissions and history.

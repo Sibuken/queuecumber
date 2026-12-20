@@ -1,0 +1,50 @@
+"""Seed the disposable warehouse database and verify each workload."""
+
+import os
+
+import psycopg
+
+from examples.application import client
+from examples.workloads.cpu_bound import BAR_MM, plan
+from examples.workloads.io_bound import backlog
+from examples.workloads.mixed import propose
+
+
+def seed() -> None:
+    with psycopg.connect(os.environ["QUEUECUMBER_OUTBOX_DSN"]) as db:
+        db.execute("""create table cut_requests (
+            id serial primary key, warehouse text, grade text,
+            length_mm integer check (length_mm > 0), pending boolean)""")
+        db.execute("""insert into cut_requests(warehouse,grade,length_mm,pending) values
+            ('east','S235',8100,true), ('east','S235',7200,true),
+            ('west','S235',4800,true), ('west','S355',3900,true),
+            ('east','S235',3900,false)""")
+
+
+async def run(mode: str) -> None:
+    if mode != "cpu":
+        seed()
+    async with client() as sdk:
+        if mode in ("io", "check"):
+            stock = await sdk.start(backlog, "S235")
+            lengths = await stock.result(timeout=20)
+            assert lengths == [8100, 7200, 4800]
+            print("Pending S235 cuts (mm):", lengths)
+        if mode in ("cpu", "check"):
+            offline = await sdk.start(plan, [8100, 7200, 4800])
+            cuts = await offline.result(timeout=20)
+            assert cuts == [7200, 4800]
+            print("Offline plan (mm):", cuts)
+        if mode in ("mixed", "check"):
+            live = await sdk.start(propose, "S235")
+            cuts = await live.result(timeout=20)
+            assert cuts == [7200, 4800]
+            print("Live plan (mm):", cuts, "Unused (mm):", BAR_MM - sum(cuts))
+            with psycopg.connect(os.environ["QUEUECUMBER_DSN"]) as db:
+                rows = db.execute(
+                    """select distinct step_id, pool from queuecumber.commands
+                    where run_id=%s and step_id <> '' order by step_id""",
+                    (live.run_id,),
+                ).fetchall()
+                assert rows == [("s1", "async_io"), ("s2", "isolated")], rows
+                print("Recorded steps:", rows)

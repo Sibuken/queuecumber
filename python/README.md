@@ -38,4 +38,4 @@ python -m queuecumber.outbox status
 
 Use `queuecumber.outbox.enqueue` inside the same SQLAlchemy transaction as the business change. Run the relay separately with access to both databases. Review [transaction boundaries](https://sibuken.github.io/queuecumber/en/guides/start.html) and [retry safety](https://sibuken.github.io/queuecumber/en/guides/recovery.html) before sending external requests.
 
-[English documentation](https://sibuken.github.io/queuecumber/en/) · [Документация на русском](https://sibuken.github.io/queuecumber/ru/)
+[English documentation](https://sibuken.github.io/queuecumber/en/) · [Russian documentation](https://sibuken.github.io/queuecumber/ru/)

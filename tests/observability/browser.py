@@ -26,7 +26,7 @@ class Relay(socketserver.BaseRequestHandler):
 
 
 def seed(db):
-    spec = yaml.safe_load(Path("spec/contracts/openapi.yaml").read_text())
+    spec = yaml.safe_load(Path("contracts/openapi.yaml").read_text())
     perms = sorted(
         {
             op["x-permission"]
@@ -89,7 +89,7 @@ def seed(db):
         )
         for step, label, bars in [
             ("A", malicious, [(0, 2), (5, 7)]),
-            ("B", "Сеть", [(1, 6)]),
+            ("B", "Network", [(1, 6)]),
         ]:
             db.execute(
                 "insert into steps(run_id,step_id,handler,state) values(%s,%s,'vm','DONE')",

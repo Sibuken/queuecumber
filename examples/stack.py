@@ -142,7 +142,10 @@ async def check_orders(url: str) -> None:
     async with client() as sdk:
         run = await sdk.get_run(row["run_id"])
         assert await run.result(timeout=15) == "BOX-17: 2 box(es)"
-    print(fulfill.name, row)
+    async with httpx.AsyncClient(base_url=url, trust_env=False) as http:
+        completed = (await http.get("/orders/BOX-17")).raise_for_status().json()
+        assert completed["boxes"] == 2 and completed["run_id"] == row["run_id"]
+    print(fulfill.name, completed)
 
 
 def sample(module: str, expected: str) -> None:
@@ -157,7 +160,18 @@ def sample(module: str, expected: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "demo", choices=["check", "orders", "retry", "approval", "migrate", "bench"]
+        "demo",
+        choices=[
+            "io",
+            "cpu",
+            "mixed",
+            "check",
+            "orders",
+            "retry",
+            "approval",
+            "migrate",
+            "bench",
+        ],
     )
     parser.add_argument("--count", type=int, default=30)
     parser.add_argument("--concurrency", type=int, default=1)
@@ -192,6 +206,8 @@ def main() -> None:
     services = ["worker"]
     if orders:
         services.append("relay")
+    elif args.demo in ("io", "mixed"):
+        services.append("orders")
     if compare:
         services.append("prefect-db")
     with (log / "compose.log").open("w") as output, ExitStack() as stack:
@@ -224,8 +240,13 @@ def main() -> None:
         ]:
             if check or args.demo == name:
                 sample("hello." + name, result)
-        if orders:
+        if orders or args.demo in ("io", "mixed"):
             os.environ["QUEUECUMBER_OUTBOX_DSN"] = dsn("orders")
+        if check or args.demo in ("io", "cpu", "mixed"):
+            from examples.workloads.demo import run
+
+            asyncio.run(run(args.demo))
+        if orders:
             with api(log, "fastapi_sqlalchemy") as url:
                 if check:
                     asyncio.run(check_orders(url))

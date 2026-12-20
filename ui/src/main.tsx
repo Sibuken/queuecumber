@@ -25,12 +25,12 @@ const meta = (key: string) =>
   document.querySelector<HTMLMetaElement>('meta[name="qc-' + key + '"]')!
     .content;
 const pages = [
-  "Запуски",
-  "Каталог",
-  "Внимание",
-  "Расписания",
-  "Инфраструктура",
-  "Аудит",
+  "Runs",
+  "Catalog",
+  "Attention",
+  "Schedules",
+  "Infrastructure",
+  "Audit",
 ];
 const icons = ["▤", "⊞", "△", "◷", "⬡", "☷"];
 function Brand() {
@@ -81,7 +81,7 @@ function App() {
       fail("");
       await load();
     } catch {
-      fail("Код недействителен или срок истёк");
+      fail("Invalid or expired code");
     }
   }
   return (
@@ -97,7 +97,7 @@ function App() {
         data-theme={dark ? "dark" : "light"}
       >
         {user === undefined ? (
-          "Подключение…"
+          "Connecting…"
         ) : !user ? (
           <div className={s.login}>
             <form
@@ -107,12 +107,12 @@ function App() {
               }}
             >
               <Brand />
-              <h1>Вход в панель</h1>
+              <h1>Sign in to the dashboard</h1>
               <label>
-                Одноразовый код
+                One-time code
                 <input name="code" type="password" autoComplete="off" />
               </label>
-              <button className={s.primary}>Войти</button>
+              <button className={s.primary}>Sign in</button>
               {error && <p role="alert">{error}</p>}
             </form>
           </div>
@@ -150,7 +150,7 @@ function Shell({
   if (!scope)
     return (
       <section>
-        Нет доступных проектов <button onClick={logout}>Выйти</button>
+        No available projects <button onClick={logout}>Sign out</button>
       </section>
     );
   return (
@@ -160,7 +160,7 @@ function Shell({
       top={
         <>
           <select
-            aria-label="Область"
+            aria-label="Scope"
             value={index}
             onChange={(e) => select(+e.target.value)}
           >
@@ -171,11 +171,11 @@ function Shell({
             ))}
           </select>
           <span className={s.grow} />
-          <button onClick={theme} aria-label="Тема">
+          <button onClick={theme} aria-label="Theme">
             ◐
           </button>
           <strong>{user.subject}</strong>
-          <button onClick={logout}>Выйти</button>
+          <button onClick={logout}>Sign out</button>
         </>
       }
     />
@@ -304,7 +304,7 @@ function Workspace({
       <div className={s.layout}>
         <aside>
           <Brand />
-          <small>РАБОЧАЯ ОБЛАСТЬ</small>
+          <small>WORKSPACE</small>
           {pages.map((name, i) => (
             <UnstyledButton
               key={name}
@@ -326,10 +326,10 @@ function Workspace({
                 <small>
                   {scope.cluster}　 /　 {scope.tenant}
                 </small>
-                <h1>{run ? "Карточка запуска" : pages[page]}</h1>
+                <h1>{run ? "Run details" : pages[page]}</h1>
               </div>
               <div className={s.sync} data-off={stale}>
-                {stale ? "Нет связи · действия отключены" : "На связи"} ·{" "}
+                {stale ? "Offline · actions disabled" : "Online"} ·{" "}
                 {date(sync)}
               </div>
             </div>
@@ -405,20 +405,20 @@ function Runs({
               aria-pressed={!flat}
               onClick={() => change({ ...prefs, flat: false })}
             >
-              Заявки
+              Requests
             </button>
             <button
               aria-pressed={flat}
               onClick={() => change({ ...prefs, flat: true })}
             >
-              Плоский список
+              Flat list
             </button>
           </div>
           <button
             aria-pressed={errors}
             onClick={() => change({ ...prefs, errors: !errors })}
           >
-            С ошибками
+            Failed
           </button>
           <form
             onSubmit={(e) => {
@@ -439,11 +439,11 @@ function Runs({
           >
             <input
               name="workflow"
-              placeholder="Имя workflow"
+              placeholder="Name workflow"
               aria-label="Workflow"
             />
-            <select name="state" aria-label="Состояние">
-              <option value="">Все состояния</option>
+            <select name="state" aria-label="Status">
+              <option value="">All statuses</option>
               {"RUNNING QUEUED WAITING NEEDS_REVIEW FAILED SUCCEEDED CANCELLED TIMED_OUT NON_DETERMINISTIC CANCELLING"
                 .split(" ")
                 .map((v) => (
@@ -451,37 +451,37 @@ function Runs({
                 ))}
             </select>
             <details>
-              <summary>Период</summary>
+              <summary>Period</summary>
               <div>
                 <label>
-                  С<input name="since" type="datetime-local" />
+                  From<input name="since" type="datetime-local" />
                 </label>
                 <label>
-                  До
+                  Until
                   <input name="until" type="datetime-local" />
                 </label>
               </div>
             </details>
-            <button>Применить</button>
+            <button>Apply</button>
           </form>
         </div>
       )}
       <section className={parent ? s.nested : ""}>
         {!data ? (
-          <p>{error || "Загрузка…"}</p>
+          <p>{error || "Loading…"}</p>
         ) : data.items.length === 0 ? (
-          <p>Нет запусков по выбранным условиям</p>
+          <p>No runs match the selected filters</p>
         ) : (
           <div className={s.scroll}>
             <table>
               <thead>
                 <tr>
-                  <th>Workflow и ID</th>
-                  <th>Состояние</th>
-                  <th>Очередь</th>
-                  <th>Начало</th>
-                  <th>Длительность</th>
-                  <th>Ресурсы</th>
+                  <th>Workflow and ID</th>
+                  <th>Status</th>
+                  <th>Queue</th>
+                  <th>Start</th>
+                  <th>Duration</th>
+                  <th>Resources</th>
                 </tr>
               </thead>
               {data.items.map((r) => (
@@ -492,7 +492,7 @@ function Runs({
                         {!!Object.keys(r.summary).length && (
                           <button
                             aria-label={
-                              expanded === r.run_id ? "Свернуть" : "Раскрыть"
+                              expanded === r.run_id ? "Collapse" : "Expand"
                             }
                             onClick={() =>
                               expand(expanded === r.run_id ? "" : r.run_id)
@@ -503,7 +503,7 @@ function Runs({
                         )}
                         <button
                           className={s.link}
-                          aria-label="Открыть"
+                          aria-label="Open"
                           onClick={() => nav.open(r.run_id)}
                         >
                           {r.workflow}
@@ -566,11 +566,11 @@ function Counts({ run }: { run: Run }) {
 function Card({ id }: { id: string }) {
   const nav = useNav(),
     path = "runs/" + id;
-  const [tab, select] = useState("Граф");
+  const [tab, select] = useState("Graph");
   const { data: r, error } = useRead<Run>(path);
   return (
     <>
-      <button onClick={() => nav.open("")}>← Все запуски</button>
+      <button onClick={() => nav.open("")}>← All runs</button>
       {r ? (
         <>
           <section className={s.card}>
@@ -581,28 +581,28 @@ function Card({ id }: { id: string }) {
             </div>
             <code>{id}</code>
             <p>
-              Ревизия {r.revision} · {r.queue} · {date(r.started_at)}{" "}
-              {r.wait_reason} {r.next_wake_at && " до " + date(r.next_wake_at)}
+              Revision {r.revision} · {r.queue} · {date(r.started_at)}{" "}
+              {r.wait_reason} {r.next_wake_at && " until " + date(r.next_wake_at)}
             </p>
             {r.parent_run_id && (
               <button onClick={() => nav.open(r.parent_run_id!)}>
-                К родителю
+                Go to parent
               </button>
             )}
             {r.source_run && (
               <button onClick={() => nav.open(r.source_run!)}>
-                Исходная заявка
+                Original request
               </button>
             )}
             <RunControls run={r} />
           </section>
           <div className={s.row}>
             {[
-              "Граф",
-              "История",
-              "Дети",
-              ...(nav.rights.includes("inputs.read") ? ["Вход"] : []),
-              ...(nav.rights.includes("results.read") ? ["Результат"] : []),
+              "Graph",
+              "History",
+              "Children",
+              ...(nav.rights.includes("inputs.read") ? ["Input"] : []),
+              ...(nav.rights.includes("results.read") ? ["Result"] : []),
             ].map((t) => (
               <button
                 key={t}
@@ -613,11 +613,11 @@ function Card({ id }: { id: string }) {
               </button>
             ))}
           </div>
-          {tab === "Граф" ? (
-            <Suspense fallback="Загрузка графа…">
+          {tab === "Graph" ? (
+            <Suspense fallback="Loading graph…">
               <Timeline run={r} />
             </Suspense>
-          ) : tab === "Дети" ? (
+          ) : tab === "Children" ? (
             <Runs parent={id} />
           ) : (
             <Detail
@@ -625,9 +625,9 @@ function Card({ id }: { id: string }) {
               path={
                 path +
                 "/" +
-                (tab === "История"
+                (tab === "History"
                   ? "history"
-                  : tab === "Вход"
+                  : tab === "Input"
                     ? "input"
                     : "result")
               }
@@ -635,7 +635,7 @@ function Card({ id }: { id: string }) {
           )}
         </>
       ) : (
-        <p>{error || "Загрузка…"}</p>
+        <p>{error || "Loading…"}</p>
       )}
     </>
   );
@@ -657,7 +657,7 @@ function Detail({ path }: { path: string }) {
               <code>{String(item.attempt_id || "")}</code>
             </p>
           )) || <pre>{JSON.stringify(data.value, null, 2)}</pre>
-        : error || "Загрузка…"}
+        : error || "Loading…"}
       <Paging
         next={data?.next_cursor}
         go={(c) => set([...stack, c])}

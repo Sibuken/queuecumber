@@ -54,7 +54,7 @@ def render(folder, series):
 
 
 def test_ac706_raw(tmp_path, series):
-    assert "Сверено запусков 2" in render(tmp_path, series)[0]
+    assert "Verified runs 2" in render(tmp_path, series)[0]
     series["profiles"][0]["ms"]["sdk_python"]["p99"] = 50
     with pytest.raises(ValueError, match="sdk_python.*p99"):
         render(tmp_path, series)
@@ -103,7 +103,7 @@ def test_ac706_snapshot(tmp_path, series):
         for rid in ("a", "b", "probe"):
             for event in ("WorkflowStarted", "WorkflowSucceeded"):
                 writer.writerow([rid, json.dumps(dict(event=event))])
-    assert "Подтверждено по снимку БД 3" in render(tmp_path, series)[0]
+    assert "Verified against the database snapshot 3" in render(tmp_path, series)[0]
     series["samples"][0][1][0][0] = "replacement"
     with pytest.raises(ValueError, match="runs.csv"):
         render(tmp_path, series)
@@ -141,6 +141,6 @@ def test_ac706_minute_gaps_and_duplicates(tmp_path):
         )
 
     _, missing = render(tmp_path, dict(resources=[sample(t) for t in (0, 61, 181)]))
-    assert any("Пропущены минуты 2" in line for line in missing)
-    with pytest.raises(ValueError, match="Повтор минуты"):
+    assert any("Missing minutes 2" in line for line in missing)
+    with pytest.raises(ValueError, match="Duplicate minute"):
         render(tmp_path, dict(resources=[sample(t) for t in (0, 61, 62, 181)]))

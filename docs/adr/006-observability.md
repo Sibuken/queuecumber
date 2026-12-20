@@ -1,11 +1,11 @@
-# 006 · Диагностика и поставка панели
+# 006 · Diagnostics and dashboard delivery
 
-Принято 20.12.2026.
+Accepted on December 20, 2026.
 
-Синхронная отправка логов и трасс делает время выполнения зависимым от доступности сборщика. Исполнитель использует отдельные ограниченные очереди, сообщает о потерях и связывает сообщения с попыткой через контекст вызова. Снимки метрик и пакетная очистка используют отдельное соединение с PostgreSQL. Источником интервалов служат сохранённые события и попытки. Потеря телеметрии не меняет исход запуска.
+Synchronous export ties execution time to collector availability. Executors use separate bounded queues, report drops and correlate messages with attempts through call context. Metrics and batched cleanup use a separate PostgreSQL connection. Derive intervals from recorded events and attempts. Telemetry loss cannot change run outcomes.
 
-Включение панели в бинарный файл потребовало бы замены процесса при исправлении интерфейса. Сервер читает комплект по указателю current, проверяет манифест и файлы, выдаёт панель и API с одного origin. Доверенный хеш передаётся установщику независимо от комплекта. При критическом обновлении оператор отзывает все сессии.
+Bundling assets in the binary would require process replacement for UI fixes. The server follows the current pointer, verifies the manifest and files and serves UI and API on one origin. Supply the installer with a trusted hash independently. Revoke all sessions for critical updates.
 
-Пересмотрим размер буферов и способ хранения при устойчивом росте потерь, задержки очистки или нагрузки на PostgreSQL. Если появится требование гарантированной доставки диагностических сообщений, понадобится долговечная очередь.
+Revisit buffering and storage after sustained increases in drops, cleanup latency or database load. Guaranteed diagnostic delivery would require a durable queue.
 
-Для отката повторно установите предыдущий совместимый комплект по проверенному хешу. Исключите версии с известной критической уязвимостью. При отсутствии безопасной версии отключите QUEUECUMBER_UI_DIR и перезапустите API. Экспорт трасс отключается удалением OTEL_EXPORTER_OTLP_TRACES_ENDPOINT при перезапуске исполнителя. Отзыв сессий и удаление истории необратимы.
+To roll back, reinstall a compatible safe bundle by verified hash. If no version is safe, unset QUEUECUMBER_UI_DIR and restart the API. Remove OTEL_EXPORTER_OTLP_TRACES_ENDPOINT and restart the executor to disable tracing. Session revocation and history deletion are irreversible.

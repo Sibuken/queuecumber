@@ -27,7 +27,7 @@ RELEASE_TESTS = (
 )
 LABS = {*MEASUREMENTS, *RELEASE_TESTS}
 CHECKS = (
-    "specs",
+    "contracts",
     "test-supply",
     "soak",
     "bench",
@@ -60,8 +60,8 @@ def main() -> int:
     code = 0
     for target in CHECKS:
         command = (
-            [sys.executable, "spec/tools/check_specs.py"]
-            if target == "specs"
+            [sys.executable, "tools/check_contracts.py"]
+            if target == "contracts"
             else ["make", target]
         )
         env = os.environ.copy()
@@ -91,12 +91,12 @@ def main() -> int:
         report, missing = summarize(paths)
         absent = [name for name in MEASUREMENTS if not (root / name).is_dir()]
         if absent:
-            report += "\n\nНет каталогов измерений — " + ", ".join(absent)
+            report += "\n\nMissing measurement directories — " + ", ".join(absent)
         if not code and (missing or absent):
             status = "incomplete"
             code = 1
     except (ValueError, KeyError, TypeError, IndexError, OSError) as exc:
-        report = f"Ошибка сверки данных — {exc}"
+        report = f"Data verification failed — {exc}"
         code = code or 2
         status = "failed"
     journal.update(status=status, finished=now(), exit_code=code)
@@ -106,9 +106,9 @@ def main() -> int:
     )
     summary = f"""# verify-007 · {status}
 
-Успешных шагов {sum(step["exit_code"] == 0 for step in steps)} из {len(CHECKS)}. Код завершения {code}.
+Successful steps {sum(step["exit_code"] == 0 for step in steps)} of {len(CHECKS)}. Exit code {code}.
 
-Шаг | Начало UTC | Конец UTC | Код
+Step | Start UTC | End UTC | Code
 ---|---|---|---:
 {table}
 

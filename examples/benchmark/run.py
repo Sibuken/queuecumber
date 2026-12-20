@@ -31,11 +31,24 @@ def clock() -> tuple[int, int, str]:
         return (*min(probes), db.info.parameter_status("server_version") or "unknown")
 
 
+def revision() -> tuple[str | None, bool | None]:
+    """Source archives may lack both a Git checkout and the Git executable."""
+    if not Path(".git").exists():
+        return None, None
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True)
+        status = subprocess.check_output(["git", "status", "--short"])
+    except FileNotFoundError, subprocess.CalledProcessError:
+        return None, None
+    return commit.strip(), bool(status)
+
+
 async def measure(
     url: str, folder: Path, count: int, concurrency: int, delay_ms: int
 ) -> None:
     engines = ["direct", "prefect", "queuecumber"]
     uncertainty, offset, pg = clock()
+    commit, dirty = revision()
     config = dict(
         count=count,
         concurrency=concurrency,
@@ -52,8 +65,8 @@ async def measure(
             p: version(p)
             for p in ("fastapi", "prefect", "queuecumber", "sqlalchemy", "uvicorn")
         },
-        commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-        dirty=bool(subprocess.check_output(["git", "status", "--short"])),
+        commit=commit,
+        dirty=dirty,
         docker_offset_ns=offset,
         clock_error_ns=uncertainty,
     )

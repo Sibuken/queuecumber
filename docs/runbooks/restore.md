@@ -1,8 +1,8 @@
-# Резервное копирование и восстановление
+# Backup and recovery
 
-1. Фиксируйте UTC, версию схемы, digest образов и позицию WAL. Настройте архивирование WAL и периодические полные копии для восстановления на момент времени. Для логической копии отдельной базы используйте `pg_dump -Fc -f backup.dump` под учётной записью резервирования. Храните копии с ограниченным доступом вне рабочего диска. Отдельно сохраните роли и настройки. Испытание test-faults проверяет логическую копию одной БД.
-2. Перед восстановлением остановите приём запросов, relay, расписания и автоматическое пробуждение. Закройте доступ воркеров к БД и исходящим сервисам. Сохраните журнал принятых команд, открытые запуски, версии и данные провайдера независимо от повреждённой БД. Зафиксируйте интервал от точки копии или последнего восстановленного WAL до остановки приёма. Команды и эффекты этого интервала требуют сверки.
-3. Поднимите чистый PostgreSQL 15 без исходящего сетевого доступа и воркеров. Восстановите логическую копию через `pg_restore --exit-on-error --no-owner --no-acl -d restored backup.dump` или выполните восстановление по WAL до выбранной точки. Сравните идентификаторы запусков, ревизии, состояния и ключи. Никогда не подключайте одновременно оба журнала к одному провайдеру.
+1. Record UTC time, schema version, image digests and WAL position. Archive WAL and take regular full backups for point-in-time recovery. Keep backups off the original host and regularly test restoration.
+2. Stop intake, relay, schedules and automatic wakeup. Fence workers from the provider and database before restoring. Preserve independent evidence of accepted operations.
+3. Start a clean PostgreSQL 15 instance without outbound access or workers. Restore a logical copy using `pg_restore --exit-on-error --no-owner --no-acl -d restored backup.dump` or replay WAL to the chosen point. Compare run IDs, revisions, states and keys. Never connect both journals to one provider simultaneously.
 
 ```sql
 select namespace,tenant,workflow,key,run_id,expires_at from queuecumber.request_keys;
@@ -12,32 +12,30 @@ join queuecumber.steps s using(run_id,step_id)
 where a.state in ('RUNNING','LOST') or s.state='NEEDS_REVIEW';
 ```
 
-4. Сопоставьте ключи с бизнес-БД, подтверждениями клиента и независимым журналом провайдера. Пока остаются сомнительные операции, сохраняйте блокировку допуска. Для неизвестных результатов запросите сверку по effect_id. Документируйте решение оператора и подтверждающие данные. Не повторяйте неподтверждённое создание ресурса автоматически. Не продлевайте окно outbox вручную.
-5. Восстановите назначения ролей, смените секреты и отзовите прежние сессии. После подтверждения сверки направьте клиентов к одной БД, прогрейте совместимую группу, восстановите доступ к провайдеру и проверьте контрольную операцию. Затем включайте расписания, relay и пробуждение. Запишите фактическую потерю, время восстановления и причины каждого расхождения.
+4. Match keys against the business database, client receipts and independent provider records. Keep admission closed while any outcome remains uncertain. Reconcile by effect_id. Document operator decisions and evidence. Never automatically repeat unconfirmed creation or manually extend the outbox window.
+5. Restore grants, rotate secrets and revoke previous sessions. After reconciliation, point clients to one database, warm a compatible group, restore provider access and verify a control operation. Then resume schedules, relay and wakeup. Record actual data loss, recovery time and reasons for differences.
 
-## Тренировка на одноразовых базах
+## Logical restore drill
 
-Запустите `make test-restore` из корня проекта с Docker и окружением Python 3.14. Стенд создаёт две временные БД. Получатель работает с `--network none`, без воркеров и обращений к провайдеру. Дамп передаётся через память процесса. Контейнеры удаляются при выходе.
+Run `make test-restore` from the repository root with Docker and Python 3.14. The drill creates disposable databases and isolates the receiver with --network none.
 
-1. В исходной базе подготовлены три запуска. Один ждёт таймера, другой готов к выдаче, третий начал неидемпотентную операцию без зафиксированного ответа.
-2. В транзакции только для чтения с уровнем REPEATABLE READ стенд экспортирует снимок и собирает число строк и контрольную сумму содержимого каждой таблицы схемы `queuecumber`. Затем отдельное соединение принимает четвёртый запуск. `pg_dump --snapshot` читает исходный снимок, пока транзакция остаётся открытой.
-3. После `pg_restore --single-transaction` стенд сравнивает таблицы. Восстановлены три исходных запуска. Четвёртый попадает в перечень для сверки с источником.
-4. В отдельных транзакциях на копии стенд меняет историю, удаляет таймер, готовую команду и ключи повторного запроса. Для каждой пробы требуется расхождение в соответствующей таблице при неизменных запусках. После каждого опыта выполняется rollback.
-5. Имитация истечения аренды и два прохода восстановления должны оставить одну попытку, одно событие `NeedsReview` и ноль готовых команд для сомнительной операции. Изменения откатываются. Финальная сверка снова проверяет все таблицы.
+1. Prepare a waiting timer, a ready command and a non-idempotent attempt without a recorded outcome.
+2. Export a read-only REPEATABLE READ snapshot with row counts and checksums. Take a matching dump and accept a fourth run outside the snapshot.
+3. Restore with pg_restore --single-transaction. Compare tables and verify that the first three runs returned. Flag the fourth for reconciliation.
+4. In separate transactions on the copy, alter history and remove a timer, ready command and request keys. Verify detection for each change.
+5. Simulate lease expiry and run recovery twice. Expect one attempt, one NeedsReview event and no ready command to repeat the uncertain effect.
 
-В каталоге опыта сравните `backup-manifest.json` (поле `tables`) и `restore-manifest.json`. В `reconciliation.json` перечислены обнаруженные изменения, запуски после снимка и итог моделирования потери аренды. Значение `wal_observed` фиксирует наблюдавшуюся позицию WAL и не задаёт точку восстановления.
+Compare the tables in backup-manifest.json and restore-manifest.json. Inspect reconciliation.json for detected changes, post-snapshot runs and uncertain operations. The drill targets small test tables. Verify permissions, ownership, sequences and external effects separately.
 
-Проверка рассчитана на небольшую тестовую БД. Она охватывает содержимое таблиц. Права, владельцы, состояние последовательностей, резервирование внешних сервисов требуют отдельной проверки. Для рабочей БД не используйте команды имитации повреждений.
+## Point-in-time recovery with WAL
 
-## Восстановление по WAL на момент времени
+Run `make test-pitr` in the same environment. It creates a separate PostgreSQL 15 cluster and disposable Docker volume. Keep these settings isolated from production.
 
-Запустите `make test-pitr` с тем же окружением. Стенд создаёт отдельный кластер PostgreSQL 15 и временный том Docker. На рабочую БД эти настройки не распространяются.
+1. Enable WAL archiving, take a physical base backup with pg_basebackup and verify it with pg_verifybackup. Create the test runs after the backup.
+2. Record the server's UTC time after three runs and accept a fourth. Verify commit timestamps fall on the intended sides of the target.
+3. In a network-isolated container, copy data from the read-only volume, create recovery.signal and set restore_command, recovery_target_time and recovery_target_action=pause. Once paused, compare table contents and run IDs against the target state.
+4. Call pg_wal_replay_resume(), wait for recovery to finish, repeat reconciliation and verify expired-lease handling.
 
-1. Стенд включает архивирование WAL, делает физическую копию через `pg_basebackup` и проверяет её командой `pg_verifybackup`. Все тестовые запуски создаются уже после копирования.
-2. После трёх запусков стенд запоминает время сервера в UTC и принимает четвёртый запуск. Метки фиксации транзакций должны находиться по разные стороны выбранного момента. Стенд переключает сегмент WAL и ждёт появления полного сегмента с поздней записью в архиве.
-3. В контейнере без сети стенд копирует данные с подключённого только для чтения тома, создаёт `recovery.signal` и задаёт `restore_command`, `recovery_target_time` и `recovery_target_action=pause`. Дождавшись паузы, он сравнивает содержимое таблиц и идентификаторы запусков с состоянием на выбранный момент.
-4. После `pg_wal_replay_resume()` стенд дожидается выхода из восстановления и повторяет сверку. Затем проверяет реакцию на истечение аренды неидемпотентной операции. Она должна перейти в `NEEDS_REVIEW` без автоматического повторения.
+Inspect pitr.json in the printed report directory. The target field holds the recovery point, commits lists timestamps, retained lists restored runs and excluded identifies work for manual reconciliation. See commands.log for PostgreSQL's stopping point. Cleanup removes the test archive and volume. Store production archives independently and verify availability.
 
-В `reports/<имя стенда>/pitr.json` поле `target` задаёт момент восстановления, `commits` содержит время фиксации каждого запуска, `retained` перечисляет восстановленные запуски, а `excluded` указывает запуск для ручной сверки. В `commands.log` сохранены сообщения PostgreSQL о выборе точки остановки. Стенд удаляет том вместе с копией и архивом при выходе. Для рабочей системы храните архив независимо от исходного сервера и проверяйте его доступность отдельно.
-
-Подробнее в [руководстве PostgreSQL 15 по архивированию WAL](https://www.postgresql.org/docs/15/continuous-archiving.html) и [описании параметров точки восстановления](https://www.postgresql.org/docs/15/runtime-config-wal.html#RUNTIME-CONFIG-WAL-RECOVERY-TARGET).
+See [PostgreSQL 15 continuous archiving](https://www.postgresql.org/docs/15/continuous-archiving.html) and [recovery target parameters](https://www.postgresql.org/docs/15/runtime-config-wal.html#RUNTIME-CONFIG-WAL-RECOVERY-TARGET).

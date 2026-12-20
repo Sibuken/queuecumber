@@ -1,21 +1,17 @@
-# 005 · Управление и границы транзакции
+# 005 · Management transaction boundaries
 
-Принято 20.12.2026 для профиля PostgreSQL 15.
+Accepted for PostgreSQL 15 on December 20, 2026.
 
-## Решение
+Axum listens on loopback and limits request size, rate and concurrency. Rust handles SSE and one PostgreSQL listener per target. CLI commands use the same HTTP API. Embedded mode runs this server beside the supervisor on a separate port.
 
-Axum принимает запросы на loopback, ограничивает объём, частоту и число одновременных запросов. Rust обслуживает поток SSE и слушает PostgreSQL один раз на цель. Команды CLI обращаются к тому же HTTP API. Встроенный режим запускает тот же сервер рядом с супервизором, на отдельном порту.
+Each target has a sequential channel to a local Python process. Common operations use their own channel. Anonymous stdin and stdout pipes carry messages. Kill the process on channel failure so a delayed reply cannot reach another user. Python reads the image's OpenAPI and trusted application registry and uses SDK types. Client input never selects imports. Manual start handlers write only locally in the supplied transaction and must keep stdout clear.
 
-У каждой цели есть последовательный канал к локальному процессу Python. У общих операций есть собственный канал. Обмен идёт по анонимным каналам stdin и stdout. Обрыв обмена уничтожает процесс, чтобы исключить доставку запоздавшего ответа другому пользователю. Прикладной процесс читает OpenAPI из образа, использует доверенный реестр приложения и типы SDK. Ввод клиента не участвует в импорте кода. Прикладные обработчики ручного старта выполняют только локальные записи в переданной транзакции и не пишут в stdout.
+Replicas read sessions, grants and the last safe snapshot from QC_AUTH. Loss of that store closes management access. Intersect permissions with the server's cluster allowlist at admission. Already admitted transactions may finish after revocation. Commit receipt, audit and run change in the same database. Lease outbound deliveries after commit. Recipients deduplicate event_id.
 
-Реплики читают сессии, разрешения и последний безопасный снимок из QC_AUTH. Сбой этой базы закрывает управление. На каждую операцию права пересекаются со списком сервера для выбранного кластера. Проверка выполняется при допуске запроса. Уже допущенная транзакция может завершиться после отзыва. Квитанция и аудит сохраняются в той же БД, что и изменение запуска. Для внешней доставки процесс забирает запись с арендой после commit. Получатель должен дедуплицировать event_id.
+LISTEN signals a reread. A watch buffer coalesces changes. After reconnect or a revision gap send reset and a fresh snapshot. Contiguous detail revisions need only changed. A one-second check covers lost signals and revocation. Cache multi-cluster views per subject and scope. Refresh unchanged snapshot timestamps every five seconds.
 
-LISTEN сообщает о необходимости повторного чтения. Буфер watch объединяет сигналы. При смене подключения или пропуске ревизии выдаются reset и новый snapshot. Для карточки с последовательной ревизией достаточно changed. Проверка каждую секунду покрывает потерю сигнала и отзыв доступа. Страница нескольких кластеров сохраняется отдельно для каждого субъекта и области. Время последней копии при неизменных данных обновляется с интервалом пять секунд.
+## Alternatives and rollback
 
-## Альтернативы и пересмотр
+A separate command store would require coordination with engine commits. Reimplementing Python type checks in Rust would duplicate application rules. Sequential channels bound connection use but can delay reads. Aggregate waits accumulate across targets. Measure queueing and rereads before introducing a bounded pool with shared identical reads.
 
-Отдельный HTTP-сервис с собственным хранилищем команд потребовал бы согласовывать квитанцию и изменение движка. Дублирование правил Python в Rust потребовало бы второй реализации проверки прикладных типов. Последовательный канал упрощает изоляцию и ограничивает подключения, но очередь одного кластера может задерживать чтение. В агрегированной выборке время ожидания целей складывается. Измерить очередь и стоимость повторного чтения при нагрузке 007. При необходимости перейти на ограниченный пул обработчиков с объединением одинаковых выборок.
-
-## Откат
-
-Выключить UI и отправитель, убрать QUEUECUMBER_EMBED_UI. На время отката учитывать уже созданные события outbox и квитанции. Миграция 005 добавляет таблицы и триггеры. Предыдущий воркер может продолжать работу. Для полного отключения записи уведомлений снять триггер management_event в отдельной миграции, сохранив данные аудита.
+Disable UI and delivery, unset QUEUECUMBER_EMBED_UI and account for existing receipts and outbox records. Older workers can use the additive migration. To stop notification writes completely, remove the management_event trigger in a separate migration and preserve audit records.

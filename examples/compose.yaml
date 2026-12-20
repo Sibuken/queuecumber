@@ -15,8 +15,9 @@ x-worker: &worker
     QUEUECUMBER_APP: examples.catalog:app
     QUEUECUMBER_DSN: postgresql://qc:local-demo@journal/qc
     QUEUECUMBER_LISTEN_DSN: postgresql://qc:local-demo@journal/qc
+    QUEUECUMBER_OUTBOX_DSN: postgresql://qc:local-demo@orders/qc
     QUEUECUMBER_BUILD: "001"
-    QUEUECUMBER_POOLS: '{"workflow":1,"async_io":2}'
+    QUEUECUMBER_POOLS: '{"workflow":1,"async_io":2,"isolated":1}'
 
 services:
   journal: *db

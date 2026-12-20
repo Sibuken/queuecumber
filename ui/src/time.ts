@@ -7,10 +7,10 @@ export function bounds(data: number[][]): [number, number] {
 export const reconcile = (old: number, n: number) =>
   n <= old ? "ignore" : n === old + 1 ? "changed" : "reset";
 export const duration = (ms: number) =>
-  (Math.max(0, ms) / 1000).toFixed(2).replace(".", ",") + " с";
+  (Math.max(0, ms) / 1000).toFixed(2) + " s";
 export function date(t?: string) {
   return t
-    ? new Date(t).toLocaleString("ru-RU", {
+    ? new Date(t).toLocaleString("en-US", {
         day: "2-digit",
         month: "short",
         hour: "2-digit",

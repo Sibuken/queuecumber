@@ -11,14 +11,14 @@ use([CustomChart, GridComponent, TooltipComponent, CanvasRenderer]);
 type Interval = components["schemas"]["Interval"];
 type Node = Reply<"getGraph">["nodes"][number];
 const legend: Record<Interval["kind"], [string, string]> = {
-  QUEUED: ["#9caec0", "◷ Очередь"],
-  RUNNING: ["#169987", "▶ Работа"],
-  RETRY_WAIT: ["#de9539", "↻ Повтор"],
-  TIMER: ["#7472de", "◴ Таймер"],
-  SIGNAL: ["#389cd7", "⚑ Сигнал"],
-  LIMIT: ["#c578ae", "⊘ Лимит"],
-  CHILD: ["#4b75cf", "↳ Ребёнок"],
-  REVIEW: ["#dc5260", "! Сверка"],
+  QUEUED: ["#9caec0", "◷ Queue"],
+  RUNNING: ["#169987", "▶ Running"],
+  RETRY_WAIT: ["#de9539", "↻ Retry"],
+  TIMER: ["#7472de", "◴ Timer"],
+  SIGNAL: ["#389cd7", "⚑ Signal"],
+  LIMIT: ["#c578ae", "⊘ Limit"],
+  CHILD: ["#4b75cf", "↳ Child"],
+  REVIEW: ["#dc5260", "! Review"],
 };
 function Chart({
   nodes,
@@ -130,7 +130,7 @@ function Chart({
         max: Math.max(hi - lo, 1),
         axisLabel: {
           color: "#8796ab",
-          formatter: (n: number) => n / 1000 + " с",
+          formatter: (n: number) => n / 1000 + " s",
         },
         splitLine: { lineStyle: { color: "#8897aa38" } },
       },
@@ -153,7 +153,7 @@ function Chart({
   return (
     <div className={s.scroll}>
       <canvas
-        aria-label="Временная ось"
+        aria-label="Timeline"
         ref={ref}
         width={920 * zoom}
         height={Math.max(150, nodes.length * 36 + 55)}
@@ -188,12 +188,12 @@ function Attempt({
   return (
     <section data-testid="attempt">
       <button ref={back} onClick={close}>
-        Закрыть попытку
+        Close attempt
       </button>
-      <h2>Попытка · {v.outcome}</h2>
+      <h2>Attempt · {v.outcome}</h2>
       <code>{v.attempt_id}</code>
       <p>
-        {date(v.start_at)} → {v.end_at ? date(v.end_at) : "в работе"} ·{" "}
+        {date(v.start_at)} → {v.end_at ? date(v.end_at) : "running"} ·{" "}
         {v.build_id} · {v.worker_session_id} {v.error_code}
       </p>
       <code>trace · {v.trace_id || "—"}</code>
@@ -202,24 +202,24 @@ function Attempt({
           link &&
           /^https:\/\//.test(link) && (
             <a key={i} href={link} rel="noreferrer" target="_blank">
-              {i ? "Поиск логов" : "Трасса"}
+              {i ? "Search logs" : "Trace"}
             </a>
           ),
       )}
-      <h3>Логи</h3>
+      <h3>Logs</h3>
       {!allowed ? (
-        "Нет доступа к логам"
+        "No access to logs"
       ) : !data ? (
-        error || "Загрузка…"
+        error || "Loading…"
       ) : (
         <>
           {data.incomplete && (
             <p role="alert">
-              Есть пропуски · последний пакет {date(data.last_batch_at)}
+              Gaps detected · last batch {date(data.last_batch_at)}
             </p>
           )}
           {!data.items.length
-            ? "Логи недоступны или удалены"
+            ? "Logs unavailable or deleted"
             : data.items.map((e) => (
                 <pre key={e.entry_id}>
                   {date(e.timestamp)} {e.level} {e.message}
@@ -262,17 +262,17 @@ export default function Timeline({ run }: { run: Run }) {
       return () => clearInterval(timer);
     }
   }, [data, run.closed_at]);
-  if (!data) return <section>{error || "Загрузка…"}</section>;
+  if (!data) return <section>{error || "Loading…"}</section>;
   const nodes = data.nodes.slice(0, 20);
   if (
     nodes.some((n) => n.intervals.length > 1000 || n.predecessors.length > 200)
   )
-    return <section>Превышен размер графа</section>;
+    return <section>Graph too large</section>;
   return (
     <>
       <section>
         <div className={s.row}>
-          <h2>Временная ось</h2>
+          <h2>Timeline</h2>
           {run.started_at && (
             <strong>
               {duration(
@@ -283,20 +283,20 @@ export default function Timeline({ run }: { run: Run }) {
           )}
           <span className={s.grow} />
           <button
-            aria-label="Уменьшить"
+            aria-label="Zoom out"
             onClick={() => scale(Math.max(1, zoom - 1))}
           >
             −
           </button>
           {zoom}×
           <button
-            aria-label="Увеличить"
+            aria-label="Zoom in"
             onClick={() => scale(Math.min(4, zoom + 1))}
           >
             +
           </button>
           <details>
-            <summary>Диапазон</summary>
+            <summary>Range</summary>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -308,14 +308,14 @@ export default function Timeline({ run }: { run: Run }) {
                 filter("&" + p);
               }}
             >
-              <input aria-label="Начало" type="datetime-local" name="since" />
-              <input aria-label="Конец" type="datetime-local" name="until" />
-              <button>Применить</button>
+              <input aria-label="Start" type="datetime-local" name="since" />
+              <input aria-label="End" type="datetime-local" name="until" />
+              <button>Apply</button>
             </form>
           </details>
         </div>
         {!nodes.length ? (
-          "Нет записанных шагов"
+          "No recorded steps"
         ) : (
           <>
             <Chart nodes={nodes} now={now} zoom={zoom} select={select} />
@@ -326,21 +326,21 @@ export default function Timeline({ run }: { run: Run }) {
                   <strong>{n.step_id}</strong>　<span>{n.label}</span>
                   {n.child_run_id && (
                     <button onClick={() => nav.open(n.child_run_id!)}>
-                      К ребёнку
+                      Go to child
                     </button>
                   )}
                   <div className={s.row}>
                     {n.intervals.map((v, i) =>
                       v.attempt_id ? (
                         <button
-                          aria-label={n.step_id + " · попытка " + ++num}
+                          aria-label={n.step_id + " · attempt " + ++num}
                           key={v.attempt_id}
                           onClick={(e) => {
                             focus.current = e.currentTarget;
                             select(v);
                           }}
                         >
-                          ▶ Попытка {num} ·{" "}
+                          ▶ Attempt {num} ·{" "}
                           {duration(
                             (v.end_at ? Date.parse(v.end_at) : now) -
                               Date.parse(v.start_at),

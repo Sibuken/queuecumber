@@ -6,17 +6,17 @@ try {
   const pages = await Promise.all(JSON.parse(process.env.QC_CODES).map(async code => {
     const page = await browser.newPage();
     await page.goto(process.env.QC_URL);
-    await page.getByLabel("Одноразовый код").fill(code);
-    await page.getByRole("button", {name: "Войти",exact:true}).click();
-    await page.getByRole("row").filter({hasText:process.env.QC_RUN.slice(0,12)}).getByRole("button",{name:"Открыть"}).click();
-    await page.getByText(/Ревизия \d+ ·/).first().waitFor();
+    await page.getByLabel("One-time code").fill(code);
+    await page.getByRole("button", {name: "Sign in",exact:true}).click();
+    await page.getByRole("row").filter({hasText:process.env.QC_RUN.slice(0,12)}).getByRole("button",{name:"Open"}).click();
+    await page.getByText(/Revision \d+ ·/).first().waitFor();
     return page;
   }));
   console.log("ready");
   for await (const rev of lines) {
     const stamps = await Promise.all(pages.map(page => page.evaluate(async revision => {
       const until = performance.now() + 15000;
-      while (!document.body.innerText.includes("Ревизия " + revision + " ·")) {
+      while (!document.body.innerText.includes("Revision " + revision + " ·")) {
         if (performance.now() > until) throw Error("revision timeout " + revision);
         await new Promise(resolve => setTimeout(resolve, 10));
       }

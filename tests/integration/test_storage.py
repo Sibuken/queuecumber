@@ -319,6 +319,8 @@ def wait_for(predicate, seconds=4):
 
 def test_ac105_reconnect_capacity_earlier_timer(db):
     from pathlib import Path
+    from urllib.error import URLError
+    from urllib.request import urlopen
 
     from examples.lab.fakecloud import FakeCloud
 
@@ -333,9 +335,17 @@ def test_ac105_reconnect_capacity_earlier_timer(db):
         + "?application_name=ac105",
     )
 
+    def ready():
+        try:
+            with urlopen("http://127.0.0.1:8080/readyz", timeout=1) as response:
+                return response.status == 200
+        except URLError:
+            return False
+
     def listener():
         return db.execute(
-            "select pid from pg_stat_activity where application_name='ac105' and state='idle'"
+            "select pid from pg_stat_activity where application_name='ac105' "
+            "and state='idle' and query='LISTEN queuecumber_ready'"
         ).fetchone()
 
     def state(r, step):
@@ -357,6 +367,9 @@ def test_ac105_reconnect_capacity_earlier_timer(db):
                     "select 1 from worker_sessions where node='listen-test'"
                 ).fetchone()
             )
+            # Process registration precedes executor warmup. Inject the failure
+            # only once all pools are ready and LISTEN has actually completed.
+            wait_for(ready, 30)
             pid = wait_for(listener)[0]
             gate.touch()
             assert db.execute(

@@ -1,9 +1,9 @@
-# 001. Транзакции восстановления
+# 001 · Recovery transactions
 
-Принято для первого профиля 20 декабря 2026 года.
+Accepted for the first profile on December 20, 2026.
 
-Вход в хранилище для клиента и воркера задаёт функция `queuecumber.apply`. Она работает в транзакции вызывающего соединения. Для постановки из SQLAlchemy это сохраняет атомарность с бизнес-записью. Rust резервирует процесс, вызывает захват отдельной короткой транзакцией и только после commit отправляет задание через пару Unix-сокетов. На время исполнения соединение не держит транзакцию. Для повторного подтверждения хранится исходное сообщение с токеном и ответом. При отказе между захватом и подтверждением следующий владелец действует по записанной политике эффекта.
+Clients and workers call `queuecumber.apply` in the caller's transaction. SQLAlchemy can commit a workflow start with a business write. Rust reserves a process, claims work in a short transaction and dispatches over a Unix socket pair only after commit. No transaction stays open during execution. Store the original message, token and reply for repeated acknowledgments. After failure between claim and acknowledgment, the next owner follows the recorded effect policy.
 
-Альтернативы включали раздельные реализации SQL в Python и Rust и выделенный сервер постановки. Первая потребовала бы синхронно менять два перехода. Второй не участвует в транзакции приложения и требует дополнительного сервиса.
+Separate Rust and Python SQL implementations would require two coordinated changes per transition. A submission server would add a service outside the application's transaction.
 
-Схема 1 обслуживает последовательные активации одного каталога. Одновременная смена нескольких каталогов потребует пересмотра привязки регистрации, а другой профиль хранения потребует собственной реализации переходов. Откат приложения допустим на версию, понимающую схему и все открытые истории. При отсутствии такой версии остановить новые старты и сохранить базу для исправления. Одноразовую БД приёмки удаляет только её собственный Compose-проект.
+Schema 1 supports sequential activation of one catalog. Multiple simultaneous catalogs would require revisiting registration binding. Another storage profile must implement its own atomic transitions. Roll back only to a version that understands the schema and every open history. Otherwise stop new starts and preserve the database for repair. Only the original Compose project may remove its disposable test database.

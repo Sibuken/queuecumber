@@ -1,26 +1,18 @@
 """Orders and delivery requests commit together in the application database."""
 
-import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import Column, Integer, MetaData, Table, Text, select, text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from examples.application import app
+from examples.fastapi_sqlalchemy.storage import business_engine, metadata, orders
 from examples.fastapi_sqlalchemy.workflows import Parcel, fulfill
 from queuecumber import Client
 from queuecumber.outbox import enqueue
-
-metadata = MetaData()
-orders = Table(
-    "orders",
-    metadata,
-    Column("id", Text, primary_key=True),
-    Column("units", Integer, nullable=False),
-)
 
 
 class Order(BaseModel):
@@ -30,10 +22,7 @@ class Order(BaseModel):
 
 @asynccontextmanager
 async def lifespan(api: FastAPI):
-    url = os.environ["QUEUECUMBER_OUTBOX_DSN"].replace(
-        "postgresql://", "postgresql+psycopg://"
-    )
-    engine = create_async_engine(url)
+    engine = business_engine()
     try:
         async with engine.begin() as conn:
             await conn.run_sync(metadata.create_all)
@@ -77,12 +66,18 @@ async def status(order_id: str, request: Request):
     async with request.app.state.engine.connect() as conn:
         row = (
             await conn.execute(
-                text("""select accepted,review from qc_starts
+                text("""select accepted,review,boxes from qc_starts
+            left join packing_slips on order_id=:order_id
             where namespace='cloud' and tenant='shop' and workflow=:workflow and request_key=:key"""),
-                dict(workflow=fulfill.name, key=f"pack-{order_id}"),
+                dict(workflow=fulfill.name, key=f"pack-{order_id}", order_id=order_id),
             )
         ).one_or_none()
     if row is None:
         raise HTTPException(404, "Unknown order")
     state = "review" if row.review else ("accepted" if row.accepted else "pending")
-    return {"order_id": order_id, "delivery": state, "run_id": row.accepted}
+    return {
+        "order_id": order_id,
+        "delivery": state,
+        "run_id": row.accepted,
+        "boxes": row.boxes,
+    }

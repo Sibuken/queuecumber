@@ -42,7 +42,7 @@ def test_ac706_driver(runner, monkeypatch):
         runner.clear()
         assert verify.main() == 0
         assert runner == [
-            "spec/tools/check_specs.py",
+            "tools/check_contracts.py",
             "test-supply",
             "soak",
             "bench",
@@ -68,7 +68,7 @@ def test_ac706_driver(runner, monkeypatch):
 
 def test_ac706_driver_partial(runner):
     assert verify.main() == 1
-    assert "Нет серий" in next(Path("reports").glob("*/summary.md")).read_text()
+    assert "No series" in next(Path("reports").glob("*/summary.md")).read_text()
 
 
 def test_ac706_driver_failure(runner, monkeypatch):
@@ -117,15 +117,15 @@ bench:
     assert [step["target"] for step in journal["steps"]] == ["soak", "bench"]
     assert journal["steps"][0]["exit_code"] == 0
     assert journal["steps"][1]["exit_code"] != 0
-    assert "Нет серий" in (root / "summary.md").read_text()
+    assert "No series" in (root / "summary.md").read_text()
 
 
 def test_ac706_invalid_report(runner, monkeypatch):
     def corrupt(paths):
-        raise ValueError("Повтор измерения")
+        raise ValueError("Duplicate measurement")
 
     monkeypatch.setattr(verify, "summarize", corrupt)
     assert verify.main() == 2
     path = next(Path("reports").glob("*/summary.md"))
-    assert "Повтор измерения" in path.read_text()
+    assert "Duplicate measurement" in path.read_text()
     assert json.loads(path.with_name("steps.json").read_text())["status"] == "failed"
