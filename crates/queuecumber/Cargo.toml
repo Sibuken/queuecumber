@@ -13,4 +13,4 @@ axum = "0.8"
 rand = "0.10"
 libc = "0.2"
 futures-util = {version="0.3",default-features=false,features=["std"]}
-sha2 = "0.10"
+sha2 = "0.11"
