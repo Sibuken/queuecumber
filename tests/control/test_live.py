@@ -930,9 +930,9 @@ def test_ac501_probe_and_api_outage(servers):
         )
         assert probe.getresponse().status == 404
         probe.close()
-        for api in servers:
-            api.terminate()
-            api.wait(timeout=5)
+        for server_process in servers:
+            server_process.terminate()
+            server_process.wait(timeout=5)
         cloud.request("release")
         with db() as conn:
             for _ in range(350):

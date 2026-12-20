@@ -5,7 +5,7 @@ use axum::{
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs, path::PathBuf};
+use std::{collections::HashMap, fmt::Write, fs, path::PathBuf};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +15,14 @@ struct Manifest {
     files: HashMap<String, String>,
 }
 
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(data) {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
+}
+
 fn asset(root: PathBuf, path: &str) -> Option<Response> {
     let id = fs::read_to_string(root.join("current")).ok()?;
     if id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -22,7 +30,7 @@ fn asset(root: PathBuf, path: &str) -> Option<Response> {
     }
     let dir = root.join(&id);
     let bytes = fs::read(dir.join("bundle.json")).ok()?;
-    if format!("{:x}", Sha256::digest(&bytes)) != id {
+    if sha256_hex(&bytes) != id {
         return None;
     }
     let bundle: Manifest = serde_json::from_slice(&bytes).ok()?;
@@ -39,7 +47,7 @@ fn asset(root: PathBuf, path: &str) -> Option<Response> {
     };
     let hash = bundle.files.get(file)?;
     let data = fs::read(dir.join(file)).ok()?;
-    if &format!("{:x}", Sha256::digest(&data)) != hash {
+    if &sha256_hex(&data) != hash {
         return None;
     }
     if file == "index.html" {

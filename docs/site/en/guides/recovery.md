@@ -18,6 +18,7 @@ In this fragment `app` is your registry and `warehouse` is an asynchronous clien
 ```python
 from queuecumber import RetryPolicy, TemporaryFailure
 
+
 @app.activity(
     name="orders.lookup.v1",
     idempotent=True,

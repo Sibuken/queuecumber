@@ -18,6 +18,7 @@
 ```python
 from queuecumber import RetryPolicy, TemporaryFailure
 
+
 @app.activity(
     name="orders.lookup.v1",
     idempotent=True,

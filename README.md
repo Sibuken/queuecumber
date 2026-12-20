@@ -1,6 +1,6 @@
 # Queuecumber
 
-[English documentation](docs/site/en/index.md) · [Документация на русском](docs/site/ru/index.md) · [Сборка сайта](docs/README.md)
+[English documentation](https://sibuken.github.io/queuecumber/en/index.html) · [Документация на русском](https://sibuken.github.io/queuecumber/ru/index.html) · [Сборка сайта](docs/README.md)
 
 Queuecumber выполняет Python workflow с журналом в PostgreSQL. Rust-воркер управляет выдачей, арендой попыток и дочерними процессами Python. Состояние этапов и результаты проверок собраны в [журнале](spec/PROGRESS.md).
 
@@ -50,7 +50,7 @@ make verify-001
 | safe | Потеря A после создания, повтор с тем же ключом |
 | review | Потеря A без ключа, NEEDS_REVIEW и повтор решения оператора |
 
-Для разработки с локальными Rust 1.96.0 и Python 3.13 установите зависимости из `requirements.lock`. Для изменения IPC из корня выполните
+Для разработки с локальными Rust 1.100.0 и Python 3.13 установите зависимости из `requirements.lock`. Для изменения IPC из корня выполните
 
 ```sh
 protoc -I spec/contracts --pyi_out=python/queuecumber --descriptor_set_out=/tmp/executor.pb executor.proto
@@ -121,7 +121,10 @@ summary = await client.summary(handle.run_id)
 ```python
 app.rate_policy("nova", rate=10, burst=3)
 
-@app.activity(name="cloud.read.v1", rate_policy="nova", rate_key=lambda req: req.project)
+
+@app.activity(
+    name="cloud.read.v1", rate_policy="nova", rate_key=lambda req: req.project
+)
 async def read(ctx: ActivityContext, req: Request) -> str:
     async with ctx.rate_limit("nova", key=req.project):
         return await ctx.resources.read(req.disk)
@@ -134,7 +137,9 @@ async def read(ctx: ActivityContext, req: Request) -> str:
 Используйте один источник определения для каждого имени. Здесь `normal` — обработчик из примера планировщика, `client` работает в проекте `t`.
 
 ```python
-app.schedule("daily", normal, "report", tenant="t", cron="0 9 * * 1-5", zone="Europe/Moscow")
+app.schedule(
+    "daily", normal, "report", tenant="t", cron="0 9 * * 1-5", zone="Europe/Moscow"
+)
 await client.schedule("refresh", normal, "refresh", interval=300)
 await client.pause_schedule("daily")
 await client.pause_schedule("daily", False)
