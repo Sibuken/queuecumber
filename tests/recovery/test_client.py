@@ -2,6 +2,7 @@
 
 """The SDK can use a backend without opening any PostgreSQL connections."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, get_args
 from unittest.mock import Mock
@@ -10,7 +11,7 @@ import pytest
 
 from queuecumber import App, Client, WorkflowContext
 from queuecumber.backend import Backend, ClientCommand, RunKey
-from queuecumber.postgres import Postgres
+from queuecumber.postgres import Postgres, _derive_listen_dsn, _normalize_dsn
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -183,3 +184,98 @@ async def test_adaptive_polling_and_authorization() -> None:
     plain_client = Client(app, "cloud", "shop", backend=PlainBackend())
     plain_handle = await plain_client.start(label, "BOX-19", idempotency_key="plain")
     assert await plain_handle.result(timeout=1) == "BOX-19"
+
+
+def test_listen_options_and_dsn_helpers() -> None:
+    engine = Mock()
+    engine.url = None
+    assert _derive_listen_dsn(engine) is None
+    assert (
+        _normalize_dsn("postgresql+psycopg://u:p@h:5432/db")
+        == "postgresql://u:p@h:5432/db"
+    )
+    assert (
+        _normalize_dsn("postgres+psycopg://u:p@h:5432/db")
+        == "postgresql://u:p@h:5432/db"
+    )
+    assert _normalize_dsn("host=localhost dbname=qc") == "host=localhost dbname=qc"
+    with pytest.raises(TypeError, match="listen options"):
+        Client(app, "cloud", "shop", backend=RecordingBackend(), listen=False)
+    with pytest.raises(TypeError, match="listen options"):
+        Client(
+            app,
+            "cloud",
+            "shop",
+            backend=RecordingBackend(),
+            listen_dsn="postgresql://u:p@h/db",
+        )
+
+
+async def test_listen_backend_subscribe_before_read_and_fallback() -> None:
+    events: list[str] = []
+    states = iter([("RUNNING", None), ("SUCCEEDED", "BOX-20")])
+    active = True
+    checks: list[tuple[str, str]] = []
+    poller_entries = 0
+
+    class ListenBackend(RecordingBackend):
+        @asynccontextmanager
+        async def listen_run(
+            self,
+            run_id: str,
+        ) -> AsyncGenerator[asyncio.Event | None]:
+            events.append(f"sub:{run_id}")
+            try:
+                if not active:
+                    yield None
+                    return
+                ev = asyncio.Event()
+                # Wake shortly after subscribe so result() re-checks once.
+                asyncio.get_running_loop().call_later(0.01, ev.set)
+                yield ev
+            finally:
+                events.append(f"unsub:{run_id}")
+
+        @asynccontextmanager
+        async def result_poller(
+            self,
+        ) -> AsyncGenerator[Callable[[RunKey], Awaitable[tuple[str, object]]]]:
+            nonlocal poller_entries
+            poller_entries += 1
+
+            async def read(key: RunKey) -> tuple[str, object]:
+                self.reads.append(key)
+                return next(states)
+
+            yield read
+
+        async def result(self, key: RunKey) -> tuple:
+            events.append(f"read:{key.run_id}")
+            self.reads.append(key)
+            return next(states)
+
+    backend = ListenBackend()
+    client = Client(
+        app,
+        "cloud",
+        "shop",
+        backend=backend,
+        authorize=lambda _ns, _tenant, action, target: (
+            checks.append((action, target)) is None
+        ),
+    )
+    handle = await client.start(label, "BOX-20", idempotency_key="listen")
+    assert await handle.result(timeout=1) == "BOX-20"
+    assert events == ["sub:one", "read:one", "read:one", "unsub:one"]
+    assert poller_entries == 0
+    assert checks == [("start", label.name), ("read", "one"), ("read", "one")]
+
+    # Fallback to adaptive fast polling when listen_run yields None.
+    active = False
+    states = iter([("RUNNING", None), ("SUCCEEDED", "BOX-21")])
+    checks.clear()
+    events.clear()
+    assert await handle.result(timeout=1) == "BOX-21"
+    assert poller_entries == 1
+    assert events == ["sub:one", "unsub:one"]
+    assert checks == [("read", "one"), ("read", "one")]

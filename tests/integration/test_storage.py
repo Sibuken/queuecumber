@@ -65,11 +65,18 @@ def test_ac102(db: psycopg.Connection) -> None:
         "select to_regclass('queuecumber.manual_operations'), "
         "to_regnamespace('snapshot_example')",
     ).fetchone() == (None, None)
-    history = "select version,name,checksum from queuecumber.schema_migrations"
-    [(version, name, checksum)] = db.execute(history).fetchall()
-    assert (version, name) == (1, "journal")
+    history = (
+        "select version,name,checksum from queuecumber.schema_migrations "
+        "order by version"
+    )
+    rows = db.execute(history).fetchall()
+    assert [(version, name) for version, name, _ in rows] == [
+        (1, "journal"),
+        (2, "result_notify"),
+    ]
+    checksum = rows[0][2]
     db.execute("insert into sentinel values (42)")
-    db.execute("update queuecumber.schema_migrations set checksum='0'")
+    db.execute("update queuecumber.schema_migrations set checksum='0' where version=1")
     try:
         result = subprocess.run(
             ["queuecumber", "db", "migrate", "--schema-only"],
@@ -79,11 +86,11 @@ def test_ac102(db: psycopg.Connection) -> None:
         assert result.returncode
     finally:
         db.execute(
-            "update queuecumber.schema_migrations set checksum=%s",
+            "update queuecumber.schema_migrations set checksum=%s where version=1",
             (checksum,),
         )
     subprocess.run(["queuecumber", "db", "migrate"], check=True, timeout=10)
-    assert db.execute(history).fetchall() == [(1, "journal", checksum)]
+    assert db.execute(history).fetchall() == rows
     assert db.execute("select * from sentinel").fetchall() == [(42,)]
     db.execute("drop table sentinel")
     db.execute("update schema_version set version=99")
@@ -648,8 +655,9 @@ def test_ac102_native_installation(db: psycopg.Connection, tmp_path: Path) -> No
                 timeout=10,
             )
             assert isolated.execute(
-                "select version, name from queuecumber.schema_migrations",
-            ).fetchall() == [(1, "journal")]
+                "select version, name from queuecumber.schema_migrations "
+                "order by version",
+            ).fetchall() == [(1, "journal"), (2, "result_notify")]
             assert isolated.execute(
                 "select * from public.alembic_version",
             ).fetchall() == [("app",)]

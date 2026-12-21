@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any, Protocol, Unpack, runtime_checkable
 
 from ._submission import Submission
@@ -26,6 +27,15 @@ if TYPE_CHECKING:
 _FAST_POLL_SECONDS = 0.005
 _FAST_PHASE_SECONDS = 0.3
 _SLOW_POLL_SECONDS = 0.05
+_LISTEN_FALLBACK_SECONDS = 1.0
+
+
+@runtime_checkable
+class _ListenBackend(Protocol):
+    def listen_run(
+        self,
+        run_id: str,
+    ) -> AbstractAsyncContextManager[asyncio.Event | None]: ...
 
 
 @runtime_checkable
@@ -60,45 +70,83 @@ class RunHandle[T]:
         """Read the current state without waiting for completion."""
         return (await self._read())[0]
 
+    async def _poll_until(
+        self,
+        key: RunKey,
+        read: Callable[[RunKey], Awaitable[tuple[str, Any]]],
+        *,
+        deadline: float | None,
+        interval: float,
+        skip_first_check: bool = False,
+    ) -> tuple[bool, Any]:
+        skip = skip_first_check
+        while True:
+            if skip:
+                skip = False
+            else:
+                self.client.check("read", self.run_id)
+            state, value = await read(key)
+            if state == "SUCCEEDED":
+                return True, typed(self.output, value, decode=True)
+            self._raise_if_failed(state, value)
+            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                return False, None
+            await asyncio.sleep(interval)
+
     # Public deadline enforced by asyncio.timeout.
     async def result(self, timeout: float | None = None) -> T:  # noqa: ASYNC109
-        """Poll for a typed result until the run closes or the local wait expires."""
+        """Wait for a typed result until the run closes or the local wait expires."""
         async with asyncio.timeout(timeout):
-            started = asyncio.get_running_loop().time()
             key = RunKey(self.client.namespace, self.client.tenant, self.run_id)
             backend = self.client.backend
-            if isinstance(backend, _FastPollBackend):
-                async with backend.result_poller() as read:
-                    while True:
-                        self.client.check("read", self.run_id)
-                        state, value = await read(key)
-                        if state == "SUCCEEDED":
-                            return typed(self.output, value, decode=True)
-                        self._raise_if_failed(state, value)
-                        if (
-                            asyncio.get_running_loop().time() - started
-                            >= _FAST_PHASE_SECONDS
-                        ):
-                            break
-                        await asyncio.sleep(_FAST_POLL_SECONDS)
-            else:
-                while True:
-                    state, value = await self._read()
-                    if state == "SUCCEEDED":
-                        return typed(self.output, value, decode=True)
-                    self._raise_if_failed(state, value)
-                    if (
-                        asyncio.get_running_loop().time() - started
-                        >= _FAST_PHASE_SECONDS
-                    ):
-                        break
-                    await asyncio.sleep(_FAST_POLL_SECONDS)
-            while True:
-                state, value = await self._read()
-                if state == "SUCCEEDED":
-                    return typed(self.output, value, decode=True)
-                self._raise_if_failed(state, value)
-                await asyncio.sleep(_SLOW_POLL_SECONDS)
+            if isinstance(backend, _ListenBackend):
+                self.client.check("read", self.run_id)
+                async with backend.listen_run(key.run_id) as event:
+                    if event is not None:
+                        while True:
+                            event.clear()
+                            state, value = await self.client.backend.result(key)
+                            if state == "SUCCEEDED":
+                                return typed(self.output, value, decode=True)
+                            self._raise_if_failed(state, value)
+                            with suppress(TimeoutError):
+                                await asyncio.wait_for(
+                                    event.wait(),
+                                    timeout=_LISTEN_FALLBACK_SECONDS,
+                                )
+                            self.client.check("read", self.run_id)
+                return await self._poll(key, already_checked=True)
+            return await self._poll(key)
+
+    async def _poll(self, key: RunKey, *, already_checked: bool = False) -> T:
+        deadline = asyncio.get_running_loop().time() + _FAST_PHASE_SECONDS
+        backend = self.client.backend
+        if isinstance(backend, _FastPollBackend):
+            async with backend.result_poller() as read:
+                done, value = await self._poll_until(
+                    key,
+                    read,
+                    deadline=deadline,
+                    interval=_FAST_POLL_SECONDS,
+                    skip_first_check=already_checked,
+                )
+        else:
+            done, value = await self._poll_until(
+                key,
+                self.client.backend.result,
+                deadline=deadline,
+                interval=_FAST_POLL_SECONDS,
+                skip_first_check=already_checked,
+            )
+        if done:
+            return value
+        _, value = await self._poll_until(
+            key,
+            self.client.backend.result,
+            deadline=None,
+            interval=_SLOW_POLL_SECONDS,
+        )
+        return value
 
 
 class Client(Submission):
@@ -113,6 +161,8 @@ class Client(Submission):
         *,
         backend: Backend | None = None,
         authorize: Callable[[str, str, str, str], bool] | None = None,
+        listen_dsn: str | None = None,
+        listen: bool = True,
     ) -> None:
         """Select one storage backend and the optional authorization callback."""
         super().__init__(app, namespace, tenant_id, authorize=authorize)
@@ -131,8 +181,17 @@ class Client(Submission):
                     raise
                 msg = "Install queuecumber[postgres] to use a PostgreSQL engine"
                 raise ImportError(msg) from exc
-            backend = Postgres(engine)
+            backend = Postgres(engine, listen_dsn=listen_dsn, listen=listen)
+        elif listen_dsn is not None or not listen:
+            msg = "Pass listen options only with a PostgreSQL engine"
+            raise TypeError(msg)
         self.backend = backend
+
+    async def aclose(self) -> None:
+        """Release any background listener resources owned by the backend."""
+        close = getattr(self.backend, "aclose", None)
+        if close is not None:
+            await close()
 
     @property
     def engine(self) -> AsyncEngine:
