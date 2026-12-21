@@ -4,7 +4,9 @@
 
 import argparse
 import asyncio
+import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -115,7 +117,8 @@ def api(log: Path, module: str) -> Generator[str]:
         "--port",
         str(address),
         "--no-access-log",
-    ):
+    ) as pid:
+        os.environ["BENCH_API_PID"] = str(pid)
         yield url
 
 
@@ -203,6 +206,42 @@ def sample(module: str, expected: str) -> None:
         raise ValueError(msg)
 
 
+async def _probe_temporal() -> None:
+    from temporalio.client import Client  # noqa: PLC0415
+
+    from examples.benchmark.temporal_ship import (  # noqa: PLC0415
+        TASK_QUEUE,
+        ShipmentWorkflow,
+    )
+    from examples.benchmark.temporal_ship import (  # noqa: PLC0415
+        Shipment as TemporalShipment,
+    )
+
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            client_t = await Client.connect(
+                os.environ["TEMPORAL_ADDRESS"],
+                namespace="default",
+            )
+            handle = await client_t.start_workflow(
+                ShipmentWorkflow.run,
+                TemporalShipment("probe", 0),
+                id="bench-probe-" + uuid4().hex,
+                task_queue=TASK_QUEUE,
+            )
+            receipt = await asyncio.wait_for(handle.result(), timeout=30)
+        except Exception:
+            if time.monotonic() > deadline:
+                raise
+            await asyncio.sleep(1)
+        else:
+            if receipt.label != "GROUND / PROBE":
+                msg = f"Unexpected Temporal probe receipt: {receipt!r}"
+                raise RuntimeError(msg)
+            return
+
+
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -222,6 +261,10 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--count", type=int, default=30)
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--delay-ms", type=int, default=10)
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--sustained-seconds", type=float, default=0.0)
+    parser.add_argument("--out", type=str, default=None)
+    parser.add_argument("--allow-loaded", action="store_true")
     args = parser.parse_args()
     max_delay_ms = 5000
     if (
@@ -232,9 +275,63 @@ def _arguments() -> argparse.Namespace:
     return args
 
 
-def _compare(stack: ExitStack, db: str, log: Path, args: argparse.Namespace) -> None:
+def _journal_canary_dir(compose: list[str]) -> str:
+    docker_bin = shutil.which("docker") or "docker"
+    container = (
+        subprocess.check_output([*compose, "ps", "-q", "journal"], text=True)
+        .strip()
+        .splitlines()[0]
+    )
+    mounts = subprocess.check_output(
+        [
+            docker_bin,
+            "inspect",
+            "--format",
+            "{{range .Mounts}}{{.Destination}}={{.Source}}\n{{end}}",
+            container,
+        ],
+        text=True,
+    )
+    for line in mounts.splitlines():
+        dest, _, src = line.partition("=")
+        if dest in ("/var/lib/postgresql/data", "/var/lib/postgresql"):
+            return src
+    msg = f"journal data mount not found in {mounts!r}"
+    raise RuntimeError(msg)
+
+
+def _collect_containers(compose: list[str]) -> dict[str, str]:
+    mapping = {
+        "worker": "worker",
+        "journal": "journal",
+        "prefect_db": "prefect-db",
+        "temporal": "temporal",
+        "temporal_db": "temporal-db",
+    }
+    found: dict[str, str] = {}
+    for key, service in mapping.items():
+        proc = subprocess.run(
+            [*compose, "ps", "-q", service],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        cid = proc.stdout.strip().splitlines()
+        if proc.returncode == 0 and cid:
+            found[key] = cid[0]
+    return found
+
+
+def _compare(
+    stack: ExitStack,
+    db: str,
+    log: Path,
+    args: argparse.Namespace,
+    compose: list[str],
+) -> None:
     check = args.demo == "check"
-    stack.enter_context(prefect(log, db))
+    prefect_pid = stack.enter_context(prefect(log, db))
+    os.environ["BENCH_PREFECT_SERVER_PID"] = str(prefect_pid)
     if check or args.demo == "migrate":
         for module in ("before", "after"):
             sample("from_prefect." + module, "GROUND / BOX-17")
@@ -271,19 +368,42 @@ def _compare(stack: ExitStack, db: str, log: Path, args: argparse.Namespace) -> 
                 "--type",
                 "process",
                 "--limit",
-                "2",
+                str(args.concurrency),
                 "--with-healthcheck",
             ),
         )
         os.environ["DEMO_WORKER_PID"] = str(worker)
+        temporal_host = subprocess.check_output(
+            [*compose, "port", "temporal", "7233"],
+            text=True,
+        ).strip()
+        os.environ["TEMPORAL_ADDRESS"] = temporal_host
+        temporal_health = port()
+        os.environ["TEMPORAL_HEALTH_PORT"] = str(temporal_health)
+        temporal_worker = stack.enter_context(
+            server(
+                log / "temporal-worker.log",
+                f"http://127.0.0.1:{temporal_health}/health",
+                "examples.benchmark.temporal_worker",
+            ),
+        )
+        os.environ["TEMPORAL_WORKER_PID"] = str(temporal_worker)
+        asyncio.run(_probe_temporal())
+        if not check:
+            os.environ["BENCH_CANARY_DIR"] = _journal_canary_dir(compose)
+        os.environ["BENCH_CONTAINERS"] = json.dumps(_collect_containers(compose))
+        folder = Path(args.out) if args.out and not check else log
+        folder.mkdir(parents=True, exist_ok=True)
         with api(log, "benchmark") as url:
             asyncio.run(
                 measure(
                     url,
-                    log,
+                    folder,
                     2 if check else args.count,
                     args.concurrency,
                     args.delay_ms,
+                    repeats=1 if check else args.repeats,
+                    sustained_seconds=0 if check else args.sustained_seconds,
                 ),
             )
     with psycopg.connect(db) as conn:
@@ -321,13 +441,7 @@ def _examples(
                 signal.pause()
 
 
-def main() -> None:
-    """Run the example with its configured dependencies."""
-    args = _arguments()
-    project = "qcex" + uuid4().hex[:12]
-    log = Path("reports") / project
-    log.mkdir(parents=True)
-    print(log, flush=True)
+def _compose_cmd(project: str) -> list[str]:
     compose = [
         "docker",
         "compose",
@@ -338,6 +452,24 @@ def main() -> None:
         "--profile",
         "benchmark",
     ]
+    if override := os.environ.get("BENCH_COMPOSE_OVERRIDE"):
+        compose.extend(
+            arg
+            for item in override.split(os.pathsep)
+            if item.strip()
+            for arg in ("-f", item.strip())
+        )
+    return compose
+
+
+def main() -> None:
+    """Run the example with its configured dependencies."""
+    args = _arguments()
+    project = "qcex" + uuid4().hex[:12]
+    log = Path("reports") / project
+    log.mkdir(parents=True)
+    print(log, flush=True)
+    compose = _compose_cmd(project)
 
     def dsn(service: str) -> str:
         host = subprocess.check_output(
@@ -349,6 +481,18 @@ def main() -> None:
     check = args.demo == "check"
     orders = check or args.demo == "orders"
     compare = args.demo in ("check", "bench", "migrate")
+    if check or args.demo == "bench":
+        os.environ["QUEUECUMBER_POOLS"] = json.dumps(
+            {
+                "workflow": args.concurrency,
+                "async_io": args.concurrency,
+                "isolated": 1,
+            },
+        )
+        os.environ["BENCH_PREFECT_LIMIT"] = str(args.concurrency)
+        os.environ["TEMPORAL_MAX_ACTIVITIES"] = str(args.concurrency)
+        if args.allow_loaded or check:
+            os.environ["BENCH_ALLOW_LOADED"] = "1"
     services = ["worker"]
     if orders:
         services.append("relay")
@@ -356,6 +500,8 @@ def main() -> None:
         services.append("orders")
     if compare:
         services.append("prefect-db")
+    if check or args.demo == "bench":
+        services.append("temporal")
     with (log / "compose.log").open("w") as output, ExitStack() as stack:
 
         def docker(*args: str, required: bool = True) -> None:
@@ -376,11 +522,11 @@ def main() -> None:
         )
         stack.callback(docker, "down", "-v", "--remove-orphans")
         stack.callback(docker, "logs", required=False)
-        docker("up", "-d", "--wait", "--wait-timeout", "120", *services)
+        docker("up", "-d", "--wait", "--wait-timeout", "240", *services)
         os.environ["QUEUECUMBER_DSN"] = dsn("journal")
         _examples(args, log, dsn, orders=orders)
         if compare:
-            _compare(stack, dsn("prefect-db"), log, args)
+            _compare(stack, dsn("prefect-db"), log, args, compose)
 
 
 if __name__ == "__main__":

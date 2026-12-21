@@ -56,7 +56,7 @@ extend-exclude = [".agents", "reports", "ui", "target", "spec", "executor_pb2.py
 [tool.pyrefly]
 project-includes = ["python", "examples"]
 # Checked in the isolated FastAPI and Prefect environment by make test-examples.
-project-excludes = ["examples/benchmark/api.py", "examples/benchmark/orders/api.py", "examples/benchmark/orders/deployment.py", "examples/benchmark/orders/run.py", "examples/benchmark/orders/resources.py", "examples/benchmark/run.py", "examples/stack.py", "examples/fastapi_sqlalchemy/api.py", "examples/from_prefect/before.py", "examples/.venv/**"]
+project-excludes = ["examples/benchmark/api.py", "examples/benchmark/orders/api.py", "examples/benchmark/orders/deployment.py", "examples/benchmark/orders/run.py", "examples/benchmark/orders/resources.py", "examples/benchmark/run.py", "examples/benchmark/temporal_ship.py", "examples/benchmark/temporal_worker.py", "examples/stack.py", "examples/fastapi_sqlalchemy/api.py", "examples/from_prefect/before.py", "examples/.venv/**"]
 search-path = ["python", "."]
 
 [build-system]

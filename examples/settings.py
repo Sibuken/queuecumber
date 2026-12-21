@@ -18,6 +18,23 @@ class BenchmarkSettings(Settings):
 
     worker_pid: int = Field(gt=0, validation_alias="DEMO_WORKER_PID")
     query_seconds: float = Field(gt=0, validation_alias="PREFECT_WORKER_QUERY_SECONDS")
+    prefect_limit: int = Field(default=2, gt=0, validation_alias="BENCH_PREFECT_LIMIT")
+    temporal_address: str | None = Field(
+        default=None,
+        validation_alias="TEMPORAL_ADDRESS",
+    )
+    temporal_worker_pid: int | None = Field(
+        default=None,
+        gt=0,
+        validation_alias="TEMPORAL_WORKER_PID",
+    )
+    temporal_max_activities: int = Field(
+        default=1,
+        gt=0,
+        validation_alias="TEMPORAL_MAX_ACTIVITIES",
+    )
+    allow_loaded: bool = Field(default=False, validation_alias="BENCH_ALLOW_LOADED")
+    canary_dir: str | None = Field(default=None, validation_alias="BENCH_CANARY_DIR")
 
 
 class LabSettings(Settings):

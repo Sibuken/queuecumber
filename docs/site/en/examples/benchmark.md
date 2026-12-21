@@ -8,9 +8,10 @@ make bench-examples
 
 | Route | Where the lookup runs |
 | --- | --- |
-| `/run/direct` | Inside the API process |
+| `/run/prefect_warm` | Prefect flow/task inside the API process, backed by a Prefect server and PostgreSQL |
 | `/run/prefect` | On a separate Prefect Process worker connected to a Prefect server |
 | `/run/queuecumber` | On a Queuecumber worker connected to PostgreSQL |
+| `/run/temporal` | On a Temporal worker connected to a PostgreSQL-backed Temporal server |
 
 Read `api.py` for the endpoints, `run.py` for the request sequence and `stats.py` for the latency percentiles.
 
