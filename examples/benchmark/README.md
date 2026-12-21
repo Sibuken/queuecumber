@@ -1,26 +1,30 @@
-# Compare three FastAPI request paths
+# Compare four FastAPI request paths
 
 [Examples](../README.md) · [Background order load test](orders/README.md) · [Results and system comparison](comparison.md)
 
 ```sh
 make bench-examples
-make bench-examples BENCH_ARGS="--count 200 --concurrency 4 --delay-ms 100"
+make bench-examples BENCH_ARGS="--count 70 --concurrency 1 --delay-ms 10 --repeats 3 --sustained-seconds 20"
+make bench-examples BENCH_ARGS="--count 48 --concurrency 4 --delay-ms 100 --repeats 3 --sustained-seconds 15"
 ```
 
-Run on an idle host. Defaults are 30 measured requests per route, concurrency 1 and 10 ms of simulated I/O. [One Uvicorn process](api.py) receives every request. Each path waits for the [same carrier quote](../from_prefect/job.py). The client verifies the returned label against a unique order ID.
+Run on an idle host; the driver refuses contaminated hosts (`loadavg1_per_cpu > 0.35`, `fsync_canary_ms > 20`, or `pressure_io_avg60 > 5`) unless `--allow-loaded` is passed (`examples.stack check` sets it automatically for CI). [One Uvicorn process](api.py) receives every request. Each path waits for the [same carrier quote](../from_prefect/job.py). The client verifies the returned label against a unique order ID.
+
+All durable engines run on PostgreSQL 15 with matched execution concurrency:
 
 | POST route | Execution |
 | --- | --- |
-| /run/direct | Inline coroutine with no durable state |
-| /run/prefect | Deployment on a separate [Process worker](https://docs.prefect.io/v3/concepts/workers), local Prefect server with PostgreSQL |
-| /run/queuecumber | PostgreSQL journal, separate Docker worker with one workflow and two async slots, client polling every 50 ms |
+| /run/prefect_warm | Prefect flow/task executed inside the FastAPI process, backed by local Prefect server + PostgreSQL 15 |
+| /run/prefect | Deployment on a separate [Process worker](https://docs.prefect.io/v3/concepts/workers) (`--limit` = concurrency), local Prefect server + PostgreSQL 15 |
+| /run/queuecumber | PostgreSQL 15 journal, separate Docker worker (`workflow` = `async_io` = concurrency, `isolated` = 1), adaptive result polling (5 ms fast for 300 ms / 50 ms slow) |
+| /run/temporal | Temporal server (`temporalio/auto-setup:1.29.7`) with PostgreSQL 15 (`temporal-db`), separate async Python worker (`max_concurrent_activities` = concurrency) |
 
-This compares end-to-end integrations. Prefect uses a process pool named quotes. Its worker polls every 100 ms and runs up to two flows at once. Each flow runs in a new subprocess with an uncached task. The API reads the persisted result from shared local storage and checks the task PID against its own PID and the worker PID. Both clients poll for completion every 50 ms. Measurements include scheduling, process startup and result retrieval. The direct path provides a baseline. No route returns early with 202.
+This compares end-to-end integrations. Prefect uses a process pool named `quotes`, polls every 100 ms, spawns a subprocess per flow with an uncached task, persists results to shared local storage, and polls for completion every 50 ms. Queuecumber reuses pre-warmed Python pool processes and polls the journal for the result (5 ms fast phase for 300 ms on an `AUTOCOMMIT` connection, then 50 ms). Temporal runs one async Python worker process connected to the PostgreSQL-backed Temporal server and awaits `handle.result()` over gRPC. Measurements include scheduling, process startup (for Prefect Process) and result retrieval. No route returns early with 202.
 
-[The driver](run.py) skips two warmups per route, rotates the route order after each round and sends batches with up to the configured concurrency. Throughput divides completions by active batch seconds per route. A failed request stops the run and leaves the status incomplete. Look in the printed directory for these files.
+[The driver](run.py) skips two warmups per route, runs `repeats` whole rounds with rotated route order, and follows with a per-route sustained window (`--sustained-seconds`). During each sustained window, [memory.py](memory.py) samples host process-tree memory (`VmRSS + VmSwap` via `/proc`) and container memory (`docker stats --no-stream` + Linux cgroup v2 `memory.swap.current`) every 0.5 s to report peak MiB per engine (excluding the shared FastAPI process) plus full component peaks. Including swap prevents zram/swap compression from understating cold pages. A failed request stops the run and leaves the status incomplete. Output files:
 
-- `samples.jsonl` with individual measurements in milliseconds.
-- `benchmark.json` with versions, configuration and nearest-rank p50, p95 and p99. For fewer than 100 requests p99 is the maximum.
-- `comparison.md` with the table. Start and finish are relative to request dispatch. Work is the time inside the carrier function. HTTP uses the client's monotonic clock through response receipt.
+- `samples.jsonl` with individual measurements in milliseconds (tagged with `run`).
+- `benchmark.json` with versions, host guard checks, memory breakdowns, sustained throughput, and nearest-rank p50, p95 and p99 (per repeat and aggregate).
+- `comparison.md` with the summary table. Start and finish are relative to request dispatch; work is the time inside the carrier function; HTTP uses the client's monotonic clock through response receipt.
 
-Start and finish assume a local Docker host. Ten PostgreSQL probes estimate its clock offset using the shortest round trip. Half that round trip estimates uncertainty at calibration. Clock drift can affect these two metrics. Compare HTTP first and repeat the run before interpreting small differences.
+Start and finish assume a local Docker host. Ten PostgreSQL probes estimate its clock offset using the shortest round trip; half that round trip estimates uncertainty at calibration. Compare HTTP first and repeat the run before interpreting small differences.
