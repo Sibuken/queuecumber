@@ -196,6 +196,39 @@ def test_ac504_concurrent_history_writes_share_management_hint(
         assert len(list(observer.notifies(timeout=0.3, stop_after=1))) == 1
 
 
+def test_concurrent_enqueues_share_worker_wakeup_hint(
+    db: psycopg.Connection,
+) -> None:
+    # Initialize the route in a separate transaction before testing hints.
+    submit(db, "normal", "seed")
+    sid = str(uuid4())
+    op(
+        db,
+        "register",
+        session=sid,
+        node="solo",
+        build="001",
+        ready=True,
+        queue="default",
+        slots={"workflow": 1},
+    )
+    channel = "qc_" + sid.replace("-", "")
+    with connect() as observer, connect() as peer:
+        observer.execute(
+            psycopg.sql.SQL("listen {}").format(psycopg.sql.Identifier(channel)),
+        )
+        peer.execute("set statement_timeout=1000")
+        with db.transaction():
+            first = submit(db, "normal", "first")
+            second = submit(peer, "normal", "second")
+            assert status(peer, second) == "QUEUED"
+            assert not list(observer.notifies(timeout=0.1, stop_after=1))
+        assert status(observer, first) == "QUEUED"
+        events = list(observer.notifies(timeout=0.3, stop_after=2))
+        assert len(events) == 1
+        assert events[0].channel == channel
+
+
 def test_ac401_pulse_writes_on_change_or_renewal(db: psycopg.Connection) -> None:
     sid = str(uuid4())
     info = {

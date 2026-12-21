@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import asyncio
 import dis
+import functools
 import hashlib
 import inspect
 import json
 import types
+import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass, is_dataclass
 from datetime import UTC, datetime
@@ -107,74 +109,129 @@ def _instructions(code: types.CodeType) -> Iterator[dis.Instruction]:
     yield from dis.get_instructions(code)
 
 
-def deterministic(fn: Callable, seen: frozenset = frozenset()) -> None:
-    """Reject operations outside the supported replay subset."""
-    if fn in seen:
-        return
-    seen = seen | {fn}
-    allowed = {
-        "range": range,
-        "ActivityError": ActivityError,
-        "WorkflowFailed": WorkflowFailed,
-        "OnFailure": OnFailure,
-        "int": int,
-        "bool": bool,
-        "list": list,
-        "enumerate": enumerate,
-        "ValueError": ValueError,
-        "TimeoutError": TimeoutError,
-        "str": str,
-        "len": len,
-    }
-    closure = inspect.getclosurevars(fn)
-    scope = {**closure.builtins, **closure.globals, **closure.nonlocals}
+_MISSING = object()
+_ALLOWED_GLOBALS = {
+    "range": range,
+    "ActivityError": ActivityError,
+    "WorkflowFailed": WorkflowFailed,
+    "OnFailure": OnFailure,
+    "int": int,
+    "bool": bool,
+    "list": list,
+    "enumerate": enumerate,
+    "ValueError": ValueError,
+    "TimeoutError": TimeoutError,
+    "str": str,
+    "len": len,
+}
+_FORBIDDEN_OPS = {
+    "IMPORT_NAME",
+    "BUILD_SET",
+    "SET_UPDATE",
+    "STORE_GLOBAL",
+    "STORE_DEREF",
+    "BEFORE_ASYNC_WITH",
+}
+_ALLOWED_METHODS = {
+    "sleep",
+    "wait_signal",
+    "spawn",
+    "gather",
+    "result",
+    "defer",
+    "compensate",
+    "now",
+    "append",
+    "from_outcomes",
+}
+# Cache validated global and closure bindings per workflow function so replay
+# skips inspect.getclosurevars() and bytecode disassembly unless a binding moves.
+_validated_snapshots: weakref.WeakKeyDictionary[
+    Callable,
+    tuple[
+        tuple[tuple[types.CellType, Any], ...],
+        tuple[tuple[dict[str, Any], str, Any], ...],
+    ],
+] = weakref.WeakKeyDictionary()
 
-    for ins in _instructions(fn.__code__):
+
+def _cell_value(cell: types.CellType) -> Any:  # noqa: ANN401
+    try:
+        return cell.cell_contents
+    except ValueError:
+        return _MISSING
+
+
+@functools.lru_cache(maxsize=512)
+def _analyze_code(code: types.CodeType) -> tuple[str, ...]:
+    names: list[str] = []
+    seen_names: set[str] = set()
+    cellvars = set(code.co_cellvars)
+    for ins in _instructions(code):
         if ins.opname in {"LOAD_GLOBAL", "LOAD_DEREF"}:
             name = ins.argval
-            obj = scope.get(name, fn.__globals__.get(name))
-            if isinstance(obj, Handler) or (
-                isinstance(obj, type) and is_dataclass(obj)
-            ):
-                continue
-            if inspect.isfunction(obj) and not inspect.iscoroutinefunction(obj):
-                deterministic(obj, seen)
-                continue
-            if name in fn.__code__.co_cellvars:
-                continue
-            if name in allowed and obj is allowed[name]:
-                continue
-            raise ValueError("unsupported workflow reference " + name)
-        if ins.opname in {
-            "IMPORT_NAME",
-            "BUILD_SET",
-            "SET_UPDATE",
-            "STORE_GLOBAL",
-            "STORE_DEREF",
-            "BEFORE_ASYNC_WITH",
-        }:
+            if name not in cellvars and name not in seen_names:
+                seen_names.add(name)
+                names.append(name)
+        elif ins.opname in _FORBIDDEN_OPS:
             raise ValueError("unsupported workflow operation " + ins.opname)
-        if ins.opname == "LOAD_ATTR" and (
+        elif ins.opname == "LOAD_ATTR" and (
             ins.argval.startswith("_")
-            or (
-                (ins.arg or 0) & 1
-                and ins.argval
-                not in {
-                    "sleep",
-                    "wait_signal",
-                    "spawn",
-                    "gather",
-                    "result",
-                    "defer",
-                    "compensate",
-                    "now",
-                    "append",
-                    "from_outcomes",
-                }
-            )
+            or ((ins.arg or 0) & 1 and ins.argval not in _ALLOWED_METHODS)
         ):
             msg = "unsupported workflow method"
             raise ValueError(msg)
+    return tuple(names)
+
+
+def _snapshot_valid(
+    cells: tuple[tuple[types.CellType, Any], ...],
+    bindings: tuple[tuple[dict[str, Any], str, Any], ...],
+) -> bool:
+    return all(_cell_value(cell) is value for cell, value in cells) and all(
+        namespace.get(name, _MISSING) is value for namespace, name, value in bindings
+    )
+
+
+def _validate_deterministic(
+    fn: Callable,
+    seen: set[Callable],
+    cells: list[tuple[types.CellType, Any]],
+    bindings: list[tuple[dict[str, Any], str, Any]],
+) -> None:
+    if fn in seen:
+        return
+    seen.add(fn)
+    names = _analyze_code(fn.__code__)
+    if fn.__closure__:
+        cells.extend((cell, _cell_value(cell)) for cell in fn.__closure__)
+    closure = inspect.getclosurevars(fn)
+    scope = {**closure.builtins, **closure.globals, **closure.nonlocals}
+    for name in names:
+        bindings.append((fn.__globals__, name, fn.__globals__.get(name, _MISSING)))
+        obj = scope.get(name, fn.__globals__.get(name))
+        if isinstance(obj, Handler) or (isinstance(obj, type) and is_dataclass(obj)):
+            continue
+        if inspect.isfunction(obj) and not inspect.iscoroutinefunction(obj):
+            _validate_deterministic(obj, seen, cells, bindings)
+            continue
+        if name in _ALLOWED_GLOBALS and obj is _ALLOWED_GLOBALS[name]:
+            continue
+        raise ValueError("unsupported workflow reference " + name)
+
+
+def deterministic(fn: Callable, seen: frozenset = frozenset()) -> None:
+    """Reject operations outside the supported replay subset."""
+    if not seen:
+        cached = _validated_snapshots.get(fn)
+        if cached is not None and _snapshot_valid(*cached):
+            return
+        cells: list[tuple[types.CellType, Any]] = []
+        bindings: list[tuple[dict[str, Any], str, Any]] = []
+        _validate_deterministic(fn, set(), cells, bindings)
+        _validated_snapshots[fn] = (tuple(cells), tuple(bindings))
+        return
+    _validate_deterministic(fn, set(seen), [], [])
 
 
 @dataclass(slots=True)
