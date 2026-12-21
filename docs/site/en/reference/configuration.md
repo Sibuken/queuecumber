@@ -29,7 +29,7 @@ A pool normally starts with one process. A zero pool count starts its first proc
 
 ### Budget PostgreSQL connections
 
-Each worker opens query connections on demand. Allow three additional direct connections per replica for LISTEN, monitoring and log persistence. With four replicas and the default pool size, budget up to 32 query connections and 12 direct connections. Count the management service, observer, relay and application pools separately. With PgBouncer, count client connections to the pooler separately from server connections to PostgreSQL.
+Each worker opens query connections on demand. Allow three additional direct connections per replica for LISTEN, coordinator election and log persistence. The elected coordinator opens one more direct connection per journal for metrics. With four replicas and the default pool size, budget up to 32 query connections and 13 direct connections. Count the management service, observer, relay and application pools separately. With PgBouncer, count client connections to the pooler separately from server connections to PostgreSQL.
 
 Use a PostgreSQL connection URI for native processes. For encrypted connections with a publicly trusted certificate, use `sslmode=require` and a host matching the certificate. The Rust client verifies the certificate against its bundled public roots. SQLAlchemy driver prefixes and libpq certificate file options are specific to their clients.
 

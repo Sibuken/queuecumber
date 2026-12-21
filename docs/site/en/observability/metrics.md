@@ -11,7 +11,7 @@ curl -fsS http://127.0.0.1:8080/metrics
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz
 ```
 
-Expect `queuecumber_available_slots`, `queuecumber_busy_slots` and HTTP 200 from a ready worker. The supervisor serves metrics even when the worker cannot accept work. The monitor samples PostgreSQL roughly every two seconds through `QUEUECUMBER_LISTEN_DSN`. If that connection fails, journal metrics can be absent or retain the last snapshot.
+Expect `queuecumber_available_slots`, `queuecumber_busy_slots` and HTTP 200 from a ready worker. The supervisor serves metrics even when the worker cannot accept work. The elected coordinator samples PostgreSQL every two seconds over a separate direct connection. Other replicas read the latest snapshot once a second and ignore samples older than ten seconds. Journal metrics can disappear while connections recover.
 
 For the [label tutorial](../tutorial/first-workflow.md), run the check inside the container before cleanup.
 
@@ -46,6 +46,7 @@ Add a [Prometheus data source](https://grafana.com/docs/grafana/latest/datasourc
 
 | Question | Query |
 | --- | --- |
+| How many coordinators are active? | `sum by (journal) (queuecumber_coordinator{job="queuecumber"})` |
 | How many slots can take work? | `sum by (journal) (queuecumber_available_slots{job="queuecumber"})` |
 | Which executor groups restarted? | `increase(queuecumber_restarts_total{job="queuecumber"}[5m])` |
 | How many commands are due? | `max by (journal) (queuecumber_queue_depth{job="queuecumber"})` |

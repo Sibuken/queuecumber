@@ -1,11 +1,13 @@
 # Background order processing under load
 
-See the [measured comparison](../../../docs/site/en/guides/order-load.md), [comparison data](results.json) and [process scaling data](scale-results.json).
+See the [measured comparison](../../../docs/site/en/guides/order-load.md), [original comparison](results.json), [Queuecumber repeat](queuecumber-results.json) and [process scaling data](scale-results.json).
 
 Run from the repository root with Python 3.14, uv and Docker Compose v2 on a local Docker context with a Unix socket. Use a disposable machine with enough space for the images and PostgreSQL volumes. All published ports bind to localhost. The resource sampler reads only the benchmark containers through the host Docker API.
 
 ```sh
 make bench-orders
+# Repeat only the Queuecumber side with the same slots and two warmup orders
+make bench-orders BENCH_ARGS="--queuecumber-only"
 # Short functional check
 make bench-orders BENCH_ARGS="--count 10 --batch 5 --concurrency 4 --repeats 1"
 ```
@@ -39,6 +41,6 @@ make bench-orders-scale
 make bench-orders BENCH_ARGS="--processes 4"
 ```
 
-These runs submit only to Queuecumber. Each pool size gets fresh databases, a single Rust worker container, one workflow process and one isolated process. Only the number of Python processes serving the `async_io` pool changes (1, 2, 4 or 8). The launcher writes the Compose override in the report directory and checks the registered slots. Sixteen warmup orders are excluded. Both the single and batch scenarios use the same workload as the comparison. The idle Prefect stack remains available to the shared API.
+These runs submit only to Queuecumber. Each pool size gets fresh databases, a single Rust worker container, one workflow process and one isolated process. Only the number of Python processes serving the `async_io` pool changes (1, 2, 4 or 8). The launcher writes the Compose override in the report directory and checks the registered slots. Sixteen warmup orders are excluded. Both the single and batch scenarios use the same workload as the comparison. Both `--processes` and `--queuecumber-only` skip Prefect Server, its database and its Process worker. The API rejects Prefect requests before saving orders in these modes.
 
 The report counts distinct PIDs that committed prices. Compare `orders_by_process` with the configured capacity and `components.worker` with the full stack totals. Increasing concurrency can raise PostgreSQL costs and memory use without a proportional improvement in throughput.

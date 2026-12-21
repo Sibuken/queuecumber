@@ -416,7 +416,7 @@ def test_ac105_reconnect_capacity_earlier_timer(db: psycopg.Connection) -> None:
     def listener() -> tuple | None:
         return db.execute(
             "select pid from pg_stat_activity where application_name='ac105' "
-            "and state='idle' and query='LISTEN queuecumber_ready'",
+            "and state='idle' and query like '%LISTEN queuecumber_ready'",
         ).fetchone()
 
     def state(r: str, step: str) -> tuple | None:

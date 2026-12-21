@@ -3,12 +3,12 @@
 """Acknowledge orders after the business commit and the orchestrator's submission."""
 
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from prefect.client.orchestration import get_client
 from prefect.deployments.flow_runs import arun_deployment
 from prefect.types.entrypoint import EntrypointType
@@ -20,6 +20,7 @@ from examples.benchmark.orders.deployment import order_flow
 from examples.benchmark.orders.jobs import ShipmentBatch
 from examples.benchmark.orders.workflow import fulfill
 from examples.fastapi_sqlalchemy.storage import business_engine
+from examples.settings import OrderBenchmarkSettings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -42,16 +43,19 @@ class Payload(BaseModel):
 @asynccontextmanager
 async def lifespan(api: FastAPI) -> AsyncGenerator[None]:
     """Open shared resources once per API process."""
-    deployment = await order_flow.ato_deployment(
-        name="process",
-        work_pool_name="quotes",
-        entrypoint_type=EntrypointType.MODULE_PATH,
-        job_variables={"working_dir": str(Path.cwd())},
-    )
-    api.state.deployment = await deployment.aapply()
+    only = OrderBenchmarkSettings().queuecumber_only
+    if not only:
+        deployment = await order_flow.ato_deployment(
+            name="process",
+            work_pool_name="quotes",
+            entrypoint_type=EntrypointType.MODULE_PATH,
+            job_variables={"working_dir": str(Path.cwd())},
+        )
+        api.state.deployment = await deployment.aapply()
     api.state.orders = business_engine()
     try:
-        async with client() as sdk, get_client() as prefect:
+        context = nullcontext() if only else get_client()
+        async with client() as sdk, context as prefect:
             api.state.sdk = sdk
             api.state.prefect = prefect
             yield
@@ -70,6 +74,8 @@ async def accept(
 ) -> dict[str, str | int]:
     """Start a batch and return its run ID and API process ID."""
     state = request.app.state
+    if engine == "prefect" and state.prefect is None:
+        raise HTTPException(status_code=404, detail="Prefect disabled")
     batch = ShipmentBatch([order.id for order in payload.orders], payload.delay_ms)
     async with state.orders.begin() as conn:
         await conn.execute(

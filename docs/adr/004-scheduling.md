@@ -20,6 +20,16 @@ Each stable schedule name has one owner. Code definitions are versioned by build
 
 Five-field numeric cron supports lists, ranges and steps. Sunday is 0 or 7. When both day fields are constrained, either may match. Evaluate real UTC instants in the IANA zone. Skip nonexistent times and emit two positions for repeated times. Search at most eight years. Counting missed cron ticks grows with their number. Fixed periods use interval arithmetic. SKIP tolerates less than one second of scheduler delay. COALESCE selects the latest tick. CATCH_UP takes the latest 1–100 ticks in chronological order. Apply LATEST, SKIP or PARALLEL overlap afterward.
 
-## Compatibility and rollback
+## Horizontal scaling · 21 December 2026
 
-Migrate under a common lock. Older definitions inherit default, normal and their prior version. Upgrade workers before enabling new routes and PermitRequest. To roll back, pause schedules, stop new starts, drain attempts and preserve unresolved reviews. Restore a build compatible with all open histories. Keep schedule positions, reservations, admissions and history.
+A worker used to check every global deadline and compute the same journal gauges as its peers. An ordinary commit could wake the entire fleet. We keep admission distributed and elect one coordinator per journal. The coordinator holds session advisory lock `17439002` on the direct connection which runs the maintenance transactions. Followers retry once a second. A five-second idle session timeout bounds abandoned idle locks on a responsive database. The connection driver and its maintenance future share a lifetime. Timer and schedule notifications preempt the next deadline. A 250 ms maximum sleep also covers missed events and newly shortened deadlines. No transaction stays open while waiting.
+
+An independent connection on the elected replica computes global metrics every two seconds and performs periodic retention work. The leader stores the snapshot on its session row. Followers read the most recent indexed sample, discarding entries older than ten seconds. Delayed scrapes or a locked log table must not block lease renewal or the next timer.
+
+Ordinary enqueue selects at most one reachable candidate by looking up sessions on either side of the random command ID. Shuffle up to eight candidates from this ordered window, then check apparent capacity until a match is found. Picking the first UUID directly sent 5,617 of 11,568 attempts to one of four replicas in a trial. The shuffle reduces this imbalance and keeps the number of capacity checks bounded. The notification and enqueue commit together. No worker owns the command until the locked claim commits. A worker also scans on slot availability, after subscribing and at least once per second under normal conditions. Quota and resource releases can affect several queues and retain a common wakeup. Deployment changes still notify all workers.
+
+A single dispatcher would serialize all new work. Independent scans on every notification multiplied the empty claim rate. Revisit the bounded candidate search if idle capacity and long queue waits coincide, or partition maintenance if a coordinator cannot keep up. Monitor the shared fairness cursor before raising per-pool concurrency.
+
+## Rollback
+
+This change updates the initial native migration. Use a fresh journal for trials. To roll back a trial, drain the workers and restore the previous build with its matching database snapshot. Keep open histories, schedule positions, reservations and unresolved decisions together. Never change the stored migration checksum.

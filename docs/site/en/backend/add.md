@@ -11,7 +11,7 @@ Suppose you want Queuecumber to run on Redis with PostgreSQL completely absent. 
 | Start, signal, cancel, rerun, schedules and scoped reads | Python `Backend` in `python/queuecumber/backend.py` | An async client that uses the same keys, validation and atomic transitions as the worker |
 | Schema and handler registrations | Rust `Backend::migrate` in `crates/queuecumber-core/src/backend.rs` | Versioned functions, index format and catalog with an installation lock and compatibility checks |
 | Sessions, claims, leases, completions, timers and retries | Rust `Journal` in `crates/queuecumber-core/src/journal.rs` | An authoritative journal plus recoverable indexes for eligible work |
-| Attempt logs and metrics | `LogSink` and `Journal::monitor` | Bounded snapshots, retention and metrics independent of lease renewal |
+| Attempt logs and metrics | `LogSink` and `Journal::maintain` | Bounded snapshots, retention and metrics independent of lease renewal |
 | API, UI and live updates | `ClusterCache`, `Management`, `ReadModel` | Offline snapshots, consistent pages, audit, idempotency receipts and a change feed |
 | Optional integrations | `Demand`, `Notifications`, `StartTarget`, `IntentSource` | Scale-to-zero, webhook delivery, outbox receiver and source, respectively |
 
@@ -90,11 +90,11 @@ Start with a single Redis primary. Use a versioned prefix and isolate each deplo
 Use short [Redis Functions](https://redis.io/docs/latest/develop/programmability/functions-intro/) to prevent concurrent operations from interleaving. Validate all keys, types and preconditions before the first write. Bound each scan and avoid external I/O inside a function. Do not assume a script error rolls back earlier writes.
 
 1. **Start.** Persist the request, first event and ready command together. A lost response must be safe to repeat using the same key.
-2. **Register.** `init` returns a fresh session and a handler catalog. `register` and `pulse` return admission, mode and generation. Stop new claims on drain and wait for active attempts before confirming `drained`.
+2. **Register.** `init` returns a fresh session and a handler catalog. `scan(worker, register, free)` registers or refreshes the session. Return admission, mode, generation, candidate pools and the next retry delay in milliseconds. Returning all free pools is safe. Keep the final admission check in `claim`. Stop new claims on drain and wait for active attempts before confirming `drained`.
 3. **Claim.** Select eligible work for the session and pool, enforce limits, advance the epoch and set an expiry using storage time. Return `None` if idle. Return a `Claim` with the full ordered history for workflows, or the stable effect ID and attempt number for activities. A lost claim response must never trigger a blind second claim.
 4. **Renew.** Return the actual expiry interval and renewal cadence from `lease_policy`. A stale token cannot extend another attempt. The worker stops locally when it cannot confirm ownership. Storage decides which result can commit.
 5. **Finish.** Persist the decision, history, receipt and any next work atomically. Use `Committed`, `Duplicate`, `Conflict`, `Stale` and `RevisionConflict` as shown in the fixture. Acknowledge transport delivery only after the outcome is recorded. Reconcile uncertain external writes or send them for review.
-6. **Recover.** Signal readiness through `listen` after subscription and each reconnect. Run bounded `tick` passes for overdue timers and expired leases. `delay` reports the next wakeup. [XAUTOCLAIM](https://redis.io/docs/latest/commands/xautoclaim/) can reassign idle stream deliveries. It cannot grant an execution lease. Trim only entries that can safely be recovered or discarded.
+6. **Recover.** Signal readiness through `listen(session, wake)` after subscription and each reconnect. Treat targeted notifications as hints. Run bounded timer, schedule and lease recovery in `maintain` even if no slots are free. If you elect a coordinator, test takeover during pending work. [XAUTOCLAIM](https://redis.io/docs/latest/commands/xautoclaim/) can reassign idle stream deliveries. It cannot grant an execution lease. Trim only entries that can safely be recovered or discarded.
 
 ## 4. Connect the producer and management API
 

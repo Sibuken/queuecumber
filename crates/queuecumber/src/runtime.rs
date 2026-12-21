@@ -147,6 +147,11 @@ struct Slot {
     warm: bool,
     lazy: bool,
 }
+impl Slot {
+    fn available(&self) -> bool {
+        self.offer.as_ref().is_some_and(|o| !o.is_closed())
+    }
+}
 struct Process {
     db: Arc<dyn Journal>,
     index: usize,
@@ -281,34 +286,37 @@ impl Scheduler {
             slots,
             ready: self.slots.iter().all(|s| s.warm || s.lazy) && !self.stopping,
         };
-        let status = if self.registered {
-            db.pulse(&worker).await?
-        } else {
-            db.register(&worker).await?
-        };
+        let mut free = Vec::new();
+        if !self.stopping {
+            for slot in self.slots.iter().filter(|s| s.available()) {
+                if !free.contains(&slot.pool) {
+                    free.push(slot.pool.clone());
+                }
+            }
+        }
+        let status = db.scan(&worker, !self.registered, &free).await?;
         self.registered = true;
         if self.stopping && status.mode == Mode::Serving {
             db.drain(&self.session, status.generation).await?;
         }
         self.stopping |= status.mode != Mode::Serving;
-        db.tick().await?;
-        if self.stopping {
+        if self.stopping || !status.admit {
             return Ok(Duration::from_secs(1));
         }
-        let mut free = vec![];
-        if status.admit {
-            for slot in self
-                .slots
-                .iter_mut()
-                .filter(|s| s.offer.as_ref().is_some_and(|o| !o.is_closed()))
-            {
+        let mut ready = status.pools;
+        let mut delay = Duration::from_millis(status.delay_ms).min(Duration::from_secs(1));
+        if !ready.is_empty() {
+            for slot in self.slots.iter_mut().filter(|s| s.available()) {
                 // A miss applies to every free slot in this pool for this scan.
-                if free.contains(&slot.pool) {
+                if !ready.contains(&slot.pool) {
                     continue;
                 }
                 let claimed = Instant::now();
                 let Some(j) = db.claim(&self.session, &slot.pool).await? else {
-                    free.push(slot.pool.clone());
+                    ready.retain(|p| p != &slot.pool);
+                    // An admission race or rate limit can change the next
+                    // deadline after the scan. Refresh it without a tight loop.
+                    delay = delay.min(Duration::from_millis(5));
                     continue;
                 };
                 check(j.owner.session == self.session)?;
@@ -327,16 +335,13 @@ impl Scheduler {
                 }
             }
         }
-        Ok(db
-            .delay(&self.session, &free)
-            .await?
-            .min(Duration::from_secs(1)))
+        Ok(delay)
     }
 }
 
 pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
     db.lease_policy().validate()?;
-    let health = health::start(db.clone()).await?;
+    let (health, snapshot) = health::start().await?;
     let warn = duration("QUEUECUMBER_DRAIN_WARN_MS", 300000)?;
     let budget = duration("QUEUECUMBER_TERMINATION_MS", 50000)?;
     let mut shutdown = signal(SignalKind::terminate())?;
@@ -367,7 +372,13 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
     };
     let (wake, mut notifications) = watch::channel(false);
     let listener_db = db.clone();
-    let mut listener = tokio::spawn(async move { listener_db.listen(wake).await });
+    let session = init.session.clone();
+    let mut listener = tokio::spawn(async move {
+        tokio::select! {
+            result=listener_db.listen(&session, wake) => result,
+            _=listener_db.maintain(&session, snapshot) => Err(Error::other("maintenance stopped")),
+        }
+    });
     loop {
         tokio::select! {
             _ = shutdown.recv() => return Ok(()),

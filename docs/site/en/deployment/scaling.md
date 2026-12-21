@@ -18,6 +18,35 @@ One worker now has five executor processes, one slot each. Three replicas offer 
 
 If five slots in the same pool stay busy and each attempt takes 0.2 seconds on average, that pool can finish about 25 attempts per second before overhead. Measure tail latency, retries and CPU saturation under your workload. For CPU work, start with the available core budget. For I/O, measure downstream connection waits.
 
+## Scale across hosts
+
+Suppose orders arrive at 120/s. Each order needs one external HTTP request lasting 200 ms on average. That activity consumes 24 slots at full utilization. At a planning target of 75% utilization, allow 32 `async_io` slots, or eight replicas with four slots each. A ninth replica keeps that capacity if one host running one replica fails. Measure workflow and other activity pools separately. Include retries and fan-out when counting attempts per order. A downstream limit of 80 requests/s would still cap the service at 80 orders/s.
+
+1. Point every replica at the same journal. Use the same catalog, active build and `QUEUECUMBER_QUEUE` for replicas sharing work. Give each supervisor a separate process and health endpoint. Spread replicas across failure domains.
+2. Start with two replicas if you need automatic takeover. Add processes to a pool while the host has CPU, memory and connection headroom. Add replicas on other hosts for isolation or more capacity. A single supervisor can run several processes but they share its failure domain.
+3. At a fixed input rate, watch [available slots, queue age and timer lag](../observability/metrics.md), PostgreSQL CPU, WAL, lock waits and end-to-end p99. If the oldest eligible work keeps waiting while the relevant pool is full, add replicas gradually. If slots stay free, inspect [routing and limits](../guides/queues.md). If PostgreSQL saturates, check query cost and connection queues before adding workers.
+4. Repeat with representative bursts and one replica offline. Keep the smallest group that meets the latency target during both tests. Scale in only after a sustained quiet period, and drain each removed replica.
+
+### What changes when a replica joins
+
+Each worker claims tasks directly from PostgreSQL. A new command sends a hint to at most one matching session with apparent capacity. The worker checks the journal again on slot release, reconnect and at least once per second during normal operation. Losing a hint can add a polling interval. The locked claim still enforces routing and quotas. Admission for one queue and pool shares a fairness cursor, so throughput need not grow linearly.
+
+PostgreSQL elects one coordinator per journal through a session advisory lock. It handles schedules, timers, expired leases, retention and global metrics. Other workers try to take over once per second after PostgreSQL releases the lock. A lost network connection may take longer to detect. Keep `QUEUECUMBER_LISTEN_DSN` on a direct session. Transaction pooling is suitable for `QUEUECUMBER_DSN`. With no supervisors, maintenance stops until a worker starts.
+
+Check `sum by (journal) (queuecumber_coordinator)` across all replicas. Expect one after startup or failover. Sum process slots and use `max` for shared queue gauges. Check for missing scrape targets before interpreting a zero.
+
+## Read a scaling test
+
+A local test on PostgreSQL 15.20 on 21 December 2026 ran empty workflows at 128 submissions/s for one minute after one minute at 64/s. Each replica count used a fresh database. The last column covers both minutes, including timer probes. CPU is the mean of six container samples and uses one core as the unit.
+
+| Replicas | Completed/s | PostgreSQL CPU, cores | End-to-end p99, ms | Commits in the 128/s trial | Attempts per replica over both trials |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 127.67 | 0.280 | 85.58 | 62,601 | 5,728–5,840 |
+| 4 | 127.67 | 0.316 | 206.61 | 63,325 | 2,813–2,949 |
+| 8 | 127.67 | 0.344 | 22.52 | 63,839 | 1,391–1,484 |
+
+All groups kept up with the offered load. In the four-replica run, 284 of the 316 workflows taking over 50 ms started during the same three seconds. A separate four-replica repeat reached 127.67/s with p99 of 17.64 ms. Repeat each configuration before sizing production for a latency target. Use this example to compare overhead at a fixed arrival rate. An empty workflow cannot predict the capacity of your order handlers. Run `make bench-postgres-scale` from the repository root with Docker and the development dependencies to repeat the test.
+
 ## Keep limits close to the scarce resource
 
 ```python
@@ -39,6 +68,8 @@ async def refresh(warehouse: str) -> str:
 This workflow admits up to three runs for each warehouse key under the named limit. A `lock_key` guards exclusive resources. Select `lock_mode="WAIT"` to queue conflicts or `"REJECT"` to refuse them. Use `ctx.gather(..., concurrency=4)` to bound a single batch. To pace calls across replicas, register `app.rate_policy` and acquire the matching permit in the activity. See [the scheduling examples](https://github.com/Sibuken/queuecumber/blob/master/examples/scheduler/__init__.py).
 
 ## Budget connections during a rollout
+
+For `N` supervisors sharing one PostgreSQL journal, budget up to `N × QUEUECUMBER_DB_POOL_SIZE` query connections and `3 × N + 1` direct connections. With eight replicas and the default pool of eight, that is 64 query and 25 direct connections. Count both builds during a rollout and leave extra room for reconnects. See [connection settings](../reference/configuration.md).
 
 Multiply replicas by processes that open a pool and by the per-process limit, including overflow. Three replicas with two async executors and four connections each can open 24 connections to that dependency. An equally sized replacement doubles the peak to 48. Add API, relay, journal queries, listeners, monitoring, migration and administrative headroom separately.
 

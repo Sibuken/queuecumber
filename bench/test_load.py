@@ -10,7 +10,7 @@ import pytest
 
 from bench.cold import REASONS, REPEATS, durations, entry_time, startup
 from bench.load import check, quantiles, rss_kib
-from bench.report import LATENCIES, REQUIRED, summarize
+from bench.report import LATENCIES, REQUIRED, format_empty_claims, summarize
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,6 +23,12 @@ def test_ac706() -> None:
         check(["expected"], [])
     with pytest.raises(ValueError, match="unaccounted run or non-unique outcome"):
         check(["a"], [("a", "SUCCEEDED", 2)])
+
+
+def test_ac706_lagging_claim_counter() -> None:
+    assert format_empty_claims("-3") == "n/a (counter lag)"
+    assert format_empty_claims(0) == "0"
+    assert format_empty_claims("123") == "123"
 
 
 def test_ac706_partial_report(tmp_path: Path) -> None:

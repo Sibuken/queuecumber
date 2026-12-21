@@ -80,7 +80,8 @@ def compare(folder: Path) -> dict:
     ids = set()
     runs = set()
     results = []
-    engines = ["queuecumber"] if cfg.get("processes") else ["queuecumber", "prefect"]
+    only = cfg.get("queuecumber_only") or cfg.get("processes")
+    engines = ["queuecumber"] if only else ["queuecumber", "prefect"]
     for batch in (1, cfg["batch"]):
         for engine in engines:
             rows = []

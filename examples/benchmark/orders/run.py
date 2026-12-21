@@ -185,12 +185,12 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
         "queuecumber",
         "--version",
     )
-    if args.processes:
+    if args.queuecumber_only:
         with psycopg.connect(dsn(compose, "journal")) as journal:
             slots = journal.execute(
                 "select slots from queuecumber.worker_sessions where active and ready",
             ).fetchall()
-            if len(slots) != 1 or slots[0][0].get("async_io") != args.processes:
+            if len(slots) != 1 or slots[0][0].get("async_io") != (args.processes or 2):
                 msg = f"Unexpected registered pools: {slots}"
                 raise RuntimeError(msg)
             config["slots"] = slots[0][0]
@@ -218,7 +218,9 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
     results = []
     url = "http://" + endpoint(compose, "intake", 8000)
     async with httpx.AsyncClient(base_url=url, timeout=60, trust_env=False) as http:
-        active = ["queuecumber"] if args.processes else ["queuecumber", "prefect"]
+        active = (
+            ["queuecumber"] if args.queuecumber_only else ["queuecumber", "prefect"]
+        )
         for engine in active:
             warmup = Scenario(
                 engine,
@@ -265,12 +267,18 @@ def main() -> None:
         choices=(1, 2, 4, 8),
         help="Run Queuecumber alone with this many async_io processes in one worker",
     )
+    parser.add_argument(
+        "--queuecumber-only",
+        action="store_true",
+        help="Repeat the Queuecumber side with the original two-order warmup",
+    )
     parser.add_argument("--count", type=int, default=400)
     parser.add_argument("--batch", type=int, default=10)
     parser.add_argument("--delay-ms", type=int, default=100)
     parser.add_argument("--concurrency", type=int, default=12)
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
+    args.queuecumber_only |= args.processes is not None
     if not (
         MIN_BATCH <= args.batch <= MAX_BATCH
         and args.count >= args.batch
@@ -303,13 +311,14 @@ def main() -> None:
         "--profile",
         "benchmark",
     ]
-    if args.processes:
-        pools = {"workflow": 1, "async_io": args.processes, "isolated": 1}
+    if args.queuecumber_only:
+        pools = {"workflow": 1, "async_io": args.processes or 2, "isolated": 1}
         override = folder / "pools.json"
         override.write_text(
             json.dumps(
                 {
                     "services": {
+                        "intake": {"environment": {"DEMO_QUEUECUMBER_ONLY": "true"}},
                         "worker": {
                             "environment": {"QUEUECUMBER_POOLS": json.dumps(pools)},
                         },
@@ -332,14 +341,12 @@ def main() -> None:
 
         try:
             dc("build", "worker", "intake")
-            dc(
-                "up",
-                "-d",
-                "--wait",
-                "--wait-timeout",
-                "210",
-                "intake",
-            )
+            up = ("up", "-d", "--wait", "--wait-timeout", "210")
+            if args.queuecumber_only:
+                dc(*up, "orders", "worker", "carrier")
+                dc(*up, "--no-deps", "intake")
+            else:
+                dc(*up, "intake")
             asyncio.run(run(compose, args, folder))
         finally:
             dc("logs", check=False)

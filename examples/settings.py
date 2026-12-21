@@ -27,6 +27,15 @@ class LabSettings(Settings):
     fail_warm: str = Field("no", validation_alias="FAIL_WARM")
 
 
+class OrderBenchmarkSettings(Settings):
+    """Select the active order orchestrators."""
+
+    queuecumber_only: bool = Field(
+        default=False,
+        validation_alias="DEMO_QUEUECUMBER_ONLY",
+    )
+
+
 class CarrierSettings(BusinessSettings):
     """Configure the simulated carrier service."""
 

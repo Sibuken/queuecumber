@@ -37,7 +37,7 @@ GROUP BY status;
 
 The default history window is 30 days for `FAILED` and `TIMED_OUT`, seven days for other closed runs. Log buffers have a three-day policy and can expire earlier. Management receipts have 90 days and audit records 365 days. [Request keys](../guides/keys.md) expire according to their own TTL. Keys without a TTL persist.
 
-The worker's monitoring loop calls `queuecumber.cleanup(now(),32)` in bounded batches. Cleanup removes history and graph nodes, then marks the run with `purged_at`. The run row remains. A child may still be needed by its parent. Running attempts, outstanding compensations and steps under review can also block cleanup. Inspect these before changing retention. Never delete related rows by hand to clear a backlog.
+The elected coordinator calls `queuecumber.cleanup(now(),32)` in bounded batches. Cleanup removes history and graph nodes, then marks the run with `purged_at`. The run row remains. A child may still be needed by its parent. Running attempts, outstanding compensations and steps under review can also block cleanup. Inspect these before changing retention. Never delete related rows by hand to clear a backlog.
 
 ## If the table stays large
 

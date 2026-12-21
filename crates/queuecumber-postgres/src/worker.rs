@@ -19,14 +19,11 @@ enum Command {
     Renew,
     Permit,
     CancelRequested,
-    Tick,
-    Delay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Control {
-    Register,
-    Pulse,
+    Scan,
     Drain,
     Drained,
 }
@@ -66,8 +63,6 @@ impl Postgres {
     fn route(&self, op: Command) -> (&Pool, &'static str) {
         match op {
             Command::Claim => (&self.scheduler, "claim"),
-            Command::Tick => (&self.scheduler, "tick"),
-            Command::Delay => (&self.scheduler, "delay"),
             Command::Renew => (&self.renewals, "renew"),
             Command::Finish => (&self.tasks, "finish"),
             Command::Permit => (&self.tasks, "permit"),
@@ -83,8 +78,7 @@ fn retry(op: Command, closed: bool, sqlstate: Option<&str>) -> bool {
 impl Postgres {
     async fn control(&self, op: Control, request: &Value) -> Result<Value> {
         let op = match op {
-            Control::Register => "register",
-            Control::Pulse => "pulse",
+            Control::Scan => "scan",
             Control::Drain => "drain",
             Control::Drained => "drained",
         };
@@ -177,14 +171,12 @@ impl Journal for Postgres {
             .map(|r| r.get(0))
             .ok_or_else(|| Error::other("missing deployment"))
     }
-    async fn register(&self, worker: &WorkerInfo) -> Result<Admission> {
+    async fn scan(&self, worker: &WorkerInfo, register: bool, free: &[String]) -> Result<Scan> {
+        let mut request = json!(worker);
+        request["free"] = json!(free);
+        request["register"] = register.into();
         Ok(serde_json::from_value(
-            self.control(Control::Register, &json!(worker)).await?,
-        )?)
-    }
-    async fn pulse(&self, worker: &WorkerInfo) -> Result<Admission> {
-        Ok(serde_json::from_value(
-            self.control(Control::Pulse, &json!(worker)).await?,
+            self.control(Control::Scan, &request).await?,
         )?)
     }
     async fn drain(&self, session: &str, generation: u64) -> Result<()> {
@@ -238,64 +230,14 @@ impl Journal for Postgres {
             Ok(ms) => Permit::RetryAfter(Duration::from_millis(ms)),
         })
     }
-    async fn tick(&self) -> Result<()> {
-        self.apply(Command::Tick, &Value::Null).await?;
-        Ok(())
+    async fn maintain(&self, session: &str, snapshot: watch::Sender<String>) {
+        crate::coordinator::run(&self.listener, session, snapshot).await
     }
-    async fn delay(&self, session: &str, free: &[String]) -> Result<Duration> {
-        let value = self
-            .apply(Command::Delay, &json!({"session":session,"free":free}))
-            .await?;
-        Ok(Duration::from_millis(serde_json::from_value(value)?))
-    }
-    async fn monitor(&self, snapshot: watch::Sender<String>) {
-        let dsn = &self.listener;
-        let Ok(mut config) = dsn.parse::<tokio_postgres::Config>() else {
-            return;
-        };
-        config.application_name("qc-metrics");
-        let mut timer = tokio::time::interval(Duration::from_secs(2));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            timer.tick().await;
-            let Ok((db, conn)) = config.connect(Tls).await else {
-                continue;
-            };
-            tokio::spawn(conn);
-            if db
-                .batch_execute("set statement_timeout=1500")
-                .await
-                .is_err()
-            {
-                continue;
-            }
-            let mut cycles = 0;
-            loop {
-                let Ok(row) = db.query_one("select queuecumber.monitoring()", &[]).await else {
-                    break;
-                };
-                let data: serde_json::Value = row.get(0);
-                if let Some(fields) = data.as_object() {
-                    let metrics = fields
-                        .iter()
-                        .map(|(key, value)| format!("queuecumber_{key} {value}\n"))
-                        .collect::<String>();
-                    snapshot.send_replace(metrics);
-                }
-                if cycles == 0 {
-                    let _ = db
-                        .execute("select queuecumber.cleanup(now(),32)", &[])
-                        .await;
-                }
-                cycles = (cycles + 1) % 30;
-                timer.tick().await;
-            }
-        }
-    }
-    async fn listen(&self, tx: watch::Sender<bool>) -> Result<()> {
+    async fn listen(&self, session: &str, tx: watch::Sender<bool>) -> Result<()> {
+        let id = uuid::Uuid::parse_str(session).map_err(Error::other)?;
         loop {
             if !(self.fault)("disconnect") {
-                let _ = subscribe(&self.listener, Topic::Ready, |initial| {
+                let _ = subscribe(&self.listener, Topic::Ready(id), |initial| {
                     if initial || !(self.fault)("suppress") {
                         println!("{}", if initial { "subscribed" } else { "notified" });
                         tx.send_replace(true);
@@ -309,7 +251,7 @@ impl Journal for Postgres {
 }
 
 pub enum Topic {
-    Ready,
+    Ready(uuid::Uuid),
     Changes,
 }
 pub async fn subscribe(dsn: &str, topic: Topic, mut notify: impl FnMut(bool)) -> Result<()> {
@@ -317,10 +259,10 @@ pub async fn subscribe(dsn: &str, topic: Topic, mut notify: impl FnMut(bool)) ->
         .await
         .map_err(|_| Error::other("listener connection failed"))?;
     let sql = match topic {
-        Topic::Ready => "LISTEN queuecumber_ready",
-        Topic::Changes => "LISTEN qc_changes",
+        Topic::Ready(id) => format!("LISTEN qc_{}; LISTEN queuecumber_ready", id.simple()),
+        Topic::Changes => "LISTEN qc_changes".to_string(),
     };
-    let mut subscribe = Box::pin(client.batch_execute(sql));
+    let mut subscribe = Box::pin(client.batch_execute(&sql));
     let mut active = false;
     loop {
         tokio::select! {

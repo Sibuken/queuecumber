@@ -22,14 +22,10 @@ fn status(ok: bool) -> StatusCode {
         StatusCode::SERVICE_UNAVAILABLE
     }
 }
-pub async fn start(
-    db: std::sync::Arc<dyn queuecumber_core::Journal>,
-) -> Result<watch::Sender<Health>> {
-    SNAPSHOT.get_or_init(|| watch::channel(String::new()).0);
-    let snapshot = SNAPSHOT.get().unwrap().clone();
-    tokio::spawn(async move {
-        db.monitor(snapshot).await;
-    });
+pub async fn start() -> Result<(watch::Sender<Health>, watch::Sender<String>)> {
+    let snapshot = SNAPSHOT
+        .get_or_init(|| watch::channel(String::new()).0)
+        .clone();
     let (tx, rx) = watch::channel(Health {
         started: false,
         ready: false,
@@ -51,7 +47,7 @@ pub async fn start(
             eprintln!("probe server: {e}")
         }
     });
-    Ok(tx)
+    Ok((tx, snapshot))
 }
 
 async fn startup(State(rx): State<Receiver>) -> StatusCode {

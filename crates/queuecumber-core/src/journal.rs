@@ -55,7 +55,9 @@ pub enum Mode {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Admission {
+pub struct Scan {
+    pub pools: Vec<String>,
+    pub delay_ms: u64,
     pub mode: Mode,
     pub generation: u64,
     pub admit: bool,
@@ -123,8 +125,9 @@ pub trait Journal: LogSink {
     /// The duration must match the expiry actually written by claim and renew.
     fn lease_policy(&self) -> LeasePolicy;
     async fn init(&self) -> Result<Session>;
-    async fn register(&self, worker: &WorkerInfo) -> Result<Admission>;
-    async fn pulse(&self, worker: &WorkerInfo) -> Result<Admission>;
+    /// Register or refresh the session, then return possible work in free
+    /// pools and the next retry delay. A scan never leases a command.
+    async fn scan(&self, worker: &WorkerInfo, register: bool, free: &[String]) -> Result<Scan>;
     async fn drain(&self, session: &str, generation: u64) -> Result<()>;
     async fn drained(&self, session: &str) -> Result<bool>;
 
@@ -142,14 +145,15 @@ pub trait Journal: LogSink {
         policy: &str,
         key: &str,
     ) -> Result<Permit>;
-    /// Process due timers, schedules and expired leases in bounded batches.
-    async fn tick(&self) -> Result<()>;
-    async fn delay(&self, session: &str, free: &[String]) -> Result<Duration>;
     async fn demand(&self, queue: &str, pool: &str, build: &str) -> Result<bool>;
     /// Signal once on subscription and again after each reconnect. The worker
     /// rescans storage even if a notification is lost or duplicated.
-    async fn listen(&self, wake: watch::Sender<bool>) -> Result<()>;
-    async fn monitor(&self, _snapshot: watch::Sender<String>) {}
+    async fn listen(&self, session: &str, wake: watch::Sender<bool>) -> Result<()>;
+    /// Drive global maintenance independently of available execution slots.
+    /// Providers own coordination and publishing shared journal metrics.
+    async fn maintain(&self, _session: &str, _snapshot: watch::Sender<String>) {
+        std::future::pending().await
+    }
 }
 
 #[cfg(test)]

@@ -74,13 +74,20 @@ impl Journal for Store {
             catalog: json!({(HANDLER):self.definition}),
         })
     }
-    async fn register(&self, worker: &WorkerInfo) -> Result<Admission> {
-        self.pulse(worker).await
-    }
-    async fn pulse(&self, worker: &WorkerInfo) -> Result<Admission> {
-        let state = self.state.lock().unwrap();
+    async fn scan(&self, worker: &WorkerInfo, _: bool, free: &[String]) -> Result<Scan> {
+        let mut state = self.state.lock().unwrap();
+        if state.result.is_none()
+            && state
+                .lease
+                .as_ref()
+                .is_some_and(|(_, until)| *until <= Instant::now())
+        {
+            state.lease = None;
+        }
         let stop = state.draining || state.result.is_some();
-        Ok(Admission {
+        Ok(Scan {
+            pools: free.to_vec(),
+            delay_ms: 100,
             generation: 1,
             admit: worker.ready && worker.active && !stop,
             mode: if stop { Mode::Draining } else { Mode::Serving },
@@ -165,31 +172,16 @@ impl Journal for Store {
             revision: state.result.is_some().then_some(2),
         })
     }
-    async fn tick(&self) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
-        if state.result.is_none()
-            && state
-                .lease
-                .as_ref()
-                .is_some_and(|(_, until)| *until <= Instant::now())
-        {
-            state.lease = None;
-        }
-        Ok(())
-    }
     async fn cancel_requested(&self, _: &Owner) -> Result<bool> {
         Ok(false)
     }
     async fn permit(&self, _: &Owner, _: &str, _: &str, _: &str) -> Result<Permit> {
         Ok(Permit::Denied)
     }
-    async fn delay(&self, _: &str, _: &[String]) -> Result<Duration> {
-        Ok(Duration::from_millis(100))
-    }
     async fn demand(&self, _: &str, pool: &str, _: &str) -> Result<bool> {
         Ok(pool == "workflow")
     }
-    async fn listen(&self, wake: watch::Sender<bool>) -> Result<()> {
+    async fn listen(&self, _: &str, wake: watch::Sender<bool>) -> Result<()> {
         wake.send_replace(true);
         wake.closed().await;
         Ok(())
@@ -207,7 +199,16 @@ mod tests {
         assert!(store.renew(&old.owner).await.unwrap());
         store.state.lock().unwrap().lease.as_mut().unwrap().1 = Instant::now();
         assert!(!store.renew(&old.owner).await.unwrap());
-        store.tick().await.unwrap();
+        let worker = WorkerInfo {
+            session: SESSION.into(),
+            node: "test".into(),
+            queue: "default".into(),
+            build: "test".into(),
+            active: true,
+            ready: true,
+            slots: Default::default(),
+        };
+        store.scan(&worker, false, &[]).await.unwrap();
         let job = store.claim(SESSION, "workflow").await.unwrap().unwrap();
         assert!(job.owner.token.epoch > old.owner.token.epoch);
         for (owner, base, value, status) in [

@@ -166,9 +166,15 @@ CREATE TABLE worker_sessions (
     drain_generation BIGINT,
     queue TEXT DEFAULT 'default'::text NOT NULL,
     draining_at TIMESTAMP WITH TIME ZONE,
+    sampled_at TIMESTAMP WITH TIME ZONE,
+    metrics JSONB,
     CONSTRAINT worker_sessions_pkey PRIMARY KEY (id),
     CONSTRAINT worker_sessions_mode_check CHECK (mode = ANY (ARRAY['SERVING'::text, 'DRAINING'::text, 'DRAINED'::text]))
 );
+
+CREATE INDEX wake_worker ON worker_sessions (queue, build, id)
+    WHERE active AND ready AND mode='SERVING';
+CREATE INDEX latest_metrics ON worker_sessions (sampled_at DESC) WHERE sampled_at IS NOT NULL;
 
 CREATE TABLE buckets (
     namespace TEXT NOT NULL,
@@ -449,6 +455,8 @@ CREATE TABLE attempts (
 
 CREATE INDEX attempt_timeline ON attempts (run_id, began_at);
 
+CREATE INDEX busy_worker ON attempts (session_id, command_id) WHERE state='RUNNING';
+
 CREATE INDEX expired ON attempts (lease_until, attempt_id) WHERE (state = 'RUNNING'::text);
 
 CREATE UNIQUE INDEX live_attempt ON attempts (run_id, step_id) WHERE (state = 'RUNNING'::text);
@@ -516,15 +524,43 @@ begin
  insert into history(run_id,seq,data,attempt_id) values(r,n,e,a);
 end$$;
 
+-- A wakeup is a hint, never a reservation. Start at the random command UUID
+-- and wrap once. Shuffle a bounded window so uneven gaps between session
+-- UUIDs do not send every command in a large range to the same worker.
+create function wake_worker_for(cmd commands) returns void language plpgsql as $$
+declare target uuid; current_build text;
+begin
+ select build into current_build from deployments where namespace='cloud' and worker_group='cloud';
+ with candidates as (
+   (select id,slots from worker_sessions where queue=cmd.queue and build=current_build
+     and active and ready and mode='SERVING' and expires_at>statement_timestamp()
+     and slots ? cmd.pool and id>=cmd.command_id order by id limit 8)
+   union all
+   (select id,slots from worker_sessions where queue=cmd.queue and build=current_build
+     and active and ready and mode='SERVING' and expires_at>statement_timestamp()
+     and slots ? cmd.pool and id<cmd.command_id order by id limit 8)
+   limit 8
+ )
+ select w.id into target from (select * from candidates order by random() limit 8) w
+ where (w.slots->>cmd.pool)::int > (
+   select count(*) from attempts a join commands c using(command_id)
+   where a.session_id=w.id and a.state='RUNNING' and c.pool=cmd.pool)
+ limit 1;
+ if found then
+  perform pg_notify('qc_'||replace(target::text,'-',''),'');
+ end if;
+end$$;
+
 create or replace function enqueue(r uuid,s text,delay_ms bigint default 0) returns void language plpgsql as $$
+declare cmd commands;
 begin
  update steps set state=case when delay_ms>0 then 'RETRY_WAIT' else 'READY' end where run_id=r and step_id=s;
  insert into commands(run_id,step_id,namespace,pool,due_at,dispatch_no)
  select r,s,namespace,case when s='' then 'workflow' else 'async_io' end,
  clock_timestamp()+delay_ms*interval '1 millisecond',
  (select coalesce(max(dispatch_no),0)+1 from commands where run_id=r and step_id=s)
- from runs where run_id=r;
- perform pg_notify('queuecumber_ready','');
+ from runs where run_id=r returning * into cmd;
+ perform wake_worker_for(cmd);
 end$$;
 
 create or replace function submit(j jsonb) returns jsonb language plpgsql as $$
@@ -638,7 +674,7 @@ begin
    if (cmd->>'duration_ms')::bigint<0 then raise exception 'invalid timer'; end if;
    insert into steps(run_id,step_id,position,state) values(r,k,n,'WAITING');
    insert into timers(run_id,step_id,due_at) values(r,k,clock_timestamp()+(cmd->>'duration_ms')::bigint*interval '1 millisecond');
-   perform pg_notify('queuecumber_ready','');
+   perform pg_notify('qc_maintenance','timer');
   else
    select definition into strict d from catalog where name=cmd->>'handler' and definition->>'kind'='activity';
    insert into steps(run_id,step_id,handler,input,position,effect_id,policy)
@@ -800,7 +836,10 @@ begin
  when 'permit' then return permit(j);
  when 'claim' then return claim(j);
  when 'finish' then return finish(j);
- when 'tick' then perform schedule_tick(clock_timestamp()); perform tick();
+ when 'tick' then
+  perform schedule_tick(clock_timestamp());
+  perform tick();
+  return apply('delay','{"free":[]}'::jsonb);
  when 'schedule' then
   if j->>'namespace' is distinct from j->'definition'->>'namespace' or j->>'tenant' is distinct from j->'definition'->>'tenant'
     or j->>'name' is distinct from j->'definition'->>'name' then raise exception 'schedule scope'; end if;
@@ -858,7 +897,31 @@ declare
  caps jsonb:=j->'slots';
  compatible jsonb; route record;
  expected bigint:=(j->>'generation')::bigint;
+ admission jsonb;
+ due text[]; next_due timestamptz; t timestamptz;
 begin
+ if op='scan' then
+  admission:=runtime(case when (j->>'register')::boolean then 'register' else 'pulse' end,j);
+  if (admission->>'admit')::boolean and jsonb_array_length(j->'free')>0 then
+   t:=clock_timestamp();
+   select array_agg(pool) filter (where wake<=t),min(wake) filter (where wake>t and isfinite(wake))
+    into due,next_due from pool_deadlines(sid,j->'free');
+  end if;
+  return admission||jsonb_build_object('pools',coalesce(due,'{}'::text[]),
+   'delay_ms',greatest(1,least(1000,ceil(extract(epoch from (next_due-clock_timestamp()))*1000)))::int);
+ end if;
+ -- A wakeup is not a heartbeat. Skip unchanged session writes for up to
+ -- five seconds. Claim still locks and validates the deployment and session.
+ if op='pulse' then
+  select jsonb_build_object('mode',w.mode,'generation',d.generation,
+                            'admit',w.active and w.build=d.build and w.mode='SERVING')
+  into admission
+  from worker_sessions w cross join deployments d
+  where w.id=sid and d.namespace='cloud' and d.worker_group='cloud'
+    and w.mode<>'DRAINED' and w.expires_at>clock_timestamp()+interval '15 seconds'
+    and w.slots=caps and w.ready=(w.mode='SERVING' and (j->>'ready')::boolean is true);
+  if found then return admission; end if;
+ end if;
  if op='activate' then
   select * into strict g from deployments where namespace='cloud' and worker_group=j->>'group' for update;
   if coalesce(j->>'key','')='' then raise exception 'request key required'; end if;
@@ -988,7 +1051,6 @@ begin
  perform emit(r,jsonb_build_object('event',case st when 'SUCCEEDED' then 'WorkflowSucceeded'
  when 'FAILED' then 'WorkflowFailed' when 'CANCELLED' then 'Cancelled' else 'TimedOut' end,
  'value',coalesce(o->'success',o->'failure')));
- perform pg_notify('queuecumber_ready','closed');
 end$$;
 
 create or replace function deliver(r uuid) returns void language plpgsql as $$
@@ -1109,7 +1171,7 @@ begin
   if not exists(select from runs x join catalog c on x.workflow=c.name where x.run_id=r and c.definition->'signals' ? (cmd->>'schema')) then raise exception 'undeclared signal'; end if;
   if not consume_signal(r,k,cmd->>'schema') and cmd->>'timeout_ms' is not null then
    insert into timers(run_id,step_id,due_at) values(r,k,clock_timestamp()+(cmd->>'timeout_ms')::bigint*interval '1 ms');
-   perform pg_notify('queuecumber_ready','timer');
+   perform pg_notify('qc_maintenance','timer');
   end if;
  when 'compensate' then update runs set compensation_step=k where run_id=r; perform unwind(r);
  else raise exception 'unknown workflow command';
@@ -1273,7 +1335,14 @@ create or replace trigger run_limits before insert on runs for each row execute 
 create or replace function release_limits() returns trigger language plpgsql set search_path=queuecumber,pg_catalog as $$
 begin
  delete from reservations where run_id=new.run_id;
- perform pg_notify('queuecumber_ready','release');
+ -- A completed root with no dependents cannot unblock another worker.
+ if found or new.resource_key is not null then
+  perform pg_notify('queuecumber_ready','release');
+ end if;
+ if exists(select from children where child=new.run_id)
+    or exists(select from schedule_slots where run_id=new.run_id) then
+  perform pg_notify('qc_maintenance','release');
+ end if;
  return new;
 end$$;
 
@@ -1324,9 +1393,9 @@ $$;
 
 -- Evaluate the first eligible deadline in each free pool. Looking up the
 -- minimum across all commands can make an idle pool scan the entire journal.
-create function ready_at(worker_id uuid, free_pools jsonb)
-returns table(wake timestamptz) language sql stable as $$
- select min(candidate.due)
+create function pool_deadlines(worker_id uuid, free_pools jsonb)
+returns table(pool text, wake timestamptz) language sql stable as $$
+ select p.pool, candidate.due
  from worker_sessions u
  cross join (select distinct jsonb_array_elements_text(free_pools) as pool) p
  cross join lateral (
@@ -1337,6 +1406,11 @@ returns table(wake timestamptz) language sql stable as $$
     limit 1
  ) candidate
  where u.id=worker_id and u.active
+$$;
+
+create function ready_at(worker_id uuid, free_pools jsonb)
+returns table(wake timestamptz) language sql stable as $$
+ select min(wake) from pool_deadlines(worker_id,free_pools)
 $$;
 
 create or replace view waiting_commands as
@@ -1466,7 +1540,7 @@ begin
   update schedules set build=b,definition=d,next_at=case when definition=d then next_at else first_at end,
    pending=case when definition=d then pending end where name=old.name;
  else insert into schedules(name,owner,build,definition,next_at) values(d->>'name',kind,b,d,first_at); end if;
- perform pg_notify('queuecumber_ready','schedule');
+ perform pg_notify('qc_maintenance','schedule');
 end$$;
 
 create or replace function publish_schedule(d jsonb,b text) returns void language plpgsql as $$
@@ -1497,7 +1571,7 @@ begin
   else s.next_at:=null; end if;
  end if;
  update schedules set paused=(j->>'paused')::boolean,next_at=s.next_at where name=s.name;
- perform pg_notify('queuecumber_ready','schedule');
+ perform pg_notify('qc_maintenance','schedule');
 end$$;
 
 create or replace function schedule_tick(t timestamptz) returns void language plpgsql as $$

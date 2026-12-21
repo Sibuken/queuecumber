@@ -156,6 +156,7 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
                 urlopen("http://127.0.0.1:8080/metrics", timeout=3).read().decode()
             )
             assert r not in metrics
+            assert "queuecumber_coordinator 1" in metrics.splitlines()
             for name in [
                 "queue_depth",
                 "queue_age_seconds",

@@ -73,6 +73,11 @@ def _warm_path(row: dict, targets: list[str], missing: list[str]) -> None:
                 )
 
 
+def format_empty_claims(delta: str | int) -> str:
+    """Preserve the raw delta, but flag a lagging PostgreSQL function counter."""
+    return str(delta) if int(delta) >= 0 else "n/a (counter lag)"
+
+
 def profile_tables(
     rows: list[dict],
     profiles: set[str],
@@ -91,7 +96,8 @@ def profile_tables(
                 f"{r['name']} | {r['runs']} | {r['target']:g} | "
                 f"{r['throughput']:.2f} | {r['backlog']} | "
                 f"{r['drain_seconds']:.2f} | {r['wal_per_run']:.0f} | "
-                f"{r['empty_claims']} | {r['expired']} | {r['errors']} | "
+                f"{format_empty_claims(r['empty_claims'])} | "
+                f"{r['expired']} | {r['errors']} | "
                 f"{r['open']} | {r['missing_logs']}"
                 for r in rows
             ),

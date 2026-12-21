@@ -6,25 +6,25 @@ An HTTP 202 tells the caller the orchestrator accepted the run. The order can st
 
 ## Results
 
-On this host Queuecumber processed 9.8 times as many orders per second as Prefect Process for single orders and 10.7 times as many for batches. Moving from one to ten orders per run increased throughput by a factor of 10.8 for Queuecumber and 9.9 for Prefect.
+Queuecumber processed **13.9×** as many single orders per second and **13.0×** as many orders in batches of ten as the recorded Prefect Process baseline. The original ratios were 9.8× and 10.7×.
 
-All 4,800 orders reached `quoted`. We verified each price, exactly one carrier call per order and all 2,640 successful runs. Latencies are p50 / p95 / p99.
+On 21 December 2026 we repeated only the Queuecumber side using a local build with the updated PostgreSQL scheduler. The Prefect rows come from the original separate server and Process worker. We recomputed that report from the saved raw rounds. Each engine accounts for 2,400 verified orders and 1,320 successful runs. Every order received the expected price, reached `quoted` and made exactly one carrier call. Latencies are p50 / p95 / p99.
 
 | Engine | Orders per request | Orders/s | HTTP 202, ms | Time to commit, s |
 | --- | ---: | ---: | ---: | ---: |
-| Queuecumber | 1 | 10.43 | 26.62 / 67.08 / 117.62 | 22.91 / 45.74 / 48.69 |
-| Prefect Process | 1 | 1.06 | 301.75 / 569.10 / 711.19 | 183.24 / 345.90 / 367.35 |
-| Queuecumber | 10 | 112.58 | 38.73 / 79.86 / 105.53 | 1.88 / 3.28 / 3.48 |
-| Prefect Process | 10 | 10.49 | 332.06 / 558.56 / 614.27 | 20.18 / 35.43 / 38.62 |
+| Queuecumber | 1 | 14.761 | 17.34 / 36.88 / 86.84 | 13.19 / 25.15 / 26.30 |
+| Prefect Process | 1 | 1.065 | 301.75 / 569.10 / 711.19 | 183.24 / 345.90 / 367.35 |
+| Queuecumber | 10 | 135.947 | 22.81 / 95.25 / 101.71 | 1.47 / 2.72 / 2.85 |
+| Prefect Process | 10 | 10.492 | 332.06 / 558.56 / 614.27 | 20.18 / 35.43 / 38.62 |
 
 | Engine | Orders per request | Orders/s by burst | Carrier HTTP p50, ms |
 | --- | ---: | ---: | ---: |
-| Queuecumber | 1 | 11.10 / 7.85 / 14.24 | 106.61 |
+| Queuecumber | 1 | 14.745 / 14.577 / 14.967 | 105.31 |
 | Prefect Process | 1 | 1.12 / 1.06 / 1.02 | 108.04 |
-| Queuecumber | 10 | 110.21 / 110.83 / 116.94 | 119.02 |
+| Queuecumber | 10 | 136.98 / 134.68 / 136.21 | 104.15 |
 | Prefect Process | 10 | 10.09 / 10.99 / 10.44 | 112.34 |
 
-Each combination covers three bursts of 400 orders. For single orders the driver sends 400 requests per burst. For batches it sends 40 requests with ten orders each. Each request starts one workflow or flow. The client keeps up to 12 requests in flight, replenishing them as soon as the API responds. The queue drains between bursts. The driver alternates which engine runs first and excludes two warmup orders per engine.
+Each combination covers three bursts of 400 orders. For single orders the driver sends 400 requests per burst. For batches it sends 40 requests with ten orders each. Each request starts one workflow or flow. The client keeps up to 12 requests in flight, replenishing them as soon as the API responds. The queue drains between bursts. Both tests excluded two warmup orders per engine. The original test alternated engines. The repeat started only the Queuecumber stack.
 
 - **Orders/s** divides the total number of orders by the sum of burst durations. Each burst starts immediately before submission and ends at the last committed status change. Use these numbers to estimate how long a backlog takes to drain.
 - **HTTP** covers the client round trip to 202. **Time to commit** starts at the initial insert and ends at the commit of the status update. Both timestamps for the latter come from the orders database, using `clock_timestamp()` and `pg_xact_commit_timestamp(xmin)`. These intervals overlap. Do not add them.
@@ -34,19 +34,28 @@ Each combination covers three bursts of 400 orders. For single orders the driver
 
 | Engine | Orders per request | CPU ms/order | Mean cores | Peak MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Queuecumber | 1 | 108.76 | 1.10 | 764.4 |
+| Queuecumber | 1 | 45.96 | 0.65 | 502.6 |
 | Prefect Process | 1 | 1966.70 | 2.09 | 904.4 |
-| Queuecumber | 10 | 18.44 | 1.57 | 751.9 |
+| Queuecumber | 10 | 7.83 | 0.75 | 519.7 |
 | Prefect Process | 10 | 193.98 | 1.97 | 912.9 |
 
 CPU ms per order by service. The orchestration database is the Queuecumber journal or the Prefect metadata store.
 
 | Engine | Batch | FastAPI | Orders DB | Carrier | Worker | Orchestration DB | Prefect Server |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Queuecumber | 1 | 3.36 | 7.42 | 0.53 | 18.55 | 78.89 | — |
+| Queuecumber | 1 | 2.62 | 9.99 | 0.74 | 15.23 | 17.39 | — |
 | Prefect Process | 1 | 19.40 | 26.92 | 0.59 | 1511.09 | 69.45 | 339.24 |
-| Queuecumber | 10 | 0.44 | 3.36 | 0.45 | 9.12 | 5.06 | — |
+| Queuecumber | 10 | 0.39 | 2.63 | 0.28 | 3.34 | 1.19 | — |
 | Prefect Process | 10 | 1.87 | 4.83 | 0.45 | 152.45 | 7.43 | 26.95 |
+
+## What changed for Queuecumber?
+
+Throughput rose by 41.5% for singles and 20.8% for batches. Journal CPU time per order fell by 78.0% and 76.4%, respectively. The two activity processes each completed 600 orders per scenario. The p95 time to commit a batch order fell from 3.28 s to 2.72 s, while p95 HTTP acknowledgement time rose from 79.86 ms to 95.25 ms. See [horizontal scaling](../deployment/scaling.md) for a separate test with multiple supervisors.
+
+| Orders/request | Previous orders/s | New orders/s | Previous journal CPU ms/order | New journal CPU ms/order |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.429 | 14.761 | 78.89 | 17.39 |
+| 10 | 112.578 | 135.947 | 5.06 | 1.19 |
 
 The driver samples Docker counters for FastAPI, the orders database, the carrier and the active orchestration stack. Queuecumber includes the worker and journal database. Prefect includes its server, metadata database and Process worker with all subprocesses. The load generator and inactive orchestrator are excluded.
 
@@ -58,9 +67,11 @@ The same carrier container waits 100 ms before replying to each request. Every o
 
 Queuecumber reuses executors and has one workflow slot and two async activity slots. Prefect runs a deployment on a separate Process worker with a limit of two flows, a 100 ms poll interval and a new process per flow. The task has caching disabled. The FastAPI process never executes the flow.
 
-These figures describe bursts on one shared ARM64 Docker host with 10 logical CPUs and 11.7 GiB of RAM. A separate PostgreSQL soak ran concurrently. Its counters are excluded, but contention can affect elapsed time. The test does not determine sustained capacity or isolate the cost of the scheduler.
+Both runs used FastAPI 0.165.2, CPython 3.14.11, SQLAlchemy 2.1.10, psycopg 3.3.10 and PostgreSQL 15.20. These figures describe bursts on one shared ARM64 Docker host with 10 logical CPUs and 11.7 GiB of RAM. A separate PostgreSQL soak ran during the original comparison only. Its counters are excluded, but contention can affect elapsed time. The test does not determine sustained capacity or isolate the cost of the scheduler.
 
 ## How many Python processes should a worker use?
+
+The following scaling results come from Queuecumber 0.2.0. Repeat them on your deployed build before choosing a pool size.
 
 One Queuecumber container ran one Rust worker. Only the number of Python processes in the `async_io` pool changed. Both `workflow` and `isolated` kept one process. Each configuration started with fresh databases. We checked the registered slots and excluded 16 warmup orders. Only Queuecumber received orders in these series.
 
@@ -100,7 +111,7 @@ See `examples/benchmark/orders/scale-results.json` for orders per process and pe
 Use Python 3.14 and Docker Compose v2 with a local Unix socket. From the repository root, run the following command.
 
 ```bash
-make bench-orders BENCH_ARGS="--count 400 --batch 10 --concurrency 12 --delay-ms 100 --repeats 3"
+make bench-orders BENCH_ARGS="--queuecumber-only --count 400 --batch 10 --concurrency 12 --delay-ms 100 --repeats 3"
 ```
 
 Open `summary.json` in the printed report directory. To recompute the tables from the raw rounds, use that directory in place of `reports/RUN`.
@@ -109,8 +120,6 @@ Open `summary.json` in the printed report directory. To recompute the tables fro
 uv run --project examples --locked python -m examples.benchmark.orders.report reports/RUN
 ```
 
-The recorded runs used Python’s `urllib.request` to call the carrier. The example subsequently switched to `http.client`. Both use one request per order and the same rate service.
-
-Queuecumber 0.2.0, Prefect 3.9.8, FastAPI 0.165.2, CPython 3.14.11, SQLAlchemy 2.1.10, psycopg 3.3.10, PostgreSQL 15.20. Run ID `qcorders5bf1b3f8fe32`. The summary and benchmark source are in `examples/benchmark/orders/`.
+Omit `--queuecumber-only` to run both engines. The repeat (`qcordersfd49224a52fc`) used a locally modified 0.3.0 binary. Its summary is in `examples/benchmark/orders/queuecumber-results.json`. The original Queuecumber 0.2.0 and Prefect 3.9.8 comparison (`qcorders5bf1b3f8fe32`) is in `examples/benchmark/orders/results.json`. The repeat used `http.client` for the carrier request. The original used `urllib.request`. Background load also differed, so these runs cannot isolate the effect of PostgreSQL optimizations.
 
 The API commits before submitting work so that both backends use the same handoff. A crash in that gap can leave an order without a run. For production delivery across databases, see the [transactional outbox](../backend/outbox.md).

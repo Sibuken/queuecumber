@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
+from urllib.request import urlopen
 from uuid import uuid4
 
 import psycopg
@@ -69,6 +70,151 @@ def test_ac401_routing(db: psycopg.Connection) -> None:
     assert not claim(db, sid, "async_io")
     assert claim(db, sid)["token"]["run_id"] == r
     print("gpu version 2 routed")
+
+
+def test_ac401_poll_only_free_due_pools(db: psycopg.Connection) -> None:
+    sid = str(uuid4())
+    info = {
+        "session": sid,
+        "build": "001",
+        "ready": True,
+        "slots": {"workflow": 1},
+    }
+    pools = ["workflow", "async_io", "workflow", "isolated"]
+
+    def poll() -> list[str]:
+        return op(db, "scan", **info, free=pools)["pools"]
+
+    plan = op(db, "scan", **info, register=True, free=[])
+    assert plan["admit"]
+    assert plan["pools"] == []
+    assert poll() == []
+    submit(db, "gpu", "other-queue")
+    assert poll() == []
+    run = submit(db, "normal", "local")
+    assert poll() == ["workflow"]
+    assert op(db, "scan", **info, free=["async_io"])["pools"] == []
+    db.execute(
+        "update commands set retry_at=now()+interval '800 ms' where run_id=%s",
+        (run,),
+    )
+    plan = op(db, "scan", **info, free=pools)
+    assert plan["pools"] == []
+    assert 0 < plan["delay_ms"] <= 800
+    # Commands outside an open execution window have no finite deadline.
+    db.execute(
+        "update commands set due_at='infinity',retry_at=null where run_id=%s",
+        (run,),
+    )
+    plan = op(db, "scan", **info, free=pools)
+    assert plan["pools"] == []
+    assert plan["delay_ms"] == 1000
+    db.execute("update commands set due_at=now() where run_id=%s", (run,))
+    assert poll() == ["workflow"]
+    job = claim(db, sid)
+    assert job["token"]["run_id"] == run
+    assert poll() == []
+    finish(db, job, command={"kind": "sleep", "duration_ms": 0, "step_id": "s1"})
+    # Worker scans never process global timers. The coordinator does that once.
+    assert poll() == []
+    call(db, "tick")
+    assert poll() == ["workflow"]
+    op(db, "drain", session=sid, generation=plan["generation"])
+    assert poll() == []
+
+
+def test_ac401_direct_wakeup(db: psycopg.Connection) -> None:
+    ids = [str(uuid4()) for _ in range(4)]
+    with connect() as observer:
+        observer.execute("listen queuecumber_ready")
+        for i, sid in enumerate(ids):
+            op(
+                db,
+                "register",
+                session=sid,
+                build="001",
+                ready=True,
+                queue="gpu" if i == 2 else "default",
+                slots={"workflow" if i < 3 else "async_io": 1},
+            )
+            observer.execute(
+                psycopg.sql.SQL("listen {}").format(
+                    psycopg.sql.Identifier("qc_" + sid.replace("-", "")),
+                ),
+            )
+
+        with db.transaction(force_rollback=True):
+            submit(db, "normal", "rollback")
+        assert not list(observer.notifies(timeout=0.1, stop_after=1))
+        submit(db, "normal", "direct")
+        events = list(observer.notifies(timeout=0.2, stop_after=2))
+        assert len(events) == 1
+        eligible = {"qc_" + s.replace("-", "") for s in ids[:2]}
+        assert events[0].channel in eligible
+
+        # Even if the command IDs all fall in one UUID range, no single
+        # supervisor owns that range. NOTIFY coalesces repeats per transaction.
+        db.execute("select setseed(0.125)")
+        db.execute("select wake_worker_for(c) from commands c, generate_series(1,64)")
+        batch = list(observer.notifies(timeout=1, stop_after=2))
+        assert {event.channel for event in batch} == eligible
+        db.execute("update worker_sessions set expires_at=now() where id=%s", (ids[0],))
+        submit(db, "normal", "after-expiry")
+        assert next(observer.notifies(timeout=1)).channel == "qc_" + ids[1].replace(
+            "-",
+            "",
+        )
+
+        # Only one eligible workflow slot remains, and it is occupied.
+        assert claim(db, ids[1])
+        submit(db, "normal", "busy")
+        assert not list(observer.notifies(timeout=0.1, stop_after=1))
+
+
+def test_ac401_pulse_writes_on_change_or_renewal(db: psycopg.Connection) -> None:
+    sid = str(uuid4())
+    info = {
+        "session": sid,
+        "node": "test",
+        "build": "001",
+        "ready": True,
+        "slots": {"workflow": 1},
+    }
+    initial = op(db, "register", **info)
+    stamp = "select xmin::text from worker_sessions where id=%s"
+    before = one(db, stamp, sid)
+    assert op(db, "pulse", **info) == initial
+    assert one(db, stamp, sid) == before
+    info["ready"] = False
+    op(db, "pulse", **info)
+    assert not one(db, "select ready from worker_sessions where id=%s", sid)
+    db.execute("update worker_sessions set expires_at=now() where id=%s", (sid,))
+    op(db, "pulse", **info)
+    assert one(
+        db,
+        "select expires_at > now()+interval '15 seconds' "
+        "from worker_sessions where id=%s",
+        sid,
+    )
+    op(db, "drain", session=sid, generation=initial["generation"])
+    assert not op(db, "pulse", **info)["admit"]
+
+
+def test_ac402_wake_on_release_only(db: psycopg.Connection) -> None:
+    sid = session(db)
+    submit(db, "normal", "local")
+    with connect() as observer:
+        observer.execute("listen queuecumber_ready")
+        finish(db, claim(db, sid), success="done")
+        assert not list(observer.notifies(timeout=0.1, stop_after=1))
+
+        disk = {"project": "p", "disk": "d"}
+        submit(db, "reject", disk)
+        submit(db, "wait", disk)
+        assert not list(observer.notifies(timeout=0.1, stop_after=1))
+        finish(db, claim(db, sid), success="done")
+        wake = list(observer.notifies(timeout=1, stop_after=1))
+        assert [event.payload for event in wake] == ["release"]
 
 
 def test_ac402_lock(db: psycopg.Connection) -> None:
@@ -238,6 +384,99 @@ def _until_ready(fn: Callable) -> None:
             return
         time.sleep(0.05)
     raise TimeoutError
+
+
+def test_ac405_coordinator_failover(db: psycopg.Connection) -> None:
+    def leader() -> int | None:
+        row = db.execute(
+            "select pid from pg_locks where locktype='advisory' and classid=0 "
+            "and objid=17439002 and objsubid=1 and granted",
+        ).fetchall()
+        assert len(row) <= 1
+        return row[0][0] if row else None
+
+    def metrics(node: int) -> list[str]:
+        with urlopen(f"http://127.0.0.1:{18700 + node}/metrics", timeout=2) as reply:
+            return reply.read().decode().splitlines()
+
+    workers = []
+    try:
+        workers.extend(
+            subprocess.Popen(
+                ["queuecumber", "worker", "start"],
+                env=os.environ
+                | {"QUEUECUMBER_HTTP": f"127.0.0.1:{18700 + i}", "NODE": str(i)},
+                stdout=subprocess.DEVNULL,
+            )
+            for i in range(2)
+        )
+        _until_ready(
+            lambda: one(db, "select count(*) from worker_sessions where ready") == 2,
+        )
+        _until_ready(leader)
+        _until_ready(
+            lambda: one(
+                db,
+                "select count(*) from worker_sessions where sampled_at is not null",
+            ),
+        )
+        assert (
+            one(db, "select count(*) from worker_sessions where sampled_at is not null")
+            == 1
+        )
+        old = leader()
+        first = int(
+            one(db, "select node from worker_sessions where sampled_at is not null"),
+        )
+        for i in range(2):
+            _until_ready(lambda i=i: "queuecumber_queue_depth 0" in metrics(i))
+            assert f"queuecumber_coordinator {int(i == first)}" in metrics(i)
+        workers[first].terminate()
+        workers[first].wait(timeout=10)
+        _until_ready(lambda: leader() not in (None, old))
+        _until_ready(
+            lambda: one(
+                db,
+                "select sampled_at is not null from worker_sessions where node=%s",
+                str(1 - first),
+            ),
+        )
+
+        assert "queuecumber_coordinator 1" in metrics(1 - first)
+        # Force the remaining supervisor to lose its PostgreSQL session with
+        # a pending timer on a queue neither worker serves.
+        sid = session(db)
+        db.execute("update worker_sessions set queue='gpu' where id=%s", (sid,))
+        timed = submit(db, "gpu", "timer")
+        old = leader()
+        with db.transaction():
+            finish(
+                db,
+                claim(db, sid),
+                command={"kind": "sleep", "duration_ms": 10, "step_id": "s1"},
+            )
+            assert one(db, "select pg_terminate_backend(%s,2000)", old)
+        _until_ready(lambda: leader() not in (None, old))
+        _until_ready(
+            lambda: one(db, "select state='FIRED' from timers where run_id=%s", timed),
+        )
+        assert (
+            one(
+                db,
+                "select count(*) from history where run_id=%s "
+                "and data->>'event'='TimerFired'",
+                timed,
+            )
+            == 1
+        )
+        run = submit(db, "normal", "after-loss")
+        _until_ready(lambda: status(db, run) == "SUCCEEDED")
+        assert one(db, "select count(*) from attempts where run_id=%s", run) == 1
+    finally:
+        for w in workers:
+            w.terminate()
+        for w in workers:
+            w.wait(timeout=10)
 
 
 def test_ac404_workers(db: psycopg.Connection) -> None:
