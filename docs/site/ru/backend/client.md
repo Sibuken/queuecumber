@@ -12,7 +12,7 @@
 | Записать заказ и запуск одной транзакцией | [Общая сессия SQLAlchemy](../integrations/sqlalchemy.md) |
 | Хранить журнал в другой базе | [Транзакционный outbox](outbox.md) |
 
-В каждом Python-окружении, которое работает с базой, установите зависимости PostgreSQL. В них входят SQLAlchemy, psycopg и Alembic. Для установки пакета используйте первую команду, для работы из корня репозитория — вторую.
+В каждом Python-окружении, которое работает с базой, установите зависимости PostgreSQL. В них входят SQLAlchemy и psycopg. Для установки пакета используйте первую команду, для работы из корня репозитория — вторую.
 
 ```bash
 uv pip install 'queuecumber[postgres]'
@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from examples.labels import app, pack
 from queuecumber import Client
-from queuecumber.backends.postgresql import PostgreSQLBackend
+from queuecumber.postgres import Postgres
 
 
 class Settings(BaseSettings):
@@ -42,7 +42,7 @@ class Settings(BaseSettings):
 async def main() -> None:
     engine = create_async_engine(Settings().journal_url.get_secret_value())
     try:
-        backend = PostgreSQLBackend(engine)
+        backend = Postgres(engine)
         client = Client(app, "cloud", "shop", backend=backend)
         run = await client.start(pack, "box-17", idempotency_key="pack-box-17")
         print(run.run_id)
@@ -59,7 +59,7 @@ if __name__ == "__main__":
 
 ## Используйте существующий движок
 
-Вызов `Client(app, "cloud", "shop", engine)` создаёт тот же `PostgreSQLBackend` внутри клиента. Передайте ровно один параметр, `engine` или `backend=`. Если передать оба или пропустить оба, возникнет `TypeError`. Приложение управляет движком и его пулом соединений.
+Вызов `Client(app, "cloud", "shop", engine)` создаёт тот же `Postgres` внутри клиента. Передайте ровно один параметр, `engine` или `backend=`. Если передать оба или пропустить оба, возникнет `TypeError`. Приложение управляет движком и его пулом соединений.
 
 | Подключение | Формат | Кто использует |
 | --- | --- | --- |

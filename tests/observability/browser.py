@@ -2,7 +2,6 @@
 
 """Relay browser traffic to the test cluster on the Docker host."""
 
-import hashlib
 import os
 import select
 import socket
@@ -12,8 +11,9 @@ from pathlib import Path
 from uuid import uuid4
 
 import psycopg
-import yaml
 from psycopg.types.json import Jsonb
+
+from examples.snapshot.setup_manual import setup_manual
 
 
 class Relay(socketserver.BaseRequestHandler):
@@ -32,16 +32,7 @@ class Relay(socketserver.BaseRequestHandler):
 
 def seed(db: psycopg.Connection) -> None:
     """Populate the test journal with representative run histories."""
-    spec = yaml.safe_load(Path("contracts/openapi.yaml").read_text())
-    perms = sorted(
-        {
-            op["x-permission"]
-            for path in spec["paths"].values()
-            for op in path.values()
-            if isinstance(op, dict) and "x-permission" in op
-        }
-        | {"traces.read"},
-    )
+    setup_manual(db)
     queued = db.execute(
         """select apply('start',jsonb_build_object('run',gen_random_uuid(),
         'namespace','cloud','tenant','queue-test','key','deferred',
@@ -53,26 +44,6 @@ def seed(db: psycopg.Connection) -> None:
     )
     malicious = "<img src=x onerror=alert(1)>"
     for browser in ("chromium", "firefox"):
-        for tenant in ("", browser):
-            db.execute(
-                "insert into grants values(%s,'demo','cloud',%s,%s,%s)",
-                (browser, tenant, perms, ["cloud.prepare_snapshot.v1"]),
-            )
-        db.execute(
-            "insert into grants values(%s,'offline','cloud',%s,%s,%s)",
-            (browser, browser, perms, ["cloud.prepare_snapshot.v1"]),
-        )
-        for index in ("", "_next"):
-            db.execute(
-                "insert into login_codes(digest,subject,expires_at) values(%s,"
-                "%s,now()+interval '10 minutes')",
-                (
-                    hashlib.sha256(
-                        os.environ["QC_" + browser + index].encode(),
-                    ).digest(),
-                    browser,
-                ),
-            )
         anchor = db.execute(
             "select to_char(now() at time zone 'UTC','YYYY-MM-DD')",
         ).fetchone()[0]
@@ -229,11 +200,12 @@ def verify(db: psycopg.Connection) -> None:
             (tenant,),
         ).fetchall() == [("97",), ("98",), ("99",)]
         assert db.execute(
-            "select count(*) from management_audit where action='rerun' and tenant=%s",
+            "select count(*) from audit where binding->>1='rerun' "
+            "and binding->0->>'tenant'=%s",
             (tenant,),
         ).fetchone() == (1,)
         assert db.execute(
-            "select count(*) from manual_operations where actor=%s",
+            "select count(*) from snapshot_example.manual_operations where actor=%s",
             (tenant,),
         ).fetchone() == (1,)
 
@@ -245,7 +217,7 @@ if __name__ == "__main__":
             server.serve_forever()
     else:
         with psycopg.connect(
-            os.environ["QC_AUTH"],
+            os.environ["QUEUECUMBER_LISTEN_DSN"],
             options="-c search_path=queuecumber,public",
         ) as db:
             if sys.argv[1] == "seed":
@@ -282,11 +254,9 @@ if __name__ == "__main__":
                 pids = sorted(
                     p.parent.name
                     for p in Path("/proc").glob("[0-9]*/cmdline")
-                    if b"queuecumber.executor" in p.read_bytes()
+                    if b"queuecumber._runtime.executor" in p.read_bytes()
                 )
                 assert pids
                 print(worker[0], pids)
-            elif sys.argv[1] == "revoke":
-                db.execute("delete from sessions")
             else:
                 verify(db)

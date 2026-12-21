@@ -2,7 +2,9 @@
 
 """Exercise journal transactions, leases and recovery in PostgreSQL."""
 
+import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -13,7 +15,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
-from alembic.script import ScriptDirectory
+from psycopg import sql
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -26,7 +28,6 @@ from examples.snapshot import (
     prepare_snapshot,
 )
 from queuecumber import ActivityContext, Client, EffectAbsent
-from queuecumber.backends.postgresql.migrations import configuration
 from tests.support.postgres import call, claim, connect, finish, race, session
 
 if TYPE_CHECKING:
@@ -60,32 +61,29 @@ def test_ac102(db: psycopg.Connection) -> None:
         db.execute("create table sentinel(x int)")
     subprocess.run(["queuecumber", "db", "migrate"], check=True, timeout=10)
 
-    head = ScriptDirectory.from_config(configuration()).get_current_head()
     assert db.execute(
-        "select version_num from queuecumber.alembic_version",
-    ).fetchall() == [(head,)]
-    # Simulate the released pre-Alembic journal. Adoption must preserve user data.
+        "select to_regclass('queuecumber.manual_operations'), "
+        "to_regnamespace('snapshot_example')",
+    ).fetchone() == (None, None)
+    history = "select version,name,checksum from queuecumber.schema_migrations"
+    [(version, name, checksum)] = db.execute(history).fetchall()
+    assert (version, name) == (1, "journal")
     db.execute("insert into sentinel values (42)")
-    db.execute("drop table queuecumber.alembic_version")
-    db.execute("alter table queuecumber.watchers rename to missing_watchers")
+    db.execute("update queuecumber.schema_migrations set checksum='0'")
     try:
-        assert (
-            subprocess.run(
-                ["queuecumber", "db", "migrate"],
-                check=False,
-                timeout=10,
-            ).returncode
-            != 0
+        result = subprocess.run(
+            ["queuecumber", "db", "migrate", "--schema-only"],
+            check=False,
+            timeout=10,
         )
-        assert db.execute(
-            "select to_regclass('queuecumber.alembic_version')",
-        ).fetchone() == (None,)
+        assert result.returncode
     finally:
-        db.execute("alter table queuecumber.missing_watchers rename to watchers")
+        db.execute(
+            "update queuecumber.schema_migrations set checksum=%s",
+            (checksum,),
+        )
     subprocess.run(["queuecumber", "db", "migrate"], check=True, timeout=10)
-    assert db.execute(
-        "select version_num from queuecumber.alembic_version",
-    ).fetchall() == [(head,)]
+    assert db.execute(history).fetchall() == [(1, "journal", checksum)]
     assert db.execute("select * from sentinel").fetchall() == [(42,)]
     db.execute("drop table sentinel")
     db.execute("update schema_version set version=99")
@@ -600,3 +598,63 @@ async def test_ac110_provider_evidence() -> None:
         await cloud.create_snapshot(req.volume_id)
         assert await check_effect(ctx, req) == "snap-42"
         assert cloud.request("stats")["create_calls"] == 1
+
+
+def test_ac102_native_installation(db: psycopg.Connection, tmp_path: Path) -> None:
+    """Race fresh installs, reject partial catalogs and preserve application history."""
+    binary = shutil.which("queuecumber")
+    assert binary
+    name = "installation_" + uuid4().hex
+    dsn = os.environ["QUEUECUMBER_LISTEN_DSN"].rsplit("/", 1)[0] + "/" + name
+    filename = tmp_path / "catalog.json"
+    manifest = json.loads(
+        subprocess.check_output(  # noqa: S603 - Installed binary, fixed args.
+            [binary, "catalog", "export"],
+            timeout=10,
+        ),
+    )
+    env = {
+        "PATH": str(tmp_path),
+        "QUEUECUMBER_LISTEN_DSN": dsn,
+        "QUEUECUMBER_CATALOG_FILE": str(filename),
+    }
+
+    def migrate(_connection: psycopg.Connection | None = None) -> int:
+        return subprocess.run(  # noqa: S603 - Installed binary, fixed args.
+            [binary, "db", "migrate"],
+            env=env,
+            check=False,
+            timeout=15,
+        ).returncode
+
+    db.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
+    try:
+        with psycopg.connect(dsn, autocommit=True) as isolated:
+            isolated.execute("create table public.alembic_version(version_num text)")
+            isolated.execute("insert into public.alembic_version values ('app')")
+            invalid = manifest | {"rates": {"bad": {"rate": 0, "burst": 1}}}
+            filename.write_text(json.dumps(invalid))
+            assert migrate() != 0
+            assert isolated.execute(
+                "select to_regnamespace('queuecumber')",
+            ).fetchone() == (None,)
+            filename.write_text(json.dumps(manifest))
+            assert race(migrate, migrate, migrate) == [0, 0, 0]
+            filename.unlink()
+            subprocess.run(  # noqa: S603 - Installed binary, fixed args.
+                [binary, "db", "migrate", "--schema-only"],
+                env=env,
+                check=True,
+                timeout=10,
+            )
+            assert isolated.execute(
+                "select version, name from queuecumber.schema_migrations",
+            ).fetchall() == [(1, "journal")]
+            assert isolated.execute(
+                "select * from public.alembic_version",
+            ).fetchall() == [("app",)]
+            assert isolated.execute(
+                "select count(*) from queuecumber.catalog",
+            ).fetchone() == (len(manifest["handlers"]),)
+    finally:
+        db.execute(sql.SQL("drop database {}").format(sql.Identifier(name)))

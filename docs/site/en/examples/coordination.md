@@ -23,3 +23,7 @@ Each tab shows the `__init__.py` of a separate example package. These modules re
 {% endlist %}
 
 [Provider simulator and test fixtures on GitHub](https://github.com/Sibuken/queuecumber/tree/master/examples/lab) · [Signals and batches](../guides/coordination.md)
+
+## Start a snapshot from the management API
+
+For this example only, set `QUEUECUMBER_LISTEN_DSN` to the snapshot journal and run `python -m examples.snapshot.setup_manual` after `queuecumber db migrate`. The example creates `snapshot_example.manual_operations`. The callback records the volume and operator in the same transaction as the start. SDK starts do not need this table.

@@ -6,7 +6,7 @@ try {
   const pages = await Promise.all(JSON.parse(process.env.QC_CODES).map(async code => {
     const page = await browser.newPage();
     await page.goto(process.env.QC_URL);
-    await page.getByLabel("One-time code").fill(code);
+    await page.getByLabel("API key").fill(code);
     await page.getByRole("button", {name: "Sign in",exact:true}).click();
     await page.getByRole("row").filter({hasText:process.env.QC_RUN.slice(0,12)}).getByRole("button",{name:"Open"}).click();
     await page.getByText(/Revision \d+ ·/).first().waitFor();

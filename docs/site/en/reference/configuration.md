@@ -12,7 +12,11 @@ For connection URL formats and per-process credentials see [PostgreSQL client se
 | --- | --- |
 | `QUEUECUMBER_APP` | Trusted import target such as `examples.labels:app`. Use the same target in the migrator, worker and management API |
 | `QUEUECUMBER_LISTEN_DSN` | Direct PostgreSQL connection for migrations and session-based listening |
+| `QUEUECUMBER_BACKEND` | Worker, management service, relay target and observer. Defaults to `postgresql`, the only supported journal |
+| `QUEUECUMBER_DB_POOL_SIZE` | Maximum worker query connections per replica, including one reserved for scheduling and one for lease renewals. Default 8, range 3–128 |
+| `QUEUECUMBER_RELAY_CONCURRENCY` | Concurrent deliveries per relay process. Default 1, range 1–32 |
 | `QUEUECUMBER_DSN` | Worker queries. May use a transaction pool |
+| `QUEUECUMBER_OUTBOX_BACKEND` | Outbox source for migration, status and relay. Defaults to `postgresql` independently of the journal. |
 | `QUEUECUMBER_OUTBOX_DSN` | Application database for outbox commands. The relay uses QUEUECUMBER_DSN for delivery. See [two databases](../backend/outbox.md) |
 | `QUEUECUMBER_BUILD` | Immutable build ID. The initial local deployment uses `001` |
 | `QUEUECUMBER_QUEUE` | Worker queue. Default `default` |
@@ -22,6 +26,12 @@ For connection URL formats and per-process credentials see [PostgreSQL client se
 | `QUEUECUMBER_TERMINATION_MS` | Shutdown budget after SIGTERM. Default 50000 ms |
 
 A pool normally starts with one process. A zero pool count starts its first process on demand. Scaling the last container to zero requires an independent watcher. See [deploy and drain](../guides/deploy.md).
+
+### Budget PostgreSQL connections
+
+Each worker opens query connections on demand. Allow three additional direct connections per replica for LISTEN, monitoring and log persistence. With four replicas and the default pool size, budget up to 32 query connections and 12 direct connections. Count the management service, observer, relay and application pools separately. With PgBouncer, count client connections to the pooler separately from server connections to PostgreSQL.
+
+Use a PostgreSQL connection URI for native processes. For encrypted connections with a publicly trusted certificate, use `sslmode=require` and a host matching the certificate. The Rust client verifies the certificate against its bundled public roots. SQLAlchemy driver prefixes and libpq certificate file options are specific to their clients.
 
 ## Health checks
 
@@ -43,4 +53,6 @@ The URL templates add links to the run graph. Configure [log collection and trac
 
 ## Management
 
-`QC_AUTH` points to the identity database. `QUEUECUMBER_CLUSTERS` maps configured cluster names to a DSN environment variable and allowed permissions. A user's grant must also allow the operation. `QUEUECUMBER_UI_DIR` selects an installed panel. Keep the default local address `127.0.0.1:8170` private. For network access configure TLS, an authenticated reverse proxy and an exact origin.
+Load [named keys and scopes](../deployment/access.md) from `QUEUECUMBER_API_KEYS`. Set `QUEUECUMBER_CLUSTERS` to map each cluster to a DSN variable and its allowed permissions. Set `QUEUECUMBER_SESSION_SECRET` for shared cookies and cursors. `QUEUECUMBER_CACHE_DSN` optionally selects a migrated journal for offline snapshots. It defaults to the first cluster in alphabetical order. `QUEUECUMBER_UI_DIR` selects an installed panel. Keep `127.0.0.1:8170` private.
+
+Set `QUEUECUMBER_CATALOG_FILE` to a trusted [exported application catalog](http.md) on the API or migration host. The server caches it until restart. When unset, the server runs the Python exporter on first use. A new manual start still needs the registered Python callback.

@@ -29,7 +29,7 @@ Consider Celery or Taskiq for independent jobs over RabbitMQ, Prefect for cachin
 | Write a workflow | [Start a run](guides/start.md) · [Signals and batches](guides/coordination.md) |
 | Test a workflow | [Replay in memory](guides/testing.md) · [Mock the backend](backend/contract.md) · [Integration tests with PostgreSQL](guides/testing-postgres.md) |
 | Choose how work runs | [Auto, I/O and CPU](guides/pools.md) · [Schedules](guides/scheduling.md) · [Overlaps](guides/schedule-policies.md) |
-| Configure the backend | [PostgreSQL client](backend/client.md) · [Database layouts](guides/databases.md) · [Alembic migrations](backend/migrations.md) · [Outbox](backend/outbox.md) |
+| Configure the backend | [PostgreSQL client](backend/client.md) · [Database layouts](guides/databases.md) · [Refinery migrations](backend/migrations.md) · [Outbox](backend/outbox.md) |
 | Connect an application | [FastAPI](integrations/fastapi.md) · [SQLAlchemy](integrations/sqlalchemy.md) · [Redis](integrations/redis.md) · [Prefect migration](integrations/prefect.md) |
 | Deploy workers | [Linux](deployment/host.md) · [Docker Compose](deployment/compose.md) · [Kubernetes](deployment/kubernetes.md) |
 | Change capacity safely | [Scaling](deployment/scaling.md) · [Graceful shutdown](deployment/shutdown.md) · [Upgrades](guides/deploy.md) |

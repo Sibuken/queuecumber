@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -20,11 +21,13 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
 from examples.lab.fakecloud import FakeCloud
+from examples.snapshot.setup_manual import setup_manual
 from tests.control.contract import api, operations
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from http.client import HTTPResponse
+    from pathlib import Path
 
 ORIGIN = "http://127.0.0.1:8170"
 WF = "cloud.prepare_snapshot.v1"
@@ -42,16 +45,28 @@ def db(cluster: str = "east") -> psycopg.Connection:
     )
 
 
-def code(user: str | None) -> str:
-    """Issue a one-time login code."""
-    value = secrets.token_urlsafe(32)
-    with db("auth") as c:
-        c.execute(
-            "insert into login_codes(digest,subject) "
-            "values(sha256(convert_to(%s,'UTF8')),%s)",
-            (value, user),
-        )
-    return value
+KEYS = {name: secrets.token_urlsafe(32) for name in ("reader", "operator", "second")}
+SECRET = secrets.token_urlsafe(32)
+
+
+def access(*clusters: str) -> str:
+    """Build the same startup configuration on each replica."""
+    return json.dumps(
+        [
+            {
+                "name": name,
+                "key": key,
+                "role": "read" if name == "reader" else "operator",
+                "scopes": [
+                    {"cluster": cluster, "namespace": "cloud", "tenant": tenant}
+                    for cluster in clusters
+                    for tenant in (("t",) if name == "reader" else ("t", ""))
+                ],
+                "workflows": [WF],
+            }
+            for name, key in KEYS.items()
+        ],
+    )
 
 
 def operation(path: str, method: str) -> tuple[str, dict]:
@@ -97,7 +112,7 @@ class Http:
         self.port = port
         self.headers = {"Origin": ORIGIN, "Content-Type": "application/json"}
         if user:
-            self.login(code(user))
+            self.login(KEYS[user])
 
     def login(self, token: str) -> None:
         """Open an authenticated test session."""
@@ -135,6 +150,9 @@ class Http:
         assert r.status == status, (method, path, r.status, r.read()[:300])
         assert r.getheader("Cache-Control") == "no-store"
         self.cookie = r.getheader("Set-Cookie")
+        if self.cookie and "Max-Age=0" in self.cookie:
+            self.headers.pop("Cookie", None)
+            self.headers.pop("X-CSRF-Token", None)
         if r.getheader("Content-Type", "").startswith("text/event-stream"):
             return conn, r
         data = json.loads(r.read())
@@ -175,9 +193,18 @@ def start(
 def test_ac501() -> None:
     client = Http()
     client.request(BASE + "/runs" + SCOPE, status=401)
-    token = code("reader")
+    token = KEYS["reader"]
     client.login(token)
-    Http().request(SESSION, {"token": token}, 401)
+    Http().login(token)
+    Http().request(SESSION, {"token": secrets.token_urlsafe(32)}, 401)
+    Http().request(SESSION, {}, 422)
+    client.request(SESSION, headers={"Authorization": "Bearer " + token}, status=403)
+    client.request(
+        SESSION,
+        headers={"Cookie": client.headers["Cookie"] + "x"},
+        status=401,
+    )
+    assert token not in client.headers["Cookie"]
     client.request(SESSION, headers={"X-Forwarded-User": "admin"}, status=403)
     client.request(SESSION, port=8171)
     client.request(BASE + "/runs?namespace=cloud&tenant_id=secret", status=404)
@@ -228,20 +255,45 @@ def test_ac502() -> None:
     ]
     with db() as conn:
         assert conn.execute(
-            "select count(*) from manual_operations where run_id=%s",
+            "select count(*) from snapshot_example.manual_operations where run_id=%s",
             (first["run_id"],),
         ).fetchone() == (1,)
 
 
+@pytest.fixture(scope="module")
+def panel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("panel")
+
+
 @pytest.fixture(scope="module", autouse=True)
-def servers() -> Iterator[list]:
+def servers(panel: Path) -> Iterator[list]:
     """Start the gateway processes for the test session."""
-    for name in ("QC_EAST", "QC_WEST", "QC_AUTH"):
+    for name in ("QC_EAST", "QC_WEST"):
         subprocess.run(
             ["queuecumber", "db", "migrate"],
             env=os.environ | {"QUEUECUMBER_LISTEN_DSN": os.environ[name]},
             check=True,
         )
+    with db() as east:
+        assert not east.execute(
+            "select tablename from pg_tables where schemaname='queuecumber' "
+            "and tablename=any(%s)",
+            (
+                [
+                    "grants",
+                    "login_codes",
+                    "sessions",
+                    "receipts",
+                    "management_audit",
+                    "page_tokens",
+                ],
+            ),
+        ).fetchall()
+        setup_manual(east)
+        setup_manual(east)
+        assert east.execute(
+            "select to_regclass('queuecumber.manual_operations')",
+        ).fetchone() == (None,)
     perms = sorted({v["x-permission"] for _, _, v in operations.values()})
     config = {
         k: {
@@ -252,20 +304,6 @@ def servers() -> Iterator[list]:
         }
         for k in ("east", "west")
     }
-    with db("auth") as c:
-        for user in ("reader", "operator", "second"):
-            for cluster in config:
-                for tenant in ("t", "") if user != "reader" else ("t",):
-                    c.execute(
-                        "insert into grants values(%s,%s,'cloud',%s,%s,%s)",
-                        (
-                            user,
-                            cluster,
-                            tenant,
-                            perms if user != "reader" else ["runs.read"],
-                            [WF],
-                        ),
-                    )
     processes = []
     try:
         for port in (8170, 8171):
@@ -274,6 +312,9 @@ def servers() -> Iterator[list]:
                 env=os.environ
                 | {
                     "QUEUECUMBER_CLUSTERS": json.dumps(config),
+                    "QUEUECUMBER_API_KEYS": access(*config),
+                    "QUEUECUMBER_SESSION_SECRET": SECRET,
+                    "QUEUECUMBER_UI_DIR": str(panel),
                     "QUEUECUMBER_WEBHOOKS": json.dumps(
                         {"east": {"ops": "http://127.0.0.1:8174/"}},
                     ),
@@ -380,7 +421,7 @@ def event(r: HTTPResponse) -> tuple | None:
     return None
 
 
-def test_ac504() -> None:
+def test_ac504(panel: Path) -> None:
     c = Http("operator")
     run = start(c)["run_id"]
     streams = [
@@ -404,7 +445,8 @@ def test_ac504() -> None:
     for _, r in streams:
         assert event(r)[0] == "reset"
         assert event(r)[1]["items"] == [c.request(BASE + "/runs/" + run + SCOPE)]
-    c.request(SESSION, method="DELETE")
+    (panel / "session-epoch").write_text(secrets.token_hex(32))
+    c.request(SESSION, status=401)
     for conn, r in streams:
         assert event(r) is None
         conn.close()
@@ -512,7 +554,7 @@ def test_ac506() -> None:
 
 def cli(*args: str, data: str = "", success: bool = True) -> dict | str:
     """Run a management CLI command."""
-    token = code("operator")
+    token = KEYS["operator"]
     result = subprocess.run(
         ["queuecumber", *args, "--token-stdin", "--json"],
         check=False,
@@ -612,7 +654,10 @@ def test_ac501_objects_and_ac502_pages() -> None:
     page = BASE + "/runs" + SCOPE + "&limit=1"
     first = c.request(page)
     cursor = page + "&cursor=" + first["next_cursor"]
-    assert c.request(cursor)["items"] != first["items"]
+    second = c.request(cursor)
+    assert second["items"] != first["items"]
+    assert c.request(cursor, port=8171)["items"] == second["items"]
+    c.request(cursor + "x", status=400)
     reader.request(cursor, status=400)
     c.request(cursor + "&state=FAILED", status=400)
     c.request(page + "&view=children", status=400)
@@ -655,6 +700,16 @@ def test_ac502_signal_rerun() -> None:
         c.request(path, signal | {"payload": 1}, 422)
         receipt = c.request(path, signal, 202)
         assert c.request(path, signal, 202) == receipt
+        # A second HTTP request may deliver the same signal for another reason.
+        duplicate = signal | {"reason": "retry after reconnect"}
+        alias = str(uuid4())
+        assert c.request(path, duplicate, 202, key=alias) == receipt
+        assert c.request(path, duplicate, 202, key=alias, port=8171) == receipt
+        c.request(path, signal, 409, key=alias)
+        assert conn.execute(
+            "select count(*) from audit where binding->>2=%s and signal_id='s'",
+            (run,),
+        ).fetchone() == (1,)
         c.request(path, signal | {"payload": "no"}, 409)
         conn.execute("""select close_run(%s,'{"failure":"FAILED"}')""", (run,))
         c.request(path, signal | {"signal_id": "new"}, 422)
@@ -799,19 +854,7 @@ def test_ac504_mutation_during_snapshot() -> None:
         writer.execute("""select emit(%s,'{"event":"Disconnected"}')""", (run,))
         conn, r = c.request(path, port=8171)
         assert event(r)[1]["items"] == [c.request(BASE + "/runs/" + run + SCOPE)]
-        with db("auth") as auth:
-            try:
-                auth.execute(
-                    "update grants set permissions='{}' where "
-                    "subject='operator' and tenant='t'",
-                )
-                assert event(r) is None
-            finally:
-                auth.execute(
-                    "update grants set permissions=(select permissions from "
-                    "grants where subject='second' and tenant='t' and "
-                    "cluster='east') where subject='operator' and tenant='t'",
-                )
+        r.close()
         conn.close()
 
 
@@ -826,20 +869,7 @@ def test_ac503_lost_reply() -> None:
     conn.request("POST", path, json.dumps(b), c.headers | {"Idempotency-Key": key})
     assert conn.getresponse().status == 202
     conn.close()
-    with db("auth") as auth:
-        auth.execute(
-            "update grants set permissions=array_remove(permissions,"
-            "'review.resolve') where subject='operator' and cluster='east' and "
-            "tenant='t'",
-        )
-        try:
-            c.request(path, b, 403, key=key, port=8171)
-        finally:
-            auth.execute(
-                "update grants set permissions=array_append(permissions,"
-                "'review.resolve') where subject='operator' and cluster='east' "
-                "and tenant='t'",
-            )
+    Http("reader").request(path, b, 403, key=key, port=8171)
     previous = c.request(path, b, 202, key=key, port=8171)
     assert previous["receipt_id"] == next(
         item["command_id"]
@@ -888,43 +918,55 @@ def test_ac502_group_filters() -> None:
     assert len(c.request(page + "&view=flat&limit=200")["items"]) >= 101
 
 
-def test_ac501_proxy() -> None:
-    secret = secrets.token_urlsafe(32)
-    origin = "https://example.test"
+def test_ac501_bearer_and_rotation(panel: Path) -> None:
+    client = Http("operator")
+    token = KEYS["operator"]
+    bearer = Http()
+    bearer.headers = {
+        "Authorization": "Bearer " + token,
+        "Content-Type": "application/json",
+    }
+    session = bearer.request(SESSION)
+    assert session["subject"] == "operator"
+    assert "csrf" not in session
+    assert not bearer.cookie
+    for header in ("X-QC-Subject", "X-QC-Proxy", "X-Forwarded-User"):
+        bearer.request(SESSION, headers={header: "operator"}, status=403)
+    bearer.request(SESSION, status=401, headers={"Authorization": "Bearer wrong"})
+    assert start(bearer)["run_id"]
     cfg = {"east": {"dsn_env": "QC_EAST", "permissions": ["runs.read"]}}
-    p = subprocess.Popen(
+    rotated = secrets.token_urlsafe(32)
+    process = subprocess.Popen(
         ["queuecumber", "ui"],
         env=os.environ
         | {
             "QUEUECUMBER_CLUSTERS": json.dumps(cfg),
-            "QUEUECUMBER_ORIGIN": origin,
-            "QUEUECUMBER_PROXY_SECRET": secret,
+            "QUEUECUMBER_ORIGIN": ORIGIN,
+            "QUEUECUMBER_API_KEYS": access("east").replace(token, rotated),
+            "QUEUECUMBER_SESSION_SECRET": SECRET,
+            "QUEUECUMBER_UI_DIR": str(panel),
             "QUEUECUMBER_UI_PORT": "8173",
         },
     )
-    c = Http(port=8173)
-    c.headers.update({"Origin": origin, "X-QC-Subject": "reader"})
     try:
         for _ in range(100):
+            assert process.poll() is None
             try:
-                c.request(SESSION, {}, 403)
+                client.request(SESSION, port=8173, status=401)
                 break
             except ConnectionRefusedError:
                 time.sleep(0.03)
         else:
-            pytest.fail("proxy startup")
-        c.headers["X-QC-Proxy"] = secret
-        c.request(SESSION, {}, 403, headers={"X-Forwarded-User": "admin"})
-        session = c.request(SESSION, {})
-        c.headers.update(
-            {"Cookie": c.cookie.split(";")[0], "X-CSRF-Token": session["csrf"]},
-        )
-        c.request(BASE + "/runs" + SCOPE)
-        c.request(SESSION, status=401, headers={"X-QC-Subject": "operator"})
-        c.request(SESSION, method="DELETE")
+            pytest.fail("replica startup")
+        bearer.request(SESSION, port=8173, status=401)
+        Http("reader").request(SESSION, port=8173)
+        new = Http(port=8173)
+        new.login(rotated)
+        new.request(BASE + "/runs" + SCOPE)
+        new.request(BASE + "/runs" + SCOPE, {}, 403)
     finally:
-        p.terminate()
-        p.wait(timeout=5)
+        process.terminate()
+        process.wait(timeout=5)
 
 
 def test_ac502_all_denied() -> None:
@@ -953,6 +995,32 @@ def test_ac502_all_denied() -> None:
         )
 
 
+def test_management_retention() -> None:
+    key = str(uuid4())
+    start(Http("operator"), key)
+    with db() as conn, conn.transaction():
+        receipt = conn.execute(
+            "update audit set at=now()-interval '91 days' "
+            "where request_hashes ? %s returning decision",
+            (key,),
+        ).fetchone()[0]
+        conn.execute("select cleanup(now(),32)")
+        assert conn.execute(
+            "select actor,request_hashes,response,status,binding->>1 "
+            "from audit where decision=%s",
+            (receipt,),
+        ).fetchone() == ("operator", None, None, None, "startWorkflow")
+        conn.execute(
+            "update audit set at=now()-interval '366 days' where decision=%s",
+            (receipt,),
+        )
+        conn.execute("select cleanup(now(),32)")
+        assert not conn.execute(
+            "select 1 from audit where decision=%s",
+            (receipt,),
+        ).fetchone()
+
+
 def test_ac502_retention() -> None:
     c = Http("operator")
     key = str(uuid4())
@@ -972,7 +1040,7 @@ def test_ac503_infrastructure_audit() -> None:
 
 
 def test_ac502_cli_memory_and_uncertain_outcome() -> None:
-    token = code("operator")
+    token = KEYS["operator"]
     args = [
         ["auth", "status"],
         ["cluster", "list"],
@@ -1003,7 +1071,7 @@ def test_ac502_cli_memory_and_uncertain_outcome() -> None:
         result.stdout.splitlines(),
     )
     assert login["subject"] == status["subject"]
-    assert logout["revoked"]
+    assert logout["signed_out"]
     assert len(clusters["items"]) == 2
     assert workflows["items"][0]["workflow"] == WF
 
@@ -1050,6 +1118,174 @@ def test_ac502_cli_memory_and_uncertain_outcome() -> None:
             assert "private" not in result.stderr
         finally:
             server.shutdown()
+
+
+def test_failed_manual_callback_rolls_back_start_and_receipt() -> None:
+    client = Http("operator")
+    key = str(uuid4())
+    with db() as c:
+        c.execute(
+            "alter table snapshot_example.manual_operations "
+            "add constraint reject_test_volume "
+            "check(volume_id <> 'vol-rollback')",
+        )
+        try:
+            start(client, key, "vol-rollback", 409)
+            assert c.execute(
+                "select count(*) from runs where input->>'volume_id'='vol-rollback'",
+            ).fetchone() == (0,)
+            assert c.execute(
+                "select count(*) from audit where request_hashes ? %s",
+                (key,),
+            ).fetchone() == (0,)
+        finally:
+            c.execute(
+                "alter table snapshot_example.manual_operations "
+                "drop constraint reject_test_volume",
+            )
+    accepted = start(client, key, "vol-rollback")
+    assert accepted["outcome"] == "created"
+
+
+def test_concurrent_manual_start_uses_one_transaction() -> None:
+    key = str(uuid4())
+    body = {
+        "workflow": WF,
+        "version": "1",
+        "input": {"volume_id": "vol-concurrent"},
+        "reason": "concurrent submission",
+    }
+    clients = [Http("operator", port) for port in (8170, 8171)]
+    ready = threading.Barrier(len(clients), timeout=5)
+
+    def send(client: Http) -> tuple[int, str]:
+        conn = http.client.HTTPConnection("127.0.0.1", client.port, timeout=8)
+        try:
+            ready.wait()
+            conn.request(
+                "POST",
+                BASE + "/runs" + SCOPE,
+                json.dumps(body),
+                client.headers | {"Idempotency-Key": key},
+            )
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())["run_id"]
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(send, clients)
+    assert {first[0], second[0]} == {200, 201}
+    assert first[1] == second[1]
+    with db() as c:
+        assert c.execute(
+            "select count(*) from snapshot_example.manual_operations where run_id=%s",
+            (first[1],),
+        ).fetchone() == (1,)
+        assert c.execute(
+            "select count(*) from audit "
+            "where request_hashes ? %s and binding->>1='startWorkflow'",
+            (key,),
+        ).fetchone() == (1,)
+
+
+def test_native_cli_hides_csrf() -> None:
+    result = subprocess.run(
+        ["queuecumber", "auth", "status", "--token-stdin"],
+        env=os.environ
+        | {
+            "QUEUECUMBER_API": "http://127.0.0.1:8171",
+            "QUEUECUMBER_ORIGIN": ORIGIN,
+        },
+        input=KEYS["reader"] + "\n",
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert json.loads(result.stdout)["subject"] == "reader"
+    assert "csrf" not in result.stdout
+
+
+def test_projection_requires_a_scoped_grant() -> None:
+    route = BASE + "/queues?namespace=cloud"
+    Http().request(route, status=401)
+    Http("reader").request(route, status=404)
+    operator = Http("operator")
+    operator.request(route.replace("east", "west"), status=403)
+    operator.request(route.replace("cloud", "other"), status=404)
+    operator.request(route, body={}, method="GET", status=400)
+    assert "items" in operator.request(route)
+
+
+def test_native_gateway_without_python(tmp_path: Path) -> None:
+    """A standalone server can verify sessions, query, stream and write in Rust."""
+    from queuecumber._runtime.catalog import export  # noqa: PLC0415
+
+    binary = shutil.which("queuecumber")
+    assert binary
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps(export()))
+    config = {
+        "east": {
+            "dsn_env": "QC_EAST",
+            "permissions": [
+                "catalog.read",
+                "runs.read",
+                "runs.start",
+                "runs.cancel",
+            ],
+        },
+    }
+    process = subprocess.Popen(
+        [binary, "ui"],
+        env=os.environ
+        | {
+            "PATH": str(tmp_path),
+            "QUEUECUMBER_APP": "unused:missing",
+            "QUEUECUMBER_CATALOG_FILE": str(catalog),
+            "QUEUECUMBER_API_KEYS": access(*config),
+            "QUEUECUMBER_CLUSTERS": json.dumps(config),
+            "QUEUECUMBER_ORIGIN": ORIGIN,
+            "QUEUECUMBER_UI_PORT": "8175",
+        },
+    )
+    try:
+        client = Http(port=8175)
+        for _ in range(100):
+            assert process.poll() is None
+            try:
+                client.request(SESSION, status=401)
+                break
+            except ConnectionRefusedError:
+                time.sleep(0.05)
+        client.login(KEYS["operator"])
+        assert client.request(BASE + "/workflows" + SCOPE)["items"][0]["workflow"] == WF
+        start_key = str(uuid4())
+        run = start(Http("operator"), start_key)["run_id"]
+        assert start(client, start_key, status=200)["run_id"] == run
+        start(client, start_key, "other", 409)
+        url = BASE + "/runs/" + run
+        assert client.request(url + SCOPE)["run_id"] == run
+        connection, response = client.request(
+            BASE + "/events" + SCOPE + "&run_id=" + run,
+        )
+        try:
+            assert event(response)[0] == "snapshot"
+        finally:
+            connection.close()
+        key = str(uuid4())
+        body = {"reason": "native request"}
+        accepted = client.request(url + "/cancel" + SCOPE, body, 202, key=key)
+        assert (
+            Http("operator").request(url + "/cancel" + SCOPE, body, 202, key=key)
+            == accepted
+        )
+        client.request(SESSION, method="DELETE")
+        client.request(SESSION, status=401)
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
 
 
 def test_ac501_probe_and_api_outage(servers: list) -> None:

@@ -5,7 +5,7 @@ For planned maintenance, allow the worker to finish its accepted attempts. A wor
 ## Drain one session
 
 1. Check that a replacement is ready and eligible for the same queue. Prevent automatic replacement of the retiring instance.
-2. Read the current generation and session IDs using the [deployment queries](../guides/deploy.md). Set `SESSION_ID` and `GENERATION`. With `workers.drain` permission, issue the following command and provide a fresh login code on standard input.
+2. Read the current generation and session IDs using the [deployment queries](../guides/deploy.md). Set `SESSION_ID` and `GENERATION`. With `workers.drain` permission, issue the following command and provide an API key on standard input.
 
 ```bash
 queuecumber worker drain "$SESSION_ID" --expected-generation "$GENERATION" \

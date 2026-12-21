@@ -14,16 +14,16 @@ Use the same application, image and build for migrations and workers. A fresh jo
 
 A running worker can start its own executors. If you want to stop the last container, keep an observer on the Docker host. It checks PostgreSQL for due work and starts only the `worker` service. Keep the Docker socket off the worker.
 
-Install `queuecumber[postgres]` on the host. Supply the Compose environment, `QC_BUILD` and the observer's `WATCH_DSN`. Use a trusted Compose file for your own project. For example, from the repository root, run the observer under supervision.
+Install the `queuecumber` binary and Docker Compose on the host. Supply the Compose environment, `QC_BUILD` and the observer's `WATCH_DSN`. Use a trusted Compose file for your own project. For example, from the repository root, run the observer under supervision.
 
 ```sh
-python -m queuecumber.watcher labels-a --file examples/deployment/compose/compose.yaml
+queuecumber watch labels-a --file examples/deployment/compose/compose.yaml
 ```
 
 You can also set `COMPOSE_FILE` to a single absolute path. Before draining the last worker, check the observer from a second shell using the same project and build.
 
 ```sh
-python -m queuecumber.watcher labels-a --check-minimum 0
+queuecumber watch labels-a --check-minimum 0
 ```
 
 Keep a worker running if the check fails. The observer never stops a service.

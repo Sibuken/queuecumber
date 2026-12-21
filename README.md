@@ -80,7 +80,7 @@ uv venv --python 3.14
 uv pip install queuecumber
 ```
 
-For persistent workflows, install the PostgreSQL extra and [run a compatible Rust worker](docs/site/en/deployment/host.md). The wheel includes the Python executors, Alembic migrations and outbox tools. The worker binary ships separately.
+For persistent workflows, install the PostgreSQL extra and [run a compatible Rust worker](docs/site/en/deployment/host.md). The wheel includes the Python executors and SQLAlchemy integration. The Rust binary ships separately and embeds the database migrations.
 
 ```sh
 uv pip install 'queuecumber[postgres]'
@@ -108,7 +108,7 @@ Why did an order take seven seconds? In this run the stock lookup waited two sec
 
 [![Queuecumber dashboard showing a stock lookup retry between order lookup and label creation](docs/site/assets/panel/timeline.png)](docs/site/en/guides/inspect.md)
 
-[Inspect a run](docs/site/en/guides/inspect.md) · [Diagnose a growing queue](docs/site/en/guides/queues.md) · [Understand replay](docs/site/en/concepts/execution.md)
+[Configure dashboard access](docs/site/en/deployment/access.md) · [Inspect a run](docs/site/en/guides/inspect.md) · [Diagnose a growing queue](docs/site/en/guides/queues.md) · [Understand replay](docs/site/en/concepts/execution.md)
 
 ## Contribute
 

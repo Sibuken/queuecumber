@@ -44,9 +44,11 @@ pub struct Envelope {
     pub permit_reply: Option<PermitReply>,
     #[prost(message, optional, tag="25")]
     pub history_page: Option<HistoryPage>,
+    #[prost(message, optional, tag="26")]
+    pub permit_cancel: Option<Token>,
 }
 impl Envelope { fn valid(&self)->bool {
-self.register_executor.iter().all(RegisterExecutor::valid) && self.registered.iter().all(Registered::valid) && self.ready.iter().all(Ready::valid) && self.workflow_activation.iter().all(WorkflowActivation::valid) && self.workflow_completion.iter().all(WorkflowCompletion::valid) && self.activity_task.iter().all(ActivityTask::valid) && self.activity_completion.iter().all(ActivityCompletion::valid) && self.completion_ack.iter().all(CompletionAck::valid) && self.heartbeat.iter().all(Heartbeat::valid) && self.cancellation.iter().all(Cancellation::valid) && self.drain.iter().all(Drain::valid) && self.drained.iter().all(Drained::valid) && self.protocol_error.iter().all(ProtocolError::valid) && self.permit_request.iter().all(PermitRequest::valid) && self.permit_reply.iter().all(PermitReply::valid) && self.history_page.iter().all(HistoryPage::valid) && (usize::from(self.register_executor.is_some()) + usize::from(self.registered.is_some()) + usize::from(self.ready.is_some()) + usize::from(self.workflow_activation.is_some()) + usize::from(self.workflow_completion.is_some()) + usize::from(self.activity_task.is_some()) + usize::from(self.activity_completion.is_some()) + usize::from(self.completion_ack.is_some()) + usize::from(self.heartbeat.is_some()) + usize::from(self.cancellation.is_some()) + usize::from(self.drain.is_some()) + usize::from(self.drained.is_some()) + usize::from(self.protocol_error.is_some()) + usize::from(self.permit_request.is_some()) + usize::from(self.permit_reply.is_some()) + usize::from(self.history_page.is_some()) == 1)
+self.register_executor.iter().all(RegisterExecutor::valid) && self.registered.iter().all(Registered::valid) && self.ready.iter().all(Ready::valid) && self.workflow_activation.iter().all(WorkflowActivation::valid) && self.workflow_completion.iter().all(WorkflowCompletion::valid) && self.activity_task.iter().all(ActivityTask::valid) && self.activity_completion.iter().all(ActivityCompletion::valid) && self.completion_ack.iter().all(CompletionAck::valid) && self.heartbeat.iter().all(Heartbeat::valid) && self.cancellation.iter().all(Cancellation::valid) && self.drain.iter().all(Drain::valid) && self.drained.iter().all(Drained::valid) && self.protocol_error.iter().all(ProtocolError::valid) && self.permit_request.iter().all(PermitRequest::valid) && self.permit_reply.iter().all(PermitReply::valid) && self.history_page.iter().all(HistoryPage::valid) && self.permit_cancel.iter().all(Token::valid) && (usize::from(self.register_executor.is_some()) + usize::from(self.registered.is_some()) + usize::from(self.ready.is_some()) + usize::from(self.workflow_activation.is_some()) + usize::from(self.workflow_completion.is_some()) + usize::from(self.activity_task.is_some()) + usize::from(self.activity_completion.is_some()) + usize::from(self.completion_ack.is_some()) + usize::from(self.heartbeat.is_some()) + usize::from(self.cancellation.is_some()) + usize::from(self.drain.is_some()) + usize::from(self.drained.is_some()) + usize::from(self.protocol_error.is_some()) + usize::from(self.permit_request.is_some()) + usize::from(self.permit_reply.is_some()) + usize::from(self.history_page.is_some()) + usize::from(self.permit_cancel.is_some()) == 1)
 } }
 #[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
 #[serde(default)]
@@ -216,13 +218,13 @@ pub struct WorkflowActivation {
     pub task: Option<Task>,
     #[prost(uint64, optional, tag="2")]
     pub base_revision: Option<u64>,
-    #[prost(message, repeated, tag="3")]
-    pub history: Vec<HistoryEvent>,
     #[prost(bool, optional, tag="4")]
     pub more_pages: Option<bool>,
+    #[prost(bytes, optional, tag="5")]
+    pub replay_json: Option<Vec<u8>>,
 }
 impl WorkflowActivation { fn valid(&self)->bool {
-self.task.iter().all(Task::valid) && self.history.iter().all(HistoryEvent::valid)
+self.task.iter().all(Task::valid)
 } }
 #[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
 #[serde(default)]
@@ -231,158 +233,13 @@ pub struct HistoryPage {
     pub token: Option<Token>,
     #[prost(uint64, optional, tag="2")]
     pub base_revision: Option<u64>,
-    #[prost(message, repeated, tag="3")]
-    pub history: Vec<HistoryEvent>,
     #[prost(bool, optional, tag="4")]
     pub more_pages: Option<bool>,
+    #[prost(bytes, optional, tag="5")]
+    pub replay_json: Option<Vec<u8>>,
 }
 impl HistoryPage { fn valid(&self)->bool {
-self.token.iter().all(Token::valid) && self.history.iter().all(HistoryEvent::valid)
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct HistoryEvent {
-    #[prost(uint64, optional, tag="1")]
-    pub seq: Option<u64>,
-    #[prost(string, optional, tag="2")]
-    pub kind: Option<String>,
-    #[prost(int64, optional, tag="3")]
-    pub occurred_at_unix_ms: Option<i64>,
-    #[prost(string, optional, tag="4")]
-    pub step_id: Option<String>,
-    #[prost(string, optional, tag="5")]
-    pub attempt_id: Option<String>,
-    #[prost(string, optional, tag="6")]
-    pub child_run_id: Option<String>,
-    #[prost(string, optional, tag="7")]
-    pub signal_id: Option<String>,
-    #[prost(message, optional, tag="10")]
-    pub recorded: Option<WorkflowCommand>,
-    #[prost(message, optional, tag="11")]
-    pub value: Option<Payload>,
-    #[prost(message, optional, tag="12")]
-    pub failure: Option<Failure>,
-    #[prost(message, optional, tag="13")]
-    pub marker: Option<Empty>,
-}
-impl HistoryEvent { fn valid(&self)->bool {
-self.recorded.iter().all(WorkflowCommand::valid) && self.value.iter().all(Payload::valid) && self.failure.iter().all(Failure::valid) && self.marker.iter().all(Empty::valid) && (usize::from(self.recorded.is_some()) + usize::from(self.value.is_some()) + usize::from(self.failure.is_some()) + usize::from(self.marker.is_some()) == 1)
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct Invocation {
-    #[prost(string, optional, tag="1")]
-    pub handler: Option<String>,
-    #[prost(string, optional, tag="2")]
-    pub registration_id: Option<String>,
-    #[prost(message, optional, tag="3")]
-    pub input: Option<Payload>,
-    #[prost(string, optional, tag="4")]
-    pub queue: Option<String>,
-    #[prost(string, optional, tag="5")]
-    pub concurrency_key: Option<String>,
-    #[prost(string, optional, tag="6")]
-    pub fairness_key: Option<String>,
-    #[prost(string, optional, tag="7")]
-    pub deduplication_key: Option<String>,
-    #[prost(string, optional, tag="8")]
-    pub lock_key: Option<String>,
-}
-impl Invocation { fn valid(&self)->bool {
-self.input.iter().all(Payload::valid)
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct Timer {
-    #[prost(uint64, optional, tag="1")]
-    pub delay_ms: Option<u64>,
-}
-impl Timer { fn valid(&self)->bool {
-true
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct SignalWait {
-    #[prost(message, optional, tag="1")]
-    pub signal: Option<SignalDescriptor>,
-    #[prost(uint64, optional, tag="2")]
-    pub timeout_ms: Option<u64>,
-    #[prost(message, optional, tag="3")]
-    pub unbounded: Option<Empty>,
-}
-impl SignalWait { fn valid(&self)->bool {
-self.signal.iter().all(SignalDescriptor::valid) && self.unbounded.iter().all(Empty::valid) && (usize::from(self.timeout_ms.is_some()) + usize::from(self.unbounded.is_some()) == 1)
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct ChildWait {
-    #[prost(string, optional, tag="1")]
-    pub start_step_id: Option<String>,
-}
-impl ChildWait { fn valid(&self)->bool {
-true
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct Branch {
-    #[prost(string, optional, tag="1")]
-    pub step_id: Option<String>,
-    #[prost(message, optional, tag="2")]
-    pub activity: Option<Invocation>,
-    #[prost(message, optional, tag="3")]
-    pub child: Option<Invocation>,
-}
-impl Branch { fn valid(&self)->bool {
-self.activity.iter().all(Invocation::valid) && self.child.iter().all(Invocation::valid) && (usize::from(self.activity.is_some()) + usize::from(self.child.is_some()) == 1)
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct Gather {
-    #[prost(message, repeated, tag="1")]
-    pub branches: Vec<Branch>,
-    #[prost(uint32, optional, tag="2")]
-    pub concurrency: Option<u32>,
-}
-impl Gather { fn valid(&self)->bool {
-self.branches.iter().all(Branch::valid)
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct Compensation {
-    #[prost(message, optional, tag="1")]
-    pub activity: Option<Invocation>,
-    #[prost(uint32, optional, tag="2")]
-    pub on_failure: Option<u32>,
-}
-impl Compensation { fn valid(&self)->bool {
-self.activity.iter().all(Invocation::valid)
-} }
-#[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
-#[serde(default)]
-pub struct WorkflowCommand {
-    #[prost(string, optional, tag="1")]
-    pub step_id: Option<String>,
-    #[prost(message, optional, tag="10")]
-    pub schedule_activity: Option<Invocation>,
-    #[prost(message, optional, tag="11")]
-    pub start_child: Option<Invocation>,
-    #[prost(message, optional, tag="12")]
-    pub sleep: Option<Timer>,
-    #[prost(message, optional, tag="13")]
-    pub wait_signal: Option<SignalWait>,
-    #[prost(message, optional, tag="14")]
-    pub wait_child: Option<ChildWait>,
-    #[prost(message, optional, tag="15")]
-    pub gather: Option<Gather>,
-    #[prost(message, optional, tag="16")]
-    pub defer_compensation: Option<Compensation>,
-    #[prost(message, optional, tag="17")]
-    pub compensate: Option<Empty>,
-    #[prost(message, optional, tag="18")]
-    pub read_clock: Option<Empty>,
-}
-impl WorkflowCommand { fn valid(&self)->bool {
-self.schedule_activity.iter().all(Invocation::valid) && self.start_child.iter().all(Invocation::valid) && self.sleep.iter().all(Timer::valid) && self.wait_signal.iter().all(SignalWait::valid) && self.wait_child.iter().all(ChildWait::valid) && self.gather.iter().all(Gather::valid) && self.defer_compensation.iter().all(Compensation::valid) && self.compensate.iter().all(Empty::valid) && self.read_clock.iter().all(Empty::valid) && (usize::from(self.schedule_activity.is_some()) + usize::from(self.start_child.is_some()) + usize::from(self.sleep.is_some()) + usize::from(self.wait_signal.is_some()) + usize::from(self.wait_child.is_some()) + usize::from(self.gather.is_some()) + usize::from(self.defer_compensation.is_some()) + usize::from(self.compensate.is_some()) + usize::from(self.read_clock.is_some()) == 1)
+self.token.iter().all(Token::valid)
 } }
 #[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
 #[serde(default)]
@@ -406,8 +263,8 @@ pub struct WorkflowCompletion {
     pub token: Option<Token>,
     #[prost(uint64, optional, tag="2")]
     pub base_revision: Option<u64>,
-    #[prost(message, repeated, tag="3")]
-    pub commands: Vec<WorkflowCommand>,
+    #[prost(bytes, optional, tag="4")]
+    pub commands_json: Option<Vec<u8>>,
     #[prost(message, optional, tag="10")]
     pub waiting: Option<Empty>,
     #[prost(message, optional, tag="11")]
@@ -420,7 +277,7 @@ pub struct WorkflowCompletion {
     pub continue_as_new: Option<Payload>,
 }
 impl WorkflowCompletion { fn valid(&self)->bool {
-self.token.iter().all(Token::valid) && self.commands.iter().all(WorkflowCommand::valid) && self.waiting.iter().all(Empty::valid) && self.success.iter().all(Payload::valid) && self.failure.iter().all(Failure::valid) && self.non_deterministic.iter().all(Divergence::valid) && self.continue_as_new.iter().all(Payload::valid) && (usize::from(self.waiting.is_some()) + usize::from(self.success.is_some()) + usize::from(self.failure.is_some()) + usize::from(self.non_deterministic.is_some()) + usize::from(self.continue_as_new.is_some()) == 1)
+self.token.iter().all(Token::valid) && self.waiting.iter().all(Empty::valid) && self.success.iter().all(Payload::valid) && self.failure.iter().all(Failure::valid) && self.non_deterministic.iter().all(Divergence::valid) && self.continue_as_new.iter().all(Payload::valid) && (usize::from(self.waiting.is_some()) + usize::from(self.success.is_some()) + usize::from(self.failure.is_some()) + usize::from(self.non_deterministic.is_some()) + usize::from(self.continue_as_new.is_some()) == 1)
 } }
 #[derive(Clone,PartialEq,prost::Message,serde::Serialize,serde::Deserialize)]
 #[serde(default)]

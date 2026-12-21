@@ -12,13 +12,13 @@ queuecumber --version
 ```
 
 ```sql
-SELECT version_num FROM queuecumber.alembic_version;
+SELECT version, name, checksum FROM queuecumber.schema_migrations ORDER BY version;
 SELECT version FROM queuecumber.schema_version;
 SELECT namespace, worker_group, generation, build
 FROM queuecumber.deployments;
 ```
 
-Alembic tracks schema revisions. The worker checks the storage protocol. The active deployment selects a build for new work. Compare all three before and after the switch.
+Refinery tracks schema revisions. The worker checks the storage protocol. The active deployment selects a build for new work. Compare all three before and after the switch.
 
 ## Rehearse on a copy
 

@@ -59,6 +59,8 @@ def test_postgres_is_optional() -> None:
     def names(dependencies: list[str]) -> set[str]:
         return {Requirement(item).name.lower() for item in dependencies}
 
-    backend = {"psycopg", "sqlalchemy", "alembic"}
-    assert names(project["dependencies"]).isdisjoint(backend)
-    assert backend <= names(project["optional-dependencies"]["postgres"])
+    backend = {"psycopg", "sqlalchemy"}
+    base = names(project["dependencies"])
+    assert base.isdisjoint(backend | {"alembic"})
+    assert "protobuf" in base
+    assert names(project["optional-dependencies"]["postgres"]) == backend

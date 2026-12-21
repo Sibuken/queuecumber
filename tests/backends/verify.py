@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: Queuecumber contributors
 
-"""Run AC-801 on the first profile in an isolated Compose project."""
+"""Run AC-801 on a selected profile in an isolated Compose project."""
 
-from tests.support.compose import command, dc, project, reports
+from tests.support.compose import command, compose, dc, project, reports
+
+from .profiles import selected
 
 
 def lab(*args: str) -> str:
@@ -11,7 +13,9 @@ def lab(*args: str) -> str:
         "exec",
         "-T",
         "-e",
-        "QC_BACKEND_LAB=postgres",
+        f"QC_BACKEND_LAB={selected().name}",
+        "-e",
+        f"QUEUECUMBER_BACKEND={selected().provider}",
         "-e",
         "QUEUECUMBER_APP=tests.backends.catalog:app",
         "test",
@@ -21,12 +25,15 @@ def lab(*args: str) -> str:
 
 def main() -> None:
     """Run the checks for this test environment."""
+    profile = selected()
+    # Each lab owns the entire stack. Never inherit another provider's DSNs.
+    compose.extend(["-f", profile.compose_file])
     print(reports, flush=True)
     try:
         command("git", "rev-parse", "HEAD")
         dc("build", "test", timeout=900)
-        dc("up", "-d", "--wait", "--no-build", "db", "pool", "test")
-        dc("exec", "-T", "db", "postgres", "--version")
+        dc("up", "-d", "--wait", "--no-build", *profile.services, "test")
+        dc("exec", "-T", *profile.version)
         lab("python", "--version")
         lab("queuecumber", "--version")
         lab("queuecumber", "db", "migrate")

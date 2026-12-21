@@ -1205,40 +1205,36 @@ name = "queuecumber"
 version = "0.3.0"
 source = { editable = "../" }
 dependencies = [
-    { name = "jsonschema" },
     { name = "protobuf" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "pyyaml" },
 ]
 
 [package.optional-dependencies]
 postgres = [
-    { name = "alembic" },
     { name = "psycopg", extra = ["binary"] },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "alembic", marker = "extra == 'postgres'", specifier = "~=1.20.1" },
-    { name = "jsonschema", specifier = "~=4.26.0" },
     { name = "protobuf", specifier = "~=7.37.0" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = "~=3.3.10" },
     { name = "pydantic", specifier = "~=2.14.4" },
     { name = "pydantic-settings", specifier = "~=2.16.4" },
-    { name = "pyyaml", specifier = "~=6.0.5" },
     { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'postgres'", specifier = "~=2.1.10" },
 ]
 provides-extras = ["postgres"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jsonschema", specifier = "~=4.26.0" },
     { name = "packaging", specifier = "~=26.0" },
     { name = "protoc-wheel-0", specifier = "~=30.2" },
     { name = "pyrefly", specifier = "~=1.5.3" },
     { name = "pytest", specifier = "~=9.2.0" },
     { name = "pytest-asyncio", specifier = "~=1.5.0" },
+    { name = "pyyaml", specifier = "~=6.0.5" },
     { name = "ruff", specifier = "~=0.17.7" },
 ]
 

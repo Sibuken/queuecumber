@@ -48,22 +48,28 @@ def browser() -> None:
     port = dc("port", "test", "8180").split(":")[-1]
     origin = "http://localhost:" + port
     os.environ["QC_URL"] = origin
-    keys = [
-        "QC_" + name + suffix
-        for name in ("chromium", "firefox")
-        for suffix in ("", "_next")
-    ]
-    for k in keys:
-        os.environ[k] = secrets.token_urlsafe(32)
-    dc(
-        "exec",
-        "-T",
-        *(a for key in keys for a in ("-e", key)),
-        "test",
-        "python",
-        "tests/observability/browser.py",
-        "seed",
-    )
+    keys = []
+    for browser in ("chromium", "firefox"):
+        key = secrets.token_urlsafe(32)
+        os.environ["QC_" + browser] = key
+        keys.append(
+            {
+                "name": browser,
+                "key": key,
+                "role": "operator",
+                "scopes": [
+                    {"cluster": cluster, "namespace": "cloud", "tenant": tenant}
+                    for cluster, tenant in [
+                        ("demo", ""),
+                        ("demo", browser),
+                        ("offline", browser),
+                    ]
+                ],
+                "workflows": ["cloud.prepare_snapshot.v1"],
+            },
+        )
+    os.environ["QUEUECUMBER_API_KEYS"] = json.dumps(keys)
+    dc("exec", "-T", "test", "python", "tests/observability/browser.py", "seed")
     permissions = sorted(
         set(
             __import__("re").findall(
@@ -75,13 +81,15 @@ def browser() -> None:
     )
     config = json.dumps(
         {
-            "demo": {"dsn_env": "QC_AUTH", "permissions": permissions},
+            "demo": {"dsn_env": "QUEUECUMBER_LISTEN_DSN", "permissions": permissions},
             "offline": {"dsn_env": "QC_OFFLINE", "permissions": permissions},
         },
     )
     dc(
         "exec",
         "-d",
+        "-e",
+        "QUEUECUMBER_API_KEYS",
         "-e",
         "QUEUECUMBER_ORIGIN=" + origin,
         "-e",

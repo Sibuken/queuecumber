@@ -8,14 +8,14 @@ API склада может сохранить заказ, даже если ж�
 
 ## 1. Создайте таблицу в базе приложения
 
-[Примените миграции журнала](migrations.md) с зарегистрированными обработчиками. В отдельной оболочке задайте `QUEUECUMBER_OUTBOX_DSN` для подключения к базе приложения с правами мигратора. Установите зависимости PostgreSQL и выполните команды.
+[Примените миграции журнала](migrations.md) с зарегистрированными обработчиками. В отдельной оболочке задайте `QUEUECUMBER_OUTBOX_DSN` для подключения к базе приложения с правами мигратора. Обе команды выполняет бинарник Rust.
 
 ```bash
 queuecumber outbox migrate
 queuecumber outbox status
 ```
 
-Установщик через операции Alembic создаёт таблицу `qc_starts` и частичный индекс `qc_starts_due`. История миграций приложения остаётся без изменений. Можно также вызвать `python -m queuecumber.outbox migrate`. Чтобы проверить выбранную схему, выполните запрос от имени каждой роли, работающей с outbox.
+Установщик на Rust создаёт таблицу `qc_starts` и частичный индекс `qc_starts_due`. История миграций приложения остаётся без изменений. Чтобы проверить выбранную схему, выполните запрос от имени каждой роли, работающей с outbox.
 
 ```sql
 SELECT current_database(), current_schema(), current_schemas(false);
@@ -37,24 +37,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from examples.application import app
 from examples.fastapi_sqlalchemy.storage import orders
 from examples.fastapi_sqlalchemy.workflows import Parcel, fulfill
-from queuecumber import Client
-from queuecumber.outbox import enqueue
+from queuecumber.outbox import Outbox
+
+outbox = Outbox(app, "cloud", "shop")
 
 
 async def accept(engine, order_id: str, units: int) -> None:
-    client = Client(app, "cloud", "shop", engine)
     async with AsyncSession(engine) as session, session.begin():
         await session.execute(orders.insert().values(id=order_id, units=units))
-        await enqueue(
+        await outbox.enqueue(
             session,
-            client,
             fulfill,
             Parcel(order_id, units),
             key=f"pack-{order_id}",
         )
 ```
 
-Для `enqueue` нужны активная транзакция и непустой ключ. Функция использует клиент для проверки входных данных и подготовки запроса, затем записывает запрос через переданную сессию. При откате исчезнут обе записи. В примере клиент с движком базы приложения нужен только для подготовки запроса. Для чтения статуса и результата используйте [клиент журнала](client.md).
+Для `Outbox` достаточно реестра, пространства имён и арендатора. API может работать без доступа к журналу. Метод `enqueue` проверяет входные данные, права и непустой ключ, записывает запрос через активную сессию и возвращает `OutboxStart`. При откате исчезают обе записи. Повтор с теми же данными вернёт исходную запись. Если под тем же ключом передать другие данные, метод вызовет `ValueError`.
+
+Для одного заказа вызовите `await outbox.get(session, fulfill, key=f"pack-{order_id}")`. Метод заново прочитает запись о доставке или вернёт `None`, если запроса нет. Когда relay заполнит `accepted`, результат workflow можно получить через [клиент журнала](client.md).
 
 ### Как проверить доставку через SQLAlchemy
 
@@ -91,6 +92,8 @@ queuecumber outbox relay --watch
 ```
 
 Без `--watch` команда обрабатывает один пакет до 32 заявок. В другом терминале выполните `queuecumber outbox status` с подключением только к базе приложения. При пустом outbox показатели `pending`, `review` и `lag_seconds` равны нулю.
+
+По умолчанию relay на Rust доставляет заявки по одной. При `QUEUECUMBER_RELAY_CONCURRENCY=4` он обрабатывает до четырёх заявок одновременно. Предусмотрите до четырёх подключений к каждой базе на процесс. При параллельной доставке порядок завершения может измениться. До обращения к журналу relay завершает транзакцию в базе приложения. Если подтверждение потеряется, после окончания аренды relay повторит запрос с тем же ключом.
 
 ## 4. Проверьте доставку
 

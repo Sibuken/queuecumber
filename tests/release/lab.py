@@ -16,7 +16,6 @@ from uuid import uuid4
 import psycopg
 import yaml
 
-from queuecumber.backends.postgresql.sql import script
 from tests.support.postgres import call as apply
 
 if TYPE_CHECKING:
@@ -228,7 +227,7 @@ class Lab(ExitStack):
             self.image,
         ]
         self.cmd(*self.runner, "queuecumber", "db", "migrate")
-        self.db.execute(script("roles"))
+        self.db.execute(self.cmd(*self.runner, "queuecumber", "db", "sql", "roles"))
         worker = secrets.token_hex(18)
         self.db.execute(
             f"create role runner login password '{worker}' in role qc_worker",

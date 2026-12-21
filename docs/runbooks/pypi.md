@@ -36,6 +36,6 @@ Push the checked commit to master and wait for Python package, recovery and Supp
 3. The build checks version, tag availability and recovery and supply results for the selected SHA. Verify the SHA and hashes from this run before approving the pypi job.
 4. After upload, a separate job with `contents: write` creates the tag at the same commit and attaches both files and release notes. If only that step failed, check tag and release state and choose **Re-run failed jobs**.
 
-Verify the [package page](https://pypi.org/project/queuecumber/) and a clean Python 3.14 installation. Test `from queuecumber import App, Client` in the base environment. Install `queuecumber[postgres]` for the same version and test `python -m queuecumber.outbox --help`. The worker binary ships separately.
+Verify the [package page](https://pypi.org/project/queuecumber/) and a clean Python 3.14 installation. Test `from queuecumber import App, Client` in the base environment. Install `queuecumber[postgres]` for the same version and test `from queuecumber.outbox import Outbox, OutboxStart`. The worker binary ships separately.
 
 After an interrupted upload check which files reached PyPI. For OIDC failures compare owner, repository, workflow filename and environment with publisher settings. Correct a published build with a new version and release.

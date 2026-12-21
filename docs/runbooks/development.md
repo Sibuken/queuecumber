@@ -18,10 +18,13 @@ Run `make format` for Ruff formatting, import sorting and rustfmt. Run `make loc
 
 | Directory | Contents |
 | --- | --- |
-| [python/queuecumber](../../python/queuecumber) | Python SDK, executors and API handlers |
-| [backends](../../python/queuecumber/backends) | Client backend interface and PostgreSQL implementation |
-| [crates/queuecumber](../../crates/queuecumber) | Rust binary, scheduling, IPC and HTTP |
-| [migrations](../../python/queuecumber/backends/postgresql/migrations) and [contracts](../../contracts) | PostgreSQL, OpenAPI and Protobuf |
+| [python/queuecumber](../../python/queuecumber) | Python SDK, executors, application catalog and manual callbacks |
+| [backend.py](../../python/queuecumber/backend.py) and [postgres.py](../../python/queuecumber/postgres.py) | Client protocol and optional SQLAlchemy adapter |
+| [outbox.py](../../python/queuecumber/outbox.py) | Transactional producer and ORM mapping for the application database |
+| [crates/queuecumber](../../crates/queuecumber) | Rust binary, scheduling, IPC, management HTTP API and CLI |
+| [queuecumber-core](../../crates/queuecumber-core) | Worker, snapshot cache and management interfaces |
+| [queuecumber-postgres](../../crates/queuecumber-postgres) | PostgreSQL queries, transactions, listeners and connection pools |
+| [migrations](../../crates/queuecumber-postgres/migrations) and [contracts](../../contracts) | PostgreSQL, OpenAPI and Protobuf |
 | [examples](../../examples/README.md) | SDK examples, applications and lab fixtures |
 | [tests](../../tests) and [bench](../../bench) | Acceptance tests, shared fixtures and measurements |
 | [ui](../../ui) and [deployment examples](../../examples/deployment/README.md) | Dashboard and deployment kits |
@@ -64,13 +67,13 @@ The [snapshot example](../../examples/snapshot/__init__.py) uses a fixed cloud c
 
 `make verify-002` connects two worker projects to PostgreSQL 15 and PgBouncer on a shared network. It stops the pooler, kills children, blocks an event loop and tests generation changes and two shutdown paths. Use Linux containers. Measurements, logs and session snapshots are under `reports/qc*/`.
 
-Set `QUEUECUMBER_APP=runtime` for the [sample](../../examples/lab/runtime.py) on both replicas and the migrator. Run `queuecumber db migrate` before `queuecumber worker start`. Assign a distinct `QUEUECUMBER_BUILD` to each build. Warm the replacement with the same catalog and wait for HTTP 200 on /readyz. Switching requires the [management API](#management) and namespace-wide access. The qc_code helper below issues a fresh one-time code for each command.
+Set `QUEUECUMBER_APP=runtime` for the [sample](../../examples/lab/runtime.py) on both replicas and the migrator. Run `queuecumber db migrate` before `queuecumber worker start`. Assign a distinct `QUEUECUMBER_BUILD` to each build. Warm the replacement with the same catalog and wait for HTTP 200 on /readyz. Switching requires the [management API](#management) and namespace-wide access. Set `QUEUECUMBER_API_KEY` for the CLI as described below.
 
 ```sh
-qc_code | queuecumber deployment activate cloud --build-id b --expected-generation 3 \
-  --cluster demo --namespace cloud --token-stdin --reason rollout --idempotency-key rollout-b
-qc_code | queuecumber worker drain "$SESSION_ID" --expected-generation 4 \
-  --cluster demo --namespace cloud --token-stdin --reason rollout --idempotency-key "drain-$SESSION_ID"
+queuecumber deployment activate cloud --build-id b --expected-generation 3 \
+  --cluster demo --namespace cloud --reason rollout --idempotency-key rollout-b
+queuecumber worker drain "$SESSION_ID" --expected-generation 4 \
+  --cluster demo --namespace cloud --reason rollout --idempotency-key "drain-$SESSION_ID"
 ```
 
 Activating generation 3 returns generation 4. Retrying the same key and arguments returns the original response. Former sessions enter DRAINING automatically. Use `worker drain` for a single session. Before planned removal wait for DRAINED in logs or queuecumber.worker_sessions.mode. A warning does not interrupt an activity.
@@ -150,52 +153,43 @@ Migration publishes code definitions for QUEUECUMBER_BUILD. Activation admits up
 
 ## Management
 
-`make verify-005` exercises two clusters, a shared identity database, two API replicas and simulated cloud and webhook endpoints. See [OpenAPI](../../contracts/openapi.yaml), [control decisions](../adr/005-control.md) and reports/qc*/results.xml.
+`make verify-005` exercises two clusters, two API replicas and simulated cloud and webhook endpoints. See [OpenAPI](../../contracts/openapi.yaml), [control decisions](../adr/005-control.md) and reports/qc*/results.xml.
 
 ### Local setup
 
-Use an image with dependencies installed. Set QUEUECUMBER_LISTEN_DSN to a direct PostgreSQL connection and run migrations first.
+Generate a random API key in a secret manager, for example with Python `secrets.token_urlsafe(32)`. Use an image with dependencies installed. Set `QUEUECUMBER_LISTEN_DSN` to a direct connection to the target journal and run migrations first.
+
+The manual snapshot start below records the volume and actor in an example-owned table. For this example only, run `python -m examples.snapshot.setup_manual` after migration in the snapshot journal. The gateway needs usage on `snapshot_example` and insert access to `snapshot_example.manual_operations`. This table belongs in the same database as the run so both changes commit together. Ordinary SDK starts and monitoring work without it.
 
 ```sh
-export QC_AUTH="$QUEUECUMBER_LISTEN_DSN"
+export QUEUECUMBER_API_KEYS="$(python -c '
+import getpass, json
+print(json.dumps([{
+    "name": "local", "role": "operator", "key": getpass.getpass("Operator API key: "),
+    "workflows": ["cloud.prepare_snapshot.v1"],
+    "scopes": [{"cluster": "demo", "namespace": "cloud", "tenant": tenant}
+               for tenant in ("project-1", "")]
+}]))')"
 export QUEUECUMBER_CLUSTERS='{"demo":{"dsn_env":"QUEUECUMBER_LISTEN_DSN","permissions":["clusters.read","runs.read","catalog.read","runs.start","deployments.activate","workers.drain"]}}'
 queuecumber ui
 ```
 
 The API listens on 127.0.0.1:8170 by default. For a different port set QUEUECUMBER_UI_PORT, exact QUEUECUMBER_ORIGIN and QUEUECUMBER_API for the client. Set QUEUECUMBER_EMBED_UI=1 when starting a worker for embedded mode. Probes use a separate port.
 
-Grant access in QC_AUTH. The empty tenant grants namespace infrastructure permissions separately from project access.
-
-```sql
-insert into queuecumber.grants values
- ('local','demo','cloud','project-1','{clusters.read,runs.read,catalog.read,runs.start}','{cloud.prepare_snapshot.v1}'),
- ('local','demo','cloud','','{deployments.activate,workers.drain}','{}');
-```
-
-In another terminal with the same environment, issue a single-use code for each local operation. The helper requires administrative access to QC_AUTH.
+The empty tenant enables namespace operations separately from project access. To grant metadata access only, select the `read` role. Review the [configuration and rotation guide](../site/en/deployment/access.md). In a separate client shell, inject only the individual key as `QUEUECUMBER_API_KEY`.
 
 ```sh
-qc_code() {
-  python - <<'PY'
-import hashlib, os, psycopg, secrets
-token = secrets.token_urlsafe(32)
-with psycopg.connect(os.environ["QC_AUTH"]) as conn:
-    conn.execute("insert into queuecumber.login_codes(digest,subject) values(%s,'local')",
-                 (hashlib.sha256(token.encode()).digest(),))
-print(token)
-PY
-}
-qc_code | queuecumber workflow list --cluster demo --namespace cloud --tenant project-1 --token-stdin --json
-{ qc_code; printf '%s\n' '{"volume_id":"vol-17"}'; } | queuecumber run start cloud.prepare_snapshot.v1 \
+queuecumber workflow list --cluster demo --namespace cloud --tenant project-1 --json
+printf '%s\n' '{"volume_id":"vol-17"}' | queuecumber run start cloud.prepare_snapshot.v1 \
   --workflow-version 1 --cluster demo --namespace cloud --tenant project-1 --input-file - \
-  --token-stdin --idempotency-key restore-172 --reason 'Recovery check' --json
+  --idempotency-key restore-172 --reason 'Recovery check' --json
 ```
 
-The CLI keeps sessions in memory. For multiple commands pipe a code on the first line to `queuecumber auth login --token-stdin`, then one JSON argument array per line, such as `["auth","status"]` and `["auth","logout"]`. Use a file path for JSON input in that session. Retry lost responses with the same key and body.
+The CLI sends a bearer token. For multiple commands pipe the API key on the first line to `queuecumber auth login --token-stdin`, then one JSON argument array per line, such as `["auth","status"]` and `["auth","logout"]`. Use a file path for JSON input in that session. Retry lost responses with the same idempotency key and body.
 
 ### Network access and notifications
 
-Keep the upstream on private loopback. Run a TLS and OIDC proxy on the same host. Set the external HTTPS origin and supply at least 32 characters of QUEUECUMBER_PROXY_SECRET from a secret store. The proxy must strip incoming authentication, identity and forwarding headers, verify OIDC, then set X-QC-Subject and X-QC-Proxy with the trusted identity and shared secret. Login sends an empty JSON object through the proxy. The server checks identity on every request and disables direct code login.
+Keep the upstream on private loopback. Terminate TLS at a trusted reverse proxy. Set `QUEUECUMBER_ORIGIN` to the external HTTPS origin. Strip identity and forwarding headers. Preserve client Authorization headers. Share `QUEUECUMBER_SESSION_SECRET` across replicas. Restart every API replica after updating keys.
 
 Notifications default to off. Configure `QUEUECUMBER_WEBHOOKS={"demo":{"ops":"https://hooks.example.org/queuecumber"}}` and insert `('cloud','project-1','ops')` into queuecumber.destinations on the target cluster. Use HTTPS or HTTP on 127.0.0.1 for testing. The payload includes cluster and event IDs, event type and count. Deduplicate by event_id. After three failures inspect exhausted deliveries with `notification list`.
 
@@ -225,15 +219,15 @@ export QUEUECUMBER_UI_DIR=/srv/queuecumber/panel
 queuecumber ui
 ```
 
-Run migrations and configure [access](#management) first. Open http://127.0.0.1:8170 and enter a one-time code from qc_code.
+Run migrations and configure [access](#management) first. Open http://127.0.0.1:8170 and enter your API key.
 
-The installer verifies API compatibility, paths and hashes, then atomically updates current on the same filesystem. For critical releases add `--critical` with psycopg and QC_AUTH configured. This deletes all identity database sessions. Verify both activation and revocation after failure since PostgreSQL and the filesystem commit separately. See [rollback](../adr/006-observability.md).
+The installer verifies API compatibility, paths and hashes, then atomically updates current on the same filesystem. For critical releases add `--critical`. The installer atomically replaces `session-epoch` in the shared panel directory before it changes the release pointer. Previously issued browser cookies then fail on every replica using this directory. API keys remain valid. See [rollback](../adr/006-observability.md).
 
 ### Executor diagnostics
 
 Use `from queuecumber.diagnostics import log` and `log("Preparation started")`. Never log secrets. Field masking cannot sanitize arbitrary text. Plain print bypasses the panel buffer.
 
-Configure OTEL_EXPORTER_OTLP_TRACES_ENDPOINT for OTLP/HTTP JSON over HTTPS. Local tests can use HTTP on 127.0.0.1. Configure `QUEUECUMBER_TRACE_URL=https://trace.example.org/{id}` and `QUEUECUMBER_LOGS_URL=https://logs.example.org/{id}` on the API. Grant traces.read and logs.read in both cluster configuration and user grants.
+Configure OTEL_EXPORTER_OTLP_TRACES_ENDPOINT for OTLP/HTTP JSON over HTTPS. Local tests can use HTTP on 127.0.0.1. Configure `QUEUECUMBER_TRACE_URL=https://trace.example.org/{id}` and `QUEUECUMBER_LOGS_URL=https://logs.example.org/{id}` on the API. Grant traces.read and logs.read in the cluster configuration for operators.
 
 ### Retention
 
@@ -243,7 +237,7 @@ The monitor samples every two seconds and calls `queuecumber.cleanup(now(),32)` 
 
 [Installation and rollback](release.md) · [Backup and recovery](restore.md) · [Verification design](../adr/007-release.md)
 
-Use a dedicated machine with Docker Compose, Python 3.14 in .venv, the dependencies in requirements.lock, kubectl, kind v0.30.0 and the dashboard tools above. Preload `docker pull kindest/node:v1.34.0`. The suite uses disposable PostgreSQL 15 instances, private networks and a separate kubeconfig. Budget more than six hours for `make verify-007`. It includes a six-hour soak, 1/2/4/8-replica tests, regressions 001–006, two 15-minute operations, faults, dashboard latency and twenty worker failures.
+Use a dedicated machine with Docker Compose, the pinned Rust toolchain, Python 3.14 in .venv, the dependencies in requirements.lock, kubectl, kind v0.30.0 and the dashboard tools above. Preload `docker pull kindest/node:v1.34.0`. The suite uses disposable PostgreSQL 15 instances, private networks and a separate kubeconfig. Budget more than six hours for `make verify-007`. It includes a six-hour soak, 1/2/4/8-replica tests, regressions 001–006, two 15-minute operations, faults, dashboard latency and twenty worker failures.
 
 | Command | Coverage |
 | --- | --- |
@@ -256,13 +250,16 @@ Use a dedicated machine with Docker Compose, Python 3.14 in .venv, the dependenc
 | `make test-supply` | Component inventory and critical finding fixture |
 | `make bench-smoke` | Short generator check |
 | `make bench`, `make soak` | Scaling, bursts and sustained load |
+| `make bench-postgres` | [Compare PostgreSQL scheduler plans](postgres-scheduler.md) on a fixed queue |
 | `make test-observers`, `make test-recovery-latency` | Dashboard visibility after build and recovery time |
+
+Both `make bench-cold` and `make test-adapters` build the host binary with Cargo before starting the lab. Cold starts use `queuecumber watch PROJECT --file FILE --once`. PostgreSQL timestamps the detection so it shares a clock with the journal.
 
 Individual runs print a directory under reports/qc*. The release suite uses reports/verify-007-&lt;id&gt;/. Keep logs and CSV files private because they contain test inputs. See reports/inventory.json for components. GitHub Actions runs RustSec, pip-audit, npm audit and Trivy. Require successful supply and regression checks before publication.
 
 ### Storage and delivery contract
 
-`make test-backends` runs AC-801 in a separate Compose project. PostgreSQL 15 is supported. Inspect capabilities.json for transport, limitations and SQLAlchemy transaction support. The suite writes scenario outcomes to results.xml.
+`make test-backends` runs AC-801 in a separate Compose project. PostgreSQL 15 is supported. Inspect capabilities.json for transport, limitations and SQLAlchemy transaction support. The suite writes scenario outcomes to results.xml. See [Add a storage backend](../site/en/backend/add.md) for a worker without PostgreSQL and the steps to register another profile.
 
 The suite misses a LISTEN/NOTIFY wakeup, recovers pending work after restart and repeats the notification twice. History must contain one accepted outcome. Other scenarios cover lease loss, uncertain effects, concurrency limits and visibility after commit or rollback.
 
@@ -302,18 +299,18 @@ Keep orders and the extra qc_starts table in the business database. Use a separa
 | Process | Environment | Purpose |
 |---|---|---|
 | `queuecumber db migrate` | `QUEUECUMBER_LISTEN_DSN`, `QUEUECUMBER_APP` | Install the journal schema and publish the catalog |
-| `queuecumber outbox migrate` | `QUEUECUMBER_OUTBOX_DSN` | Install [qc_starts and its index](../../python/queuecumber/backends/postgresql/migrations/outbox.py) in the business database |
+| `queuecumber outbox migrate` | `QUEUECUMBER_OUTBOX_DSN` | Install [qc_starts and its index](../../crates/queuecumber-postgres/sql/outbox.sql) in the business database |
 | `queuecumber outbox relay --watch` | `QUEUECUMBER_OUTBOX_DSN`, `QUEUECUMBER_DSN` | Forward business requests to the journal |
 | `queuecumber outbox status` | `QUEUECUMBER_OUTBOX_DSN` | Report pending, review and lag_seconds as JSON |
 
-`queuecumber db migrate` upgrades [the Alembic journal](../../python/queuecumber/backends/postgresql/migrations/versions) and publishes the application catalog in one transaction. Revision history lives in `queuecumber.alembic_version`. Back up existing 0.1.0 databases before the first upgrade. The baseline adopts the existing journal in place. The worker protocol version stays in `queuecumber.schema_version`.
+`queuecumber db migrate` applies [the embedded migrations](../../crates/queuecumber-postgres/migrations) with Refinery and publishes the application catalog in one transaction. Revision history lives in `queuecumber.schema_migrations`. Use a fresh journal for the native baseline. To run without Python, provide `QUEUECUMBER_CATALOG_FILE` or pass `--schema-only` to skip publication.
 
-`queuecumber outbox migrate` uses separate Alembic operations. It leaves the business database's migration history alone. For operator SQL, use `queuecumber db sql roles`, `queuecumber db sql queue-waits` or `queuecumber db sql queue-locks` to print the corresponding [script](../../python/queuecumber/backends/postgresql/sql) for review.
+`queuecumber outbox migrate` installs the application table and partial index without creating a revision table. For operator SQL, use `queuecumber db sql roles`, `queuecumber db sql queue-waits` or `queuecumber db sql queue-locks` to print the corresponding [script](../../crates/queuecumber-postgres/sql) for review.
 
-The outbox installer rejects a database containing the queuecumber schema. Use the same search_path resolution for all outbox roles. Workers do not require outbox access. Limit credentials to processes that need them. The SDK also supports `python -m queuecumber.outbox`. Without --watch, the relay processes one batch. Supervise long-running relays and restart after connection failure.
+The outbox installer rejects a database containing the queuecumber schema. Use the same search_path resolution for all outbox roles. Workers do not require outbox access. Limit credentials to processes that need them. Without --watch, the relay processes one batch. Supervise long-running relays and restart after connection failure.
 
-Call `await enqueue(session, client, workflow, request, key=order_id)` from queuecumber.outbox in the same AsyncSession transaction as your business write. Use one stable key per intent. The client checks scope, authorization, registration and input type. Your application commits or rolls back.
+Create `outbox = Outbox(app, namespace, tenant_id)` with `from queuecumber.outbox import Outbox`. Call `await outbox.enqueue(session, workflow, request, key=order_id)` in the same AsyncSession transaction as your business write. Use one stable key per intent. The producer checks scope, authorization, registration and input type. Your application commits or rolls back.
 
-Run `relay(source, target, limit=32)` separately with two independent autocommit psycopg connections. Configure connection timeouts, monitor availability, reconnect after failure and pause on empty batches. Poll `metrics(source)` for pending, review and lag_seconds. The source records the run ID in accepted only after the target commits. These databases commit independently, so delivery can repeat.
+Run `queuecumber outbox relay --watch` as a separate process. Select the source with `QUEUECUMBER_OUTBOX_BACKEND` and the target with `QUEUECUMBER_BACKEND`. Both default to PostgreSQL. Poll `queuecumber outbox status` for pending, review and lag_seconds. The source records the run ID in accepted only after the target commits. These databases commit independently, so delivery can repeat.
 
 Delivery lasts 24 hours and keys last 48 hours. Retry delays increase to 300 seconds. For review, match namespace, tenant, workflow and request_key against request_keys and target history. Verify the prior run ID before manual resolution. Never generate a replacement key automatically. Webhook notifications use a separate outbox.

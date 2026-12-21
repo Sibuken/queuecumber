@@ -2,17 +2,9 @@
 
 """AC-705. Scanner result for an indirect dependency."""
 
-from typing import TYPE_CHECKING
-from unittest.mock import Mock
-
 import pytest
 
-from queuecumber import watcher
-from queuecumber.watcher import validate
 from tools.supply import check_requirements, gate, inventory, scan_images
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def test_ac705_external_services_are_inventory_only() -> None:
@@ -51,64 +43,6 @@ def test_ac705() -> None:
     gate({"Results": [{"Target": "updated", "Vulnerabilities": []}]})
     with pytest.raises(ValueError, match="missing scan results"):
         gate({})
-
-
-def test_ac702_guard() -> None:
-    with pytest.raises(ValueError, match="scale-to-zero requires a watcher"):
-        validate(0, None)
-    with pytest.raises(ValueError, match="scale-to-zero requires a watcher"):
-        validate(0, "other")
-    validate(1, None)
-    validate(0, "compose")
-    validate(0, "keda")
-
-
-def test_ac702_compose_file_belongs_to_operator(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    deployment = tmp_path / "custom-worker.yaml"
-    deployment.write_text("services:\n  worker: {image: sample}\n")
-    monkeypatch.setenv("QC_BUILD", "candidate")
-    monkeypatch.chdir(tmp_path.parent)
-    db = Mock(autocommit=True)
-    db.execute.return_value.fetchone.return_value = (1, "detected")
-    ps, up = Mock(return_value=b""), Mock()
-    monkeypatch.setattr(watcher.subprocess, "check_output", ps)
-    monkeypatch.setattr(watcher.subprocess, "run", up)
-    args = (db, "orders-a", "worker", "candidate")
-    with pytest.raises(FileNotFoundError):
-        watcher.watch(*args, compose_file=tmp_path / "absent.yaml", once=True)
-    with pytest.raises(ValueError, match="worker project or build"):
-        watcher.watch(
-            db,
-            "orders-a",
-            "db",
-            "candidate",
-            compose_file=deployment,
-            once=True,
-        )
-    assert not db.execute.called
-    assert not ps.called
-    assert not up.called
-    assert watcher.watch(*args, compose_file=deployment, once=True) == "detected"
-    prefix = ["docker", "compose", "-p", "orders-a", "-f", str(deployment.resolve())]
-    assert ps.call_args.args[0] == [
-        *prefix,
-        "ps",
-        "--status",
-        "running",
-        "-q",
-        "worker",
-    ]
-    assert up.call_args.args[0] == [
-        *prefix,
-        "up",
-        "--no-recreate",
-        "--no-deps",
-        "-d",
-        "worker",
-    ]
 
 
 def test_ac705_compatible_versions() -> None:

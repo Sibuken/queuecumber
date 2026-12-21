@@ -3,14 +3,29 @@ name = "queuecumber"
 version = "0.3.0"
 edition = "2024"
 
+[features]
+default = ["postgresql"]
+postgresql = ["dep:queuecumber-postgres"]
+
 [dependencies]
-tokio = { version = "1", features = ["rt", "macros", "time", "sync","net","signal","io-util","process"] }
-serde_json = "1"
-serde = {version = "1", features=["derive"]}
+tokio = { workspace = true, features = ["rt", "macros", "time", "net", "signal", "io-util", "process", "fs"] }
+serde_json.workspace = true
+serde.workspace = true
 prost = "0.14"
-tokio-postgres = {version = "0.7", features = ["with-serde_json-1"]}
 axum = "0.8"
 rand = "0.10"
 libc = "0.2"
-futures-util = {version="0.3",default-features=false,features=["std"]}
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 sha2 = "0.11"
+queuecumber-core.workspace = true
+queuecumber-postgres = { workspace = true, optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+url = "2.5.9"
+async-trait.workspace = true
+base64 = "0.22"
+subtle = "2"
+ring = "0.17"
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
+jsonschema = { version = "0.37", default-features = false }
+time = { version = "0.3", features = ["parsing","formatting"] }
+uuid = { version = "1", features = ["v4"] }

@@ -2,15 +2,13 @@
 
 """Public imports and resources must also work outside the repository root."""
 
+from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
 import pytest
-from alembic.script import ScriptDirectory
 
 from queuecumber import App, Client, WorkflowContext
-from queuecumber.backends.postgresql.migrations import configuration
-from queuecumber.registry import load_app
-from queuecumber.resources import resource
+from queuecumber._runtime.registry import load_app
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -33,8 +31,5 @@ def test_public_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
     assert Client.start
     assert WorkflowContext.sleep
-    assert "openapi:" in resource("contracts", "openapi.yaml")
 
-    scripts = ScriptDirectory.from_config(configuration())
-    assert scripts.get_base() == "0001_journal"
-    assert scripts.get_current_head()
+    assert find_spec("queuecumber._runtime.migrations") is None

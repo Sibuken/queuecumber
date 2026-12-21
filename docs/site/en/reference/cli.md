@@ -6,10 +6,15 @@ The `queuecumber` binary is built by Cargo and included in the Docker image. The
 
 | Command | Purpose |
 | --- | --- |
-| `queuecumber db migrate` | [Upgrade the journal with Alembic](../backend/migrations.md) and publish the application catalog in one transaction |
+| `queuecumber catalog export` | Write the application catalog to standard output for the [management API](http.md) |
+| `queuecumber db migrate` | [Upgrade the journal with Refinery](../backend/migrations.md) and publish the application catalog in one transaction |
+| `queuecumber db migrate --schema-only` | Apply embedded migrations without loading an application or publishing a catalog |
 | `queuecumber outbox migrate` | Install [qc_starts and its index](../backend/outbox.md) in the application database |
 | `queuecumber outbox relay [--watch]` | Forward one batch to Queuecumber or keep polling with --watch |
 | `queuecumber outbox status` | Show pending and review counts and delivery lag |
+| `queuecumber watch PROJECT --file FILE` | Observe demand and start the [Compose worker](../deployment/compose.md) on the Docker host |
+| `queuecumber watch PROJECT --file FILE --once` | Wait for demand, ensure the worker is running and print the database detection time as JSON |
+| `queuecumber watch PROJECT --check-minimum 0` | Check for a live observer with the same project and `QC_BUILD` before scaling to zero |
 | `queuecumber worker start` | Start the supervisor and executors |
 | `queuecumber ui` | Start the management API and optionally serve an installed panel |
 | `queuecumber --version` | Show the binary version |
@@ -18,7 +23,7 @@ Builds with packaged SQL provide `queuecumber db sql roles`, `queuecumber db sql
 
 ## Read a run
 
-The management API must already be running. The packing tutorial alone does not start it. Use a configured cluster named `demo` and a user authorised for tenant `shop`. Set `RUN_ID` to a run in that scope. Supply a fresh one-time login code on standard input for each command. Keep codes out of shell arguments and logs.
+The management API must already be running. The packing tutorial alone does not start it. Use a configured cluster named `demo` and a user authorised for tenant `shop`. Set `RUN_ID` to a run in that scope. Supply an API key on standard input for each command. Keep keys out of shell arguments and logs.
 
 ```bash
 queuecumber run get "$RUN_ID" --cluster demo --namespace cloud \
@@ -37,7 +42,7 @@ queuecumber deployment activate cloud --build-id b \
   --reason rollout --idempotency-key rollout-b-3 --token-stdin --json
 ```
 
-The accepted generation is 4. If the response is lost, repeat the original request with a fresh login code and the same idempotency key. A stale generation on a new operation means another change occurred. Read the deployment again before deciding how to proceed.
+The accepted generation is 4. If the response is lost, repeat the original request with an API key and the same idempotency key. A stale generation on a new operation means another change occurred. Read the deployment again before deciding how to proceed.
 
 ## Management commands
 

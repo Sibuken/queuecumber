@@ -85,6 +85,27 @@ def test_ac402_lock(db: psycopg.Connection) -> None:
     assert claim(db, sid)["token"]["run_id"] == w
 
 
+def test_ac402_delay_skips_locked_and_unavailable_work(db: psycopg.Connection) -> None:
+    sid = session(db)
+    x = {"project": "p", "disk": "d"}
+    owner = submit(db, "reject", x)
+    waiter = submit(db, "wait", x)
+    assert claim(db, sid)["token"]["run_id"] == owner
+    assert call(db, "delay", session=sid, free=["workflow"]) == 5000
+    ready = submit(db, "normal", "project")
+    assert call(db, "delay", session=sid, free=["async_io"]) == 5000
+    assert call(db, "delay", session=sid, free=[]) == 5000
+    assert call(db, "delay", session=sid, free=["workflow", "workflow"]) == 1
+    db.execute(
+        "update commands set retry_at=now()+interval '1 hour' where run_id=%s",
+        (ready,),
+    )
+    assert call(db, "delay", session=sid, free=["workflow"]) == 5000
+    call(db, "cancel", run=owner)
+    assert call(db, "delay", session=sid, free=["workflow"]) == 1
+    assert claim(db, sid)["token"]["run_id"] == waiter
+
+
 async def test_ac402_quota(db: psycopg.Connection) -> None:
     sid = session(db)
     inputs = [{"project": "p", "disk": str(i)} for i in range(10)]
@@ -274,6 +295,55 @@ def test_ac404_workers(db: psycopg.Connection) -> None:
             except subprocess.TimeoutExpired:
                 w.kill()
                 w.wait()
+
+
+def test_ac404_renew_and_cancel_during_permit_wait(db: psycopg.Connection) -> None:
+    worker = subprocess.Popen(
+        ["queuecumber", "worker", "start"],
+        env={**os.environ, "QUEUECUMBER_HTTP": "127.0.0.1:0"},
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        _until_ready(
+            lambda: one(db, "select count(*) from worker_sessions where ready"),
+        )
+        assert one(db, "select spend('cloud','export','first')") == 0
+        first = submit(db, "export", "first")
+        _until_ready(
+            lambda: one(db, "select count(*) from permit_requests where key='first'"),
+        )
+        lease = one(db, "select lease_until from attempts where step_id='s1'")
+        _until_ready(
+            lambda: one(
+                db,
+                "select lease_until > %s from attempts where step_id='s1'",
+                lease,
+            ),
+        )
+        assert one(db, "select count(*) from permits") == 0
+        db.execute("update buckets set balance=1 where key='first'")
+        _until_ready(lambda: status(db, first) == "SUCCEEDED")
+        assert one(db, "select count(*) from attempts where step_id='s1'") == 1
+        assert one(db, "select count(*) from permit_requests") == 1
+        assert one(db, "select count(*) from permits where charged") == 1
+
+        assert one(db, "select spend('cloud','export','second')") == 0
+        second = submit(db, "export", "second")
+        _until_ready(
+            lambda: one(db, "select count(*) from permit_requests where key='second'"),
+        )
+        started = time.monotonic()
+        call(db, "cancel", run=second)
+        _until_ready(lambda: status(db, second) == "CANCELLED")
+        assert time.monotonic() - started < 5
+        assert one(db, "select count(*) from permits where key='second'") == 0
+    finally:
+        worker.terminate()
+        try:
+            worker.wait(6)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
 
 
 def test_ac405_dst(db: psycopg.Connection) -> None:

@@ -20,7 +20,7 @@ docker run --rm --network "$QC_NETWORK" -e QUEUECUMBER_OUTBOX_DSN -e QUEUECUMBER
 
 ## Compose
 
-1. Create a dedicated network and database. Provide the schema owner's direct QUEUECUMBER_LISTEN_DSN and a separate WORKER_DSN through a secret store. Workers need no ownership, Docker access, panel tokens or user grants. Run trusted code within one database. SQL functions use caller privileges, so the worker role can access every tenant's data. Never expose it to external clients.
+1. Create a dedicated network and database. Provide the schema owner's direct QUEUECUMBER_LISTEN_DSN and a separate WORKER_DSN through a secret store. Workers need no ownership, Docker access, panel keys or the cookie signing secret. Run trusted code within one database. SQL functions use caller privileges, so the worker role can access every tenant's data. Never expose it to external clients.
 2. Set QC_NETWORK, QC_IMAGE, QUEUECUMBER_APP=release and `QUEUECUMBER_POOLS='{"workflow":1,"async_io":2,"isolated":1,"blocking_io":1}'`. Run the compatible migration once.
 
 ```sh
@@ -29,7 +29,7 @@ docker run --rm "$QC_IMAGE" queuecumber db sql roles > roles.sql
 psql -X -v ON_ERROR_STOP=1 -1 -f roles.sql
 ```
 
-Use PGHOST, PGDATABASE and a separate administrator role for psql. Assign qc_worker to the worker login and qc_watcher to the observer. Configure identity as described in the [management setup](development.md#management). Reserve connections for management, migration, overlapping groups, Python, metrics, LISTEN and lease renewal. Restrict port 8080 to monitoring.
+Use PGHOST, PGDATABASE and a separate administrator role for psql. Assign qc_worker to the worker login and qc_watcher to the observer. Configure named API keys as described in the [management setup](development.md#management). Reserve connections for management, migration, overlapping groups, Python, metrics, LISTEN and lease renewal. Restrict port 8080 to monitoring.
 
 3. Start the first group and verify its health. Use distinct project names. Even initial activation needs the current generation. For upgrades supply a new QC_IMAGE and repeat migration with B's QUEUECUMBER_BUILD before bringing up B.
 
@@ -56,7 +56,7 @@ Use an isolated namespace. Supply worker QUEUECUMBER_DSN and QUEUECUMBER_LISTEN_
 
 Keep at least one replica unless an observer is active. Zero for a pool in QUEUECUMBER_POOLS tells a live supervisor to launch the first executor on demand. A candidate warms every route before activation. Local executors stay alive until drain.
 
-To scale to zero containers, supervise `python -m queuecumber.watcher cloud-b --file examples/deployment/compose/compose.yaml` on the host with Compose variables, QC_BUILD=b and WATCH_DSN. Before removing the last replica run `python -m queuecumber.watcher cloud-b --check-minimum 0`. It rejects missing or stale watcher registration. Drain normally and recheck registration before removal. The watcher can launch only the worker service in examples/deployment/compose/compose.yaml. Use a fresh project name for each image.
+To scale to zero containers, supervise `queuecumber watch cloud-b --file examples/deployment/compose/compose.yaml` on the host with Compose variables, QC_BUILD=b and WATCH_DSN. Before removing the last replica run `queuecumber watch cloud-b --check-minimum 0`. It rejects missing or stale watcher registration. Drain normally and recheck registration before removal. The watcher can launch only the worker service in examples/deployment/compose/compose.yaml. Use a fresh project name for each image.
 
 For Kubernetes with KEDA use examples/deployment/kubernetes/demand.yaml and the watcher-db Secret with WATCH_DSN. Match the build in SQL, container and ScaledJob name. Verify trigger readiness and external metric visibility before removing the warm Job. Drain running Jobs. Both examples use the default queue. Retain the warm group if the metric is unavailable.
 
@@ -66,4 +66,4 @@ Run `uv sync --locked --extra postgres` to install development tools. Then `.ven
 
 ## Disabling a vulnerable route
 
-Stop new proxy requests and revoke start permission for the workflow. Pause its schedules, relay and watchers. If a safe image is ready, switch admission and wait for drain. Otherwise drain every serving session, prevent automatic restarts and verify that no new attempts start. For a disabled UI revoke sessions, close the route and temporarily unset QUEUECUMBER_UI_DIR. Record the component, digest, fixed version and exposure window. Reopen only after verifying the patched inventory, permissions, isolation and open histories.
+Stop new proxy requests and revoke start permission for the workflow. Pause its schedules, relay and watchers. If a safe image is ready, switch admission and wait for drain. Otherwise drain every serving session, prevent automatic restarts and verify that no new attempts start. For a disabled UI rotate affected keys and the shared signing secret, close the route and temporarily unset QUEUECUMBER_UI_DIR. Record the component, digest, fixed version and exposure window. Reopen only after verifying the patched inventory, permissions, isolation and open histories.

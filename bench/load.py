@@ -19,6 +19,7 @@ from bench.limits import (
     SOAK_SECONDS,
     WORKER_LOSS_MINUTE,
 )
+from bench.pg_stats import SNAPSHOT
 from examples.lab.release import app, empty, release, timer_probe
 from queuecumber.client import Client
 from tests.release.lab import Lab, wait
@@ -87,6 +88,7 @@ class _Window(NamedTuple):
     counters: tuple
     backlog: int
     probes: list[str]
+    postgres: dict
 
 
 def measure(
@@ -97,7 +99,7 @@ def measure(
     window: _Window,
 ) -> dict:
     """Measure the selected workload and record its outcome."""
-    then, initial, backlog, probes = window
+    then, initial, backlog, probes, postgres = window
     wait(
         lambda: not lab.one("select exists(select from runs where closed_at is null)"),
         600,
@@ -106,6 +108,11 @@ def measure(
     stop = time.monotonic()
     time.sleep(0.5)
     after = counters(lab)
+    record(
+        lab,
+        "pg-series.jsonl",
+        {"name": name, "runs": len(ids), "start": postgres, "end": lab.one(SNAPSHOT)},
+    )
     uncertainty, offset = clock(lab)
     samples = {
         "sdk_python": [],
@@ -227,6 +234,7 @@ async def feed(
         max_overflow=8,
     )
     sdk = Client(app, "cloud", "test", engine)
+    postgres = lab.one(SNAPSHOT)
     initial = counters(lab)
     ids = {}
     probes = []
@@ -258,7 +266,13 @@ async def feed(
         )
     finally:
         await engine.dispose()
-    return measure(lab, ids, name, rate, _Window(then, initial, backlog, probes))
+    return measure(
+        lab,
+        ids,
+        name,
+        rate,
+        _Window(then, initial, backlog, probes, postgres),
+    )
 
 
 def profile(lab: Lab, name: str, rate: float, count: int, *, io: bool = False) -> dict:
@@ -362,6 +376,7 @@ def sample(lab: Lab, minute: int = 0) -> None:
         {
             "at": time.time(),
             "minute": minute,
+            "postgres": lab.one(SNAPSHOT),
             "workers": workers,
             "connections": lab.one("select count(*) from pg_stat_activity"),
             "queue": lab.one("select count(*) from commands where state='READY'"),

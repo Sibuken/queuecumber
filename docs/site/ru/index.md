@@ -29,7 +29,7 @@ Queuecumber — движок для выполнения workflow на Python. �
 | Написать workflow | [Запуск](guides/start.md) · [Сигналы и партии](guides/coordination.md) |
 | Проверить workflow | [Воспроизведение в памяти](guides/testing.md) · [Подмена бэкенда](backend/contract.md) · [Интеграционные тесты с PostgreSQL](guides/testing-postgres.md) |
 | Выбрать режим выполнения | [Auto, I/O и CPU](guides/pools.md) · [Расписания](guides/scheduling.md) · [Пересечения](guides/schedule-policies.md) |
-| Настроить Backend | [Клиент PostgreSQL](backend/client.md) · [Структура БД](guides/databases.md) · [Миграции Alembic](backend/migrations.md) · [Outbox](backend/outbox.md) |
+| Настроить Backend | [Клиент PostgreSQL](backend/client.md) · [Структура БД](guides/databases.md) · [Миграции Refinery](backend/migrations.md) · [Outbox](backend/outbox.md) |
 | Подключить приложение | [FastAPI](integrations/fastapi.md) · [SQLAlchemy](integrations/sqlalchemy.md) · [Redis](integrations/redis.md) · [Переход с Prefect](integrations/prefect.md) |
 | Развернуть воркеры | [Linux](deployment/host.md) · [Docker Compose](deployment/compose.md) · [Kubernetes](deployment/kubernetes.md) |
 | Изменить число воркеров или версию | [Масштабирование](deployment/scaling.md) · [Плавная остановка](deployment/shutdown.md) · [Обновление](guides/deploy.md) |

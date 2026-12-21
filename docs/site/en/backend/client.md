@@ -12,7 +12,7 @@ A backend is the part of the Python client that sends commands and reads run sta
 | Commit an order and start together in one database | [Share a SQLAlchemy session](../integrations/sqlalchemy.md) |
 | Keep the journal in a different database | [Transactional outbox](outbox.md) |
 
-Install the PostgreSQL extra in each Python environment that uses the database. It includes SQLAlchemy, psycopg and Alembic. Use the first command for an installed package or the second from the repository root.
+Install the PostgreSQL extra in each Python environment that uses the database. It includes SQLAlchemy and psycopg. Use the first command for an installed package or the second from the repository root.
 
 ```bash
 uv pip install 'queuecumber[postgres]'
@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from examples.labels import app, pack
 from queuecumber import Client
-from queuecumber.backends.postgresql import PostgreSQLBackend
+from queuecumber.postgres import Postgres
 
 
 class Settings(BaseSettings):
@@ -42,7 +42,7 @@ class Settings(BaseSettings):
 async def main() -> None:
     engine = create_async_engine(Settings().journal_url.get_secret_value())
     try:
-        backend = PostgreSQLBackend(engine)
+        backend = Postgres(engine)
         client = Client(app, "cloud", "shop", backend=backend)
         run = await client.start(pack, "box-17", idempotency_key="pack-box-17")
         print(run.run_id)
@@ -59,7 +59,7 @@ Expect a run ID and `READY / BOX-17`. A second call with the same input and key 
 
 ## Use an existing engine
 
-`Client(app, "cloud", "shop", engine)` constructs the same `PostgreSQLBackend` internally. Choose exactly one of `engine` or `backend=`. Supplying both or neither raises `TypeError`. The application owns the engine and its connection pool.
+`Client(app, "cloud", "shop", engine)` constructs the same `Postgres` internally. Choose exactly one of `engine` or `backend=`. Supplying both or neither raises `TypeError`. The application owns the engine and its connection pool.
 
 | Connection | Format | Used by |
 | --- | --- | --- |

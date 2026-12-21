@@ -14,6 +14,7 @@ from .activity import (
     WorkflowFailed,
 )
 from .app import ActivityDecorator, App
+from .backend import Backend, RunKey
 from .client import Client, RunHandle
 from .codec import encode, schema_id, typed
 from .scheduling import route, schedule_definition, selector
@@ -35,6 +36,7 @@ __all__ = [
     "ActivityDecorator",
     "ActivityError",
     "App",
+    "Backend",
     "ChildCall",
     "ChildHandle",
     "Client",
@@ -46,6 +48,7 @@ __all__ = [
     "Outcome",
     "RetryPolicy",
     "RunHandle",
+    "RunKey",
     "Suspend",
     "T",
     "TemporaryFailure",

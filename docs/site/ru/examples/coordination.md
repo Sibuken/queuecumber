@@ -23,3 +23,7 @@
 {% endlist %}
 
 [Имитатор провайдера и тестовые компоненты на GitHub](https://github.com/Sibuken/queuecumber/tree/master/examples/lab) · [Сигналы и партии](../guides/coordination.md)
+
+## Ручной запуск снимка через API управления
+
+Только для этого примера укажите в `QUEUECUMBER_LISTEN_DSN` подключение к журналу снимков и после `queuecumber db migrate` выполните `python -m examples.snapshot.setup_manual`. Пример создаст таблицу `snapshot_example.manual_operations`. Обработчик запишет диск и оператора в той же транзакции, что и запуск. Запускам через SDK эта таблица не нужна.

@@ -759,6 +759,7 @@ export interface components {
         Cursor: string;
         Limit: number;
         Key: string;
+        /** @description Required for cookie-authenticated writes */
         Csrf: string;
     };
     requestBodies: {
@@ -863,7 +864,8 @@ export interface operations {
             };
             header: {
                 "Idempotency-Key": components["parameters"]["Key"];
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
             };
             path: {
                 cluster_id: components["parameters"]["Cluster"];
@@ -1059,7 +1061,8 @@ export interface operations {
             };
             header: {
                 "Idempotency-Key": components["parameters"]["Key"];
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
             };
             path: {
                 cluster_id: components["parameters"]["Cluster"];
@@ -1081,7 +1084,8 @@ export interface operations {
             };
             header: {
                 "Idempotency-Key": components["parameters"]["Key"];
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
             };
             path: {
                 cluster_id: components["parameters"]["Cluster"];
@@ -1115,7 +1119,8 @@ export interface operations {
             };
             header: {
                 "Idempotency-Key": components["parameters"]["Key"];
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
             };
             path: {
                 cluster_id: components["parameters"]["Cluster"];
@@ -1158,7 +1163,8 @@ export interface operations {
             };
             header: {
                 "Idempotency-Key": components["parameters"]["Key"];
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
             };
             path: {
                 cluster_id: components["parameters"]["Cluster"];
@@ -1186,7 +1192,8 @@ export interface operations {
             };
             header: {
                 "Idempotency-Key": components["parameters"]["Key"];
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
             };
             path: {
                 cluster_id: components["parameters"]["Cluster"];
@@ -1270,15 +1277,16 @@ export interface operations {
                     /**
                      * @example {
                      *       "subject": "operator",
+                     *       "scopes": [],
                      *       "csrf": "example",
                      *       "expires_at": "2026-01-02T00:00:00Z"
                      *     }
                      */
                     "application/json": {
                         subject: components["schemas"]["Name"];
-                        csrf: components["schemas"]["Name"];
-                        expires_at: components["schemas"]["Timestamp"];
-                        scopes?: {
+                        csrf?: components["schemas"]["Name"];
+                        expires_at?: components["schemas"]["Timestamp"];
+                        scopes: {
                             cluster: string;
                             namespace: string;
                             tenant: string;
@@ -1301,11 +1309,11 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "token": "one-time-example"
+                 *       "token": "example-api-key-not-for-production"
                  *     }
                  */
                 "application/json": {
-                    token?: components["schemas"]["Name"];
+                    token: components["schemas"]["Name"];
                 };
             };
         };
@@ -1336,8 +1344,9 @@ export interface operations {
     logout: {
         parameters: {
             query?: never;
-            header: {
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+            header?: {
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
             };
             path?: never;
             cookie?: never;
@@ -1352,11 +1361,11 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "revoked": true
+                     *       "signed_out": true
                      *     }
                      */
                     "application/json": {
-                        revoked: boolean;
+                        signed_out: boolean;
                     };
                 };
             };
@@ -1504,7 +1513,8 @@ export interface operations {
                 tenant_id: components["parameters"]["Tenant"];
             };
             header: {
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
                 "Idempotency-Key": components["parameters"]["Key"];
             };
             path: {
@@ -1915,7 +1925,8 @@ export interface operations {
                 tenant_id: components["parameters"]["Tenant"];
             };
             header: {
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
                 "Idempotency-Key": components["parameters"]["Key"];
             };
             path: {
@@ -2030,7 +2041,8 @@ export interface operations {
                 tenant_id: components["parameters"]["Tenant"];
             };
             header: {
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
                 "Idempotency-Key": components["parameters"]["Key"];
             };
             path: {
@@ -2080,7 +2092,8 @@ export interface operations {
                 tenant_id: components["parameters"]["Tenant"];
             };
             header: {
-                "X-CSRF-Token": components["parameters"]["Csrf"];
+                /** @description Required for cookie-authenticated writes */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
                 "Idempotency-Key": components["parameters"]["Key"];
             };
             path: {

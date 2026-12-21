@@ -1,55 +1,42 @@
 # Give an operator read access
 
-A support engineer needs to check orders for `shop` in the `cloud` namespace of cluster `demo`. Give them run metadata first. Inputs, results, logs and control commands have separate permissions.
+A support engineer needs to check orders for `shop` in the `cloud` namespace of cluster `demo`. Give them a named API key. The gateway uses its name for the audit trail and checks the configured permissions on each request.
 
-## Connect the management process
+## Configure the gateway
 
-Supply two PostgreSQL connection strings from your secret store. `QC_AUTH` holds identities, sessions and grants. `QC_DEMO` points to the target journal. They can point to the same migrated database for a local exercise. A separate identity database needs the [journal migrations](../backend/migrations.md) too. Keep owner credentials with the migrator.
+Set `QUEUECUMBER_LISTEN_DSN` to a direct connection to a [migrated journal](../backend/migrations.md). Generate a random key in a secret manager, for example with `secrets.token_urlsafe(32)` in Python. Use a protected channel to share it with the engineer. For a local test, enter that key at the prompt. In production inject the JSON array directly into the gateway environment.
 
 ```bash
-export QUEUECUMBER_CLUSTERS='{"demo":{"dsn_env":"QC_DEMO","permissions":["clusters.read","runs.read"]}}'
+export QUEUECUMBER_CLUSTERS='{"demo":{"dsn_env":"QUEUECUMBER_LISTEN_DSN","permissions":["clusters.read","runs.read"]}}'
+export QUEUECUMBER_API_KEYS="$(python -c '
+import getpass, json
+key = getpass.getpass("Support API key: ")
+print(json.dumps([{
+    "name": "support", "key": key, "role": "read",
+    "scopes": [{"cluster": "demo", "namespace": "cloud", "tenant": "shop"}]
+}]))')"
 queuecumber ui
 ```
 
-In the identity database, create a grant for the verified subject.
+Each entry needs a unique name, a unique key of 32–512 printable ASCII characters without spaces, a role and at least one exact scope. The server rejects missing, empty or invalid configuration at startup.
 
-```sql
-INSERT INTO queuecumber.grants
-    (subject, cluster, namespace, tenant, permissions, workflows)
-VALUES ('support', 'demo', 'cloud', 'shop',
-        ARRAY['clusters.read','runs.read'], ARRAY[]::text[]);
-```
+| Role | Access within each scope |
+| --- | --- |
+| `read` | Cluster status, workflow catalog and run metadata, subject to `clusters.read`, `catalog.read` and `runs.read` |
+| `operator` | Operations allowed by the cluster, including writes when enabled |
 
-Effective permissions are the intersection of cluster configuration and the matching grant. An empty tenant applies to operations without a tenant. It is never a wildcard. The `workflows` list constrains manual starts. For data isolation use separate tenant scopes. Check the effective permissions with `GET /api/v1/session`.
+The cluster permissions cap both roles. Use an empty `tenant` only for namespace infrastructure. It never matches other tenants. To allow manual starts, give an operator `runs.start` on the cluster and add `"workflows":["cloud.prepare_snapshot.v1"]` to the key entry. The workflow list also limits catalog results and schedule creation. Leave it empty to expose no workflows.
 
-## Sign in locally
+## Sign in and verify access
 
-Keep the local service on loopback. Run this helper in a trusted process with access to the identity database. Deliver its return value once to the operator through a protected channel. The default lifetime is one minute. Do not write the code to logs.
+Open the installed panel at `http://127.0.0.1:8170` and enter the key once. The browser sends a signed `Secure`, `HttpOnly` cookie for 30 minutes, including when it reconnects to the event stream. Reloading the page keeps the session. Sign out clears the cookie in that browser. A copied cookie can remain valid until expiry.
 
-```python
-import os
-import secrets
+For [CLI requests](../guides/cli.md), supply the key on standard input with `--token-stdin` or inject `QUEUECUMBER_API_KEY` into the client. The CLI uses `Authorization: Bearer`. Check the returned scopes with `queuecumber auth status --token-stdin`. A read key must receive HTTP 403 for cancellation. Keep keys out of URLs, shell arguments, browser storage and logs.
 
-import psycopg
+## Rotate keys and run replicas
 
+Set the same random `QUEUECUMBER_SESSION_SECRET` on every replica. Use the same length and character rules as for keys and a separate value. Without it each process generates a private signing secret at startup, so a restart invalidates its cookies and pagination cursors. Keep the key configuration and panel release directory consistent across replicas.
 
-def issue_support_code() -> str:
-    token = secrets.token_urlsafe(32)
-    with psycopg.connect(os.environ["QC_AUTH"]) as conn:
-        conn.execute(
-            "INSERT INTO queuecumber.login_codes(digest,subject) "
-            "VALUES (sha256(convert_to(%s,'UTF8')), %s)",
-            (token, "support"),
-        )
-    return token
-```
+To revoke access, remove or replace the key in `QUEUECUMBER_API_KEYS` and restart every gateway. Retire old replicas before considering revocation complete. Rotating the signing secret invalidates all cookies and cursors. Already admitted commands can still finish.
 
-Use the code with the [CLI](../reference/cli.md) or the [session API](../reference/http.md). Confirm that listing runs works, reading an input is denied and a different tenant is inaccessible. Revoke the grant by deleting that exact row. Sign out and check that the old session no longer works.
-
-## Serve users behind an authentication proxy
-
-1. Set `QUEUECUMBER_ORIGIN` to the exact public HTTPS origin and `QUEUECUMBER_PROXY_SECRET` to a random secret of at least 32 characters. Restrict direct access to the service. See the [OWASP REST security guidance](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html).
-2. Authenticate before forwarding. Strip inbound `X-QC-Subject` and `X-QC-Proxy`. Set them on every upstream request using the verified subject and shared secret. Remove `Authorization`, `Forwarded`, `X-Forwarded*`, `X-Auth-*` and `X-Remote-*`. Preserve the browser's `Origin`.
-3. Test a read-only account before granting writes. Endpoints with a run ID also require `runs.read`. Give worker and deployment operations their own grants.
-
-Management grants apply to the HTTP API. The [Python client](../reference/client.md) needs its own caller checks. Workers execute trusted code for their queues. Keep credentials out of workflow payloads, which can enter durable history.
+Keep the listener on loopback. For network access, terminate TLS on a trusted reverse proxy and set `QUEUECUMBER_ORIGIN` to the exact HTTPS origin without a trailing slash. Preserve the client Authorization header and strip forwarding and identity headers. The gateway rejects proxy-supplied identities. The [Python client](../reference/client.md) connects directly and requires its own access controls.

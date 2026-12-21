@@ -8,7 +8,7 @@ Open **Infrastructure → Queues** and compare **Age** with **Cause and checks**
 
 ![Queue diagnostics showing 14 commands awaiting dispatch, three waiting for a resource lock and 200 waiting for the rate limit](../../assets/panel/queues.png)
 
-To see the same groups in the CLI, run the command below with `queues.read` for the `cloud` namespace. Replace `demo` with a configured cluster and supply a one-time login code on standard input.
+To see the same groups in the CLI, run the command below with `queues.read` for the `cloud` namespace. Replace `demo` with a configured cluster and supply an API key on standard input.
 
 ```bash
 queuecumber queue list --cluster demo --namespace cloud --token-stdin --json

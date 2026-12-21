@@ -104,12 +104,14 @@ items:
     href: backend/client.md
   - name: Choose a database layout
     href: guides/databases.md
-  - name: Journal migrations with Alembic
+  - name: Journal migrations with Refinery
     href: backend/migrations.md
   - name: Transactional outbox and relay
     href: backend/outbox.md
   - name: Test the client with a backend
     href: backend/contract.md
+  - name: Add a storage backend
+    href: backend/add.md
   - name: Storage growth and retention
     href: backend/maintenance.md
 - name: Integrations
@@ -148,6 +150,8 @@ items:
     href: observability/metrics.md
   - name: Logs and OpenTelemetry traces
     href: observability/traces.md
+  - name: Six hours with a worker shutdown
+    href: observability/soak.md
   - name: Metrics and event loop stalls
     href: guides/monitoring.md
 - name: Operations

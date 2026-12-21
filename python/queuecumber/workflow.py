@@ -177,24 +177,30 @@ def deterministic(fn: Callable, seen: frozenset = frozenset()) -> None:
             raise ValueError(msg)
 
 
-class WorkflowContext:
-    """Replay recorded commands and collect the next durable decision."""
+@dataclass(slots=True)
+class Replay:
+    """Indexed decisions from the worker or a local test fixture."""
 
-    def __init__(self, run_id: str, history: list[dict]) -> None:
-        """Index the recorded history for deterministic replay."""
-        self.run_id = run_id
-        self.terminal = (
+    revision: int
+    commands: list[tuple[int, dict]]
+    answers: dict[str, dict]
+    terminal: tuple[int, dict] | None = None
+
+    @classmethod
+    def from_events(cls, history: list[dict]) -> Replay:
+        """Index raw events for standalone replay without a worker."""
+        terminal = (
             (len(history), history[-1])
             if history
             and history[-1]["event"] in ("WorkflowSucceeded", "WorkflowFailed")
             else None
         )
-        self.commands = [
+        commands = [
             (i, {k: v for k, v in e.items() if k not in ("seq", "at", "attempt")})
             for i, e in enumerate(history, 1)
             if e["event"] == "CommandRecorded"
         ]
-        self.answers = {
+        answers = {
             e["step_id"]: e
             for e in history
             if e["event"]
@@ -211,6 +217,19 @@ class WorkflowContext:
                 "SignalTimedOut",
             )
         }
+        return cls(len(history), commands, answers, terminal)
+
+
+class WorkflowContext:
+    """Replay recorded commands and collect the next durable decision."""
+
+    def __init__(self, run_id: str, history: list[dict] | Replay) -> None:
+        """Bind the indexed history for deterministic replay."""
+        replay = Replay.from_events(history) if isinstance(history, list) else history
+        self.run_id = run_id
+        self.terminal = replay.terminal
+        self.commands = replay.commands
+        self.answers = replay.answers
         self.pos = 0
         self.signals: tuple[type, ...] = ()
         self.registry: dict[str, str] = {}
@@ -477,7 +496,12 @@ def _pending_decision(ctx: WorkflowContext) -> dict:
     return ctx.decision
 
 
-async def activate(h: Handler, value: object, history: list[dict], run_id: str) -> dict:
+async def activate(
+    h: Handler,
+    value: object,
+    history: list[dict] | Replay,
+    run_id: str,
+) -> dict:
     """Replay history until the next command or terminal outcome."""
     ctx = WorkflowContext(run_id, history)
     ctx.signals = h.signals
@@ -495,14 +519,14 @@ async def activate(h: Handler, value: object, history: list[dict], run_id: str) 
             seq, old = ctx.commands[ctx.pos]
             ctx.mismatch(seq, old, outcome)
         if ctx.terminal:
-            _, final = ctx.terminal
+            seq, final = ctx.terminal
             old = {
                 "success"
                 if final["event"] == "WorkflowSucceeded"
                 else "failure": final["value"],
             }
             if encode(old) != encode(outcome):
-                ctx.mismatch(len(history), old, outcome)
+                ctx.mismatch(seq, old, outcome)
         if ctx.pending:
             outcome["deferred"] = ctx.pending
     except Suspend, Diverged:

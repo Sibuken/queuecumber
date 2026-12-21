@@ -2,16 +2,16 @@
 
 """AC-702, AC-706. Wake a Compose service from zero for each source of demand."""
 
+import json
 import math
-import os
 import re
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 from bench.load import record, resources
 from examples.lab.release import empty
 from queuecumber.scheduling import schedule_definition
-from queuecumber.watcher import watch
 from tests.release.lab import Lab, wait
 from tests.support.postgres import call as apply
 
@@ -103,6 +103,13 @@ def prepare(lab: Lab, reason: str, name: str) -> tuple[str | None, datetime]:
     return run, wait(lambda: lab.one(query, run))
 
 
+def watcher_binary(lab: Lab) -> str:
+    """Locate the native host binary built before the benchmark."""
+    return str(
+        Path(lab.env.get("CARGO_TARGET_DIR", "target")) / "debug" / "queuecumber",
+    )
+
+
 def measure(lab: Lab, reason: str, index: int) -> None:
     """Measure the selected workload and record its outcome."""
     name = f"cold-{index}"
@@ -111,16 +118,21 @@ def measure(lab: Lab, reason: str, index: int) -> None:
     if lab.one("select wake_demand('default',null)"):
         msg = "Unexpected pending work before cold start"
         raise RuntimeError(msg)
-    with patch.dict(os.environ, lab.env):
-        detected = watch(
-            lab.db,
+    with patch.dict(lab.env, WATCH_DSN=lab.dsn):
+        observed = lab.cmd(
+            watcher_binary(lab),
+            "watch",
             lab.name + "a",
-            "worker",
-            "a",
-            compose_file=lab.compose_file,
-            once=True,
+            "--file",
+            str(lab.compose_file),
+            "--once",
             timeout=55,
         )
+    event = json.loads(observed.splitlines()[-1])
+    if not event["started"]:
+        msg = "Expected the watcher to start a stopped worker"
+        raise RuntimeError(msg)
+    detected = datetime.fromisoformat(event["detected_at"])
     cid = lab.compose("a", "ps", "-q", "worker")
     started = lab.cmd("docker", "inspect", "-f", "{{.State.StartedAt}}", cid)
     if reason == "schedule":

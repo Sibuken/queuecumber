@@ -13,7 +13,7 @@ from examples.hello.basic import label
 from examples.workloads.cpu_bound import best_fit, optimize
 from examples.workloads.io_bound import read_stock
 from queuecumber import activate
-from queuecumber.registry import load_app
+from queuecumber._runtime.registry import load_app
 
 
 async def test_basic_replay() -> None:

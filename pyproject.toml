@@ -16,14 +16,11 @@ requires-python = ">=3.14,<3.15"
 dependencies = [
     "pydantic~=2.14.4",
     "pydantic-settings~=2.16.4",
-    "PyYAML~=6.0.5",
-    "jsonschema~=4.26.0",
     "protobuf~=7.37.0",
 ]
 
 [project.optional-dependencies]
 postgres = [
-    "alembic~=1.20.1",
     "psycopg[binary]~=3.3.10",
     "sqlalchemy[asyncio]~=2.1.10",
 ]
@@ -35,6 +32,8 @@ Issues = "https://github.com/Sibuken/queuecumber/issues"
 
 [dependency-groups]
 dev = [
+    "PyYAML~=6.0.5",
+    "jsonschema~=4.26.0",
     "packaging~=26.0",
     "pytest~=9.2.0",
     "pytest-asyncio~=1.5.0",
@@ -68,22 +67,15 @@ build-backend = "setuptools.build_meta"
 include-package-data = false
 packages = [
     "queuecumber",
-    "queuecumber.contracts",
-    "queuecumber.backends",
-    "queuecumber.backends.postgresql",
-    "queuecumber.backends.postgresql.migrations",
-    "queuecumber.backends.postgresql.migrations.versions",
-    "queuecumber.backends.postgresql.sql",
+    "queuecumber._runtime",
 ]
 
 [tool.setuptools.package-dir]
 queuecumber = "python/queuecumber"
-"queuecumber.contracts" = "contracts"
 
 [tool.setuptools.package-data]
-queuecumber = ["*.pyi", "py.typed"]
-"queuecumber.contracts" = ["openapi.yaml"]
-"queuecumber.backends.postgresql.sql" = ["**/*.sql"]
+queuecumber = ["py.typed"]
+"queuecumber._runtime" = ["*.pyi"]
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -154,12 +146,7 @@ runtime-evaluated-decorators = [
 "tests/workflow/test_flow.py" = ["S607", "T201"]
 "tests/workflow/verify.py" = ["S101", "T201"]
 
-# CLI responses, gateway frames, tutorial results and benchmark progress
-# are deliberately written to stdout or stderr.
-"python/queuecumber/cli.py" = ["T201"]
-"python/queuecumber/backends/postgresql/outbox.py" = ["T201"]
-"python/queuecumber/management.py" = ["T201"]
-"python/queuecumber/watcher.py" = ["T201"]
+# Tutorial results and benchmark progress go to stdout or stderr.
 "examples/hello/*.py" = ["T201"]
 "examples/from_prefect/*.py" = ["T201"]
 "examples/lab/runtime.py" = ["T201"]

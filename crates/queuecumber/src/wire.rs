@@ -1,5 +1,6 @@
 use prost::Message;
 use std::io::{Error, Result};
+pub const MAJOR: u32 = 2;
 pub const MAX: usize = 8 << 20;
 pub fn check(ok: bool) -> Result<()> {
     if ok {
@@ -12,7 +13,7 @@ pub fn check(ok: bool) -> Result<()> {
 include!("messages.in");
 impl Envelope {
     pub fn validate(&self) -> Result<()> {
-        check(self.protocol_major == Some(1) && self.protocol_minor.unwrap_or_default() == 0)?;
+        check(self.protocol_major == Some(MAJOR) && self.protocol_minor.unwrap_or_default() == 0)?;
         for id in [
             &self.executor_id,
             &self.worker_session_id,
@@ -63,7 +64,7 @@ mod tests {
     fn ac106_rejects_empty_and_ambiguous_envelopes() {
         let id = Some("edc7e0ff-9a77-4255-a4b9-387ab549eafa".to_string());
         let mut env = Envelope {
-            protocol_major: Some(1),
+            protocol_major: Some(MAJOR),
             executor_id: id.clone(),
             worker_session_id: id.clone(),
             correlation_id: id,

@@ -27,7 +27,7 @@ async def submit(url: str, order: str) -> str:
 
 ## Две базы данных
 
-Если заказы и история workflow находятся в разных базах, используйте [транзакционный outbox](../backend/outbox.md). Запишите заказ и вызовите `await enqueue(session, client, pack, order.code, key=f"pack-{order.code}")` в одной транзакции базы заказов. После фиксации верните номер заказа. Когда relay доставит запрос, идентификатор запуска появится в `qc_starts.accepted`.
+Если заказы и история workflow находятся в разных базах, используйте [транзакционный outbox](../backend/outbox.md). Импортируйте `from queuecumber.outbox import Outbox` и создайте `outbox = Outbox(app, "cloud", "shop")`. Запишите заказ и вызовите `await outbox.enqueue(session, pack, order.code, key=f"pack-{order.code}")` в одной транзакции базы заказов. После фиксации верните номер заказа. Когда relay доставит запрос, идентификатор запуска появится в `qc_starts.accepted`.
 
 При потере ответа найдите заказ и строку outbox по исходному ключу. Ожидающий запрос ещё может быть доставлен. Если заявка требует ручной проверки, [сверьте обе базы](restore.md) перед повторной отправкой.
 

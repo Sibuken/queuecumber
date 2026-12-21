@@ -2,9 +2,27 @@
 
 Use this API to build an operator view. For business transactions use the [Python client](client.md). The [OpenAPI contract](https://github.com/Sibuken/queuecumber/blob/master/contracts/openapi.yaml) lists request schemas, permissions and response codes for each operation.
 
+## Run the API separately from workers
+
+The Rust binary serves the HTTP API and event streams. It checks the session and grants for every request and every stream refresh. A user who can list runs still needs separate permission to see inputs, results or logs.
+
+The server reads workflow and signal schemas from the configured application. To run a monitoring replica without a Python interpreter, export the catalog in your application environment, then mount the JSON file read-only on the API host.
+
+```bash
+QUEUECUMBER_APP=examples.labels:app queuecumber catalog export > catalog.json
+```
+
+On the API host, configure [identity and cluster access](configuration.md) and run the binary.
+
+```bash
+QUEUECUMBER_CATALOG_FILE=/etc/queuecumber/catalog.json queuecumber ui
+```
+
+Regenerate the file and restart the API when registrations change. A monitoring replica should omit `runs.start` from its cluster permissions. For new manual starts, install the matching Python application and `queuecumber[postgres]` on the API host. The registered callback writes its business change in the same transaction as the start. Repeating an accepted request with the original key returns its receipt without invoking the callback again.
+
 ## Open a session and read orders
 
-Run the JavaScript on the HTTPS origin of a [configured authentication proxy](../deployment/access.md). The proxy supplies the authenticated subject. The browser handles the Secure, HttpOnly cookie `__Host-qc_session`. In local mode replace `{}` in the login body with `{token: code}` using a fresh one-time code.
+Run this on the [panel origin](../deployment/access.md). Read `apiKey` from the password field, clear the field and exchange the key once. The browser sends the `HttpOnly` cookie on subsequent requests. CLI and service clients can instead use `Authorization: Bearer <key>` on every request without cookies or CSRF tokens.
 
 ```javascript
 async function api(path, options = {}) {
@@ -18,7 +36,7 @@ async function api(path, options = {}) {
 const session = await api("session", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({})
+    body: JSON.stringify({token: apiKey})
 });
 const scope = new URLSearchParams({namespace: "cloud", tenant_id: "shop"});
 const runs = "clusters/demo/runs";
@@ -26,7 +44,7 @@ const page = await api(runs + "?" + scope + "&limit=10");
 console.table(page.items.map(({run_id, state}) => ({run_id, state})));
 ```
 
-A successful page has `items`, `as_of` and optionally `next_cursor`. To fetch the next page, send that token as `cursor` with the same filters. `limit` defaults to 50 and accepts 1–200. The default `view=roots` shows top-level starts. Use `view=children&parent_run_id=…` for a batch or `view=flat` for all runs. `GET /api/v1/session` returns the current session, CSRF token and scopes.
+A successful page has `items`, `as_of` and optionally `next_cursor`. To fetch the next page, send that token as `cursor` with the same filters. `limit` defaults to 50 and accepts 1–200. The default `view=roots` shows top-level starts. Use `view=children&parent_run_id=…` for a batch or `view=flat` for all runs. `GET /api/v1/session` returns the current session, CSRF token and scopes. Signed cursors expire after ten minutes and are bound to the key, route and filters.
 
 ## Request cancellation
 
@@ -51,7 +69,7 @@ HTTP 202 returns a `receipt_id`. Read `GET /api/v1/clusters/demo/runs/{run_id}?n
 | Response | What to check |
 | --- | --- |
 | 400 | Query parameters, request fields and key format |
-| 401 | Expired session or consumed login code |
+| 401 | Invalid key or expired session |
 | 403 | Origin, proxy headers, CSRF and effective rights |
 | 404 | Cluster, tenant, namespace and resource visibility |
 | 409 | Read current state and check key reuse before retrying |

@@ -104,12 +104,14 @@ items:
     href: backend/client.md
   - name: Выбор структуры БД
     href: guides/databases.md
-  - name: Миграции журнала через Alembic
+  - name: Миграции журнала через Refinery
     href: backend/migrations.md
   - name: Транзакционный outbox и relay
     href: backend/outbox.md
   - name: Тестирование клиента с подменой бэкенда
     href: backend/contract.md
+  - name: Как добавить бэкенд хранения
+    href: backend/add.md
   - name: Рост базы и сроки хранения
     href: backend/maintenance.md
 - name: Интеграции
@@ -148,6 +150,8 @@ items:
     href: observability/metrics.md
   - name: Логи и трассировка OpenTelemetry
     href: observability/traces.md
+  - name: Шесть часов работы с отключением воркера
+    href: observability/soak.md
   - name: Метрики и блокировка event loop
     href: guides/monitoring.md
 - name: Эксплуатация

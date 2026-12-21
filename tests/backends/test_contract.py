@@ -7,22 +7,22 @@ from uuid import uuid4
 
 import pytest
 
-from tests.backends.profiles import FACTORIES
+from tests.backends.profiles import selected
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from tests.backends.postgres import Postgres
+    from tests.backends.profile import Profile
 
 
-@pytest.fixture(params=FACTORIES, ids=lambda factory: factory.capabilities.name)
-def backend(request: pytest.FixtureRequest) -> Iterator[Postgres]:
+@pytest.fixture
+def backend() -> Iterator[Profile]:
     """Provide a fresh instance of the selected backend profile."""
-    with request.param() as profile:
+    with selected().open() as profile:
         yield profile
 
 
-def test_ac801_restart_and_duplicate_notifications(backend: Postgres) -> None:
+def test_ac801_restart_and_duplicate_notifications(backend: Profile) -> None:
     with backend.worker():
         pass
     # A timer continuation becomes runnable while the consumer is offline.
@@ -53,7 +53,7 @@ def test_ac801_restart_and_duplicate_notifications(backend: Postgres) -> None:
     assert backend.attempts(run) == 2
 
 
-def test_ac801_lease_and_replay(backend: Postgres) -> None:
+def test_ac801_lease_and_replay(backend: Profile) -> None:
     key = str(uuid4())
     run = backend.start("echo", key=key)
     assert backend.start("echo", key=key) == run
@@ -71,7 +71,7 @@ def test_ac801_lease_and_replay(backend: Postgres) -> None:
     assert backend.events(run) == ["WorkflowStarted", "WorkflowSucceeded"]
 
 
-def test_ac801_review_and_causal_order(backend: Postgres) -> None:
+def test_ac801_review_and_causal_order(backend: Profile) -> None:
     run = backend.start("review")
     job = backend.claim()
     step = {"handler": "external", "input": "item", "step_id": "s1"}
@@ -98,7 +98,7 @@ def test_ac801_review_and_causal_order(backend: Postgres) -> None:
     ]
 
 
-def test_ac801_limit(backend: Postgres) -> None:
+def test_ac801_limit(backend: Profile) -> None:
     first = backend.start("limited")
     job = backend.claim()
     second = backend.start("limited")
@@ -110,7 +110,7 @@ def test_ac801_limit(backend: Postgres) -> None:
     assert backend.finish(next_job, success="item") == "COMMITTED"
 
 
-async def test_ac801_sql_session(backend: Postgres) -> None:
+async def test_ac801_sql_session(backend: Profile) -> None:
     if backend.capabilities.shared_sql_session:
         assert await backend.transactional_start(commit=False) is False
         assert await backend.transactional_start(commit=True) is True

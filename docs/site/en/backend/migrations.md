@@ -4,12 +4,12 @@ First identify the database that will store workflow history. In a [shared datab
 
 ## 1. Check the target
 
-Use the [PostgreSQL extra](client.md) and a trusted application module available to the migrator. Set `QUEUECUMBER_LISTEN_DSN` to a direct PostgreSQL connection for the journal owner. On that same connection, inspect the target before running the migration.
+The Rust binary embeds the SQL migrations. Use a direct PostgreSQL connection for the journal owner in `QUEUECUMBER_LISTEN_DSN`. Inspect the target with that connection.
 
 ```sql
 SELECT current_database(), current_user,
        to_regclass('queuecumber.schema_version') AS protocol_table,
-       to_regclass('queuecumber.alembic_version') AS revision_table;
+       to_regclass('queuecumber.schema_migrations') AS revision_table;
 
 SELECT schemaname FROM pg_catalog.pg_tables WHERE tablename = 'qc_starts';
 ```
@@ -26,14 +26,28 @@ export QUEUECUMBER_BUILD=001
 queuecumber db migrate
 ```
 
-The CLI invokes `python -m queuecumber.storage`. You can use that entry point directly with the PostgreSQL extra. Both paths use the packaged Alembic environment. You do not need to create an `alembic.ini` or add the journal to your application's revision chain.
+The CLI imports the configured Python application to describe its handlers. Rust takes a PostgreSQL advisory lock, applies the embedded migrations with Refinery, verifies the storage protocol and publishes the handlers, rate policies and schedules in one transaction. A conflict rolls back the transaction. Repeating the command verifies the recorded checksums and skips applied revisions.
 
-One transaction takes an advisory lock, upgrades the journal to the packaged Alembic head, checks the worker protocol and publishes handlers, rate policies and schedules. A registration conflict rolls back the transaction. Run the command when publishing an application build even if the schema is already current.
+### Run without Python on the database host
+
+Export the catalog on a machine with the application installed. Treat the file as trusted deployment input. Regenerate it for each build.
+
+```bash
+QUEUECUMBER_APP=examples.labels:app QUEUECUMBER_BUILD=001 queuecumber catalog export > catalog.json
+```
+
+Transfer the file to the migration host and run the native command.
+
+```bash
+QUEUECUMBER_CATALOG_FILE=./catalog.json queuecumber db migrate
+```
+
+To prepare an empty schema before the application is available, use `queuecumber db migrate --schema-only`. Publish a catalog with the full command before starting workers.
 
 ## 3. Verify the journal
 
 ```sql
-SELECT version_num FROM queuecumber.alembic_version;
+SELECT version, name, applied_on, checksum FROM queuecumber.schema_migrations ORDER BY version;
 SELECT version FROM queuecumber.schema_version;
 SELECT name FROM queuecumber.catalog
 WHERE name IN ('orders.pack.v1', 'orders.label.v1')
@@ -42,16 +56,12 @@ ORDER BY name;
 
 | Check | Expected result |
 | --- | --- |
-| `queuecumber.alembic_version` | The installed Alembic revision. The baseline is `0001_journal`. |
+| `queuecumber.schema_migrations` | Baseline revision `1`, name `journal` |
 | `queuecumber.schema_version` | Worker storage protocol `1` |
 | `queuecumber.catalog` | Both label handlers for this example |
 
 The application can keep its own Alembic version table in its schema. If application migrations inspect all schemas, exclude `queuecumber` from their autogeneration scope. Review grants with `queuecumber db sql roles` and [assign runtime roles](../deployment/production.md) before starting workers.
 
-## Upgrade a journal without Alembic metadata
+## Existing installations
 
-Back up the journal and rehearse the upgrade on an isolated copy. The baseline recognizes a complete Queuecumber 0.1.0 journal by checking its tables, required routines and sequence. It adopts the existing objects in place. Compare open run IDs, history and the active deployment before and after the migration.
-
-An incomplete installation or an unsupported protocol stops the migration. Check the database, schema owner and missing objects. Do not stamp a revision or edit either version table to bypass validation.
-
-For an application rollback, [activate a compatible build](../guides/deploy.md). The journal baseline has no downgrade operation. If the database itself must be reverted, [restore a backup and reconcile external effects](../guides/restore.md).
+The native baseline requires a fresh journal. It does not import history from earlier Queuecumber installers. Keep an existing journal and its matching binary together. Test this build in a separate database. A checksum mismatch means an applied migration differs from the binary. Stop and check the build before proceeding. Never change a recorded checksum to bypass the check.

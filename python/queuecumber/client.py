@@ -5,22 +5,22 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import TYPE_CHECKING, Any, Unpack
-from uuid import uuid4
 
+from ._submission import Submission
 from .activity import InputT, T, WorkflowFailed
-from .backends import Backend, RunKey
-from .codec import encode, schema_id, typed
+from .backend import Backend, RunKey
+from .codec import schema_id, typed
 from .scheduling import ScheduleOptions, schedule_definition
-from .workflow import Handler
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
     from .app import App
+    from .backend import ClientCommand
+    from .workflow import Handler
 
 
 class RunHandle[T]:
@@ -55,8 +55,8 @@ class RunHandle[T]:
                 await asyncio.sleep(0.05)
 
 
-class Client:
-    """Scope backend operations to a namespace and tenant."""
+class Client(Submission):
+    """Submit commands and read results from one scoped backend."""
 
     def __init__(  # noqa: PLR0913 - Keep the documented keyword options explicit.
         self,
@@ -69,9 +69,7 @@ class Client:
         authorize: Callable[[str, str, str, str], bool] | None = None,
     ) -> None:
         """Select one storage backend and the optional authorization callback."""
-        self.app = app
-        self.namespace = namespace
-        self.tenant = tenant_id
+        super().__init__(app, namespace, tenant_id, authorize=authorize)
         if engine is not None and backend is not None:
             msg = "Pass either engine or backend"
             raise TypeError(msg)
@@ -81,19 +79,18 @@ class Client:
                 raise TypeError(msg)
             try:
                 # Load optional dependencies only when requested.
-                from .backends.postgresql import PostgreSQLBackend  # noqa: PLC0415
+                from .postgres import Postgres  # noqa: PLC0415
             except ModuleNotFoundError as exc:
                 if exc.name != "sqlalchemy":
                     raise
                 msg = "Install queuecumber[postgres] to use a PostgreSQL engine"
                 raise ImportError(msg) from exc
-            backend = PostgreSQLBackend(engine)
+            backend = Postgres(engine)
         self.backend = backend
-        self.authorize = authorize
 
     @property
     def engine(self) -> AsyncEngine:
-        """Expose the engine for existing PostgreSQL callers."""
+        """Return the engine if the backend supports SQLAlchemy."""
         engine = getattr(self.backend, "engine", None)
         if engine is None:
             msg = "This backend does not expose a SQLAlchemy engine"
@@ -103,18 +100,8 @@ class Client:
     def _key(self, run_id: str) -> RunKey:
         return RunKey(self.namespace, self.tenant, run_id)
 
-    def check(self, action: str, target: str) -> None:
-        """Reject operations outside the caller's authorization scope."""
-        if self.authorize and not self.authorize(
-            self.namespace,
-            self.tenant,
-            action,
-            target,
-        ):
-            raise PermissionError(action)
-
     # The caller selects the command and its result type.
-    async def _apply(self, op: str, run_id: str, **data: object) -> Any:  # noqa: ANN401
+    async def _apply(self, op: ClientCommand, run_id: str, **data: object) -> Any:  # noqa: ANN401
         self.check(op, run_id)
         return await self.backend.execute(
             op,
@@ -128,7 +115,7 @@ class Client:
         value: object,
         **options: Unpack[ScheduleOptions],
     ) -> bool:
-        """Apply a schedule for this tenant through the backend."""
+        """Apply a schedule for this tenant in the journal."""
         self.check("schedule", name)
         if self.app.handlers.get(workflow.name) is not workflow:
             msg = "workflow"
@@ -149,7 +136,7 @@ class Client:
         self.check("pause_schedule", name)
         return await self._schedule("pause_schedule", name, paused=paused)
 
-    async def _schedule(self, op: str, name: str, **fields: object) -> bool:
+    async def _schedule(self, op: ClientCommand, name: str, **fields: object) -> bool:
         data = dict(name=name, namespace=self.namespace, tenant=self.tenant, **fields)
         return await self.backend.execute(op, data)
 
@@ -222,47 +209,6 @@ class Client:
         )
         return await self.get_run(target)
 
-    def start_request(
-        self,
-        workflow: Handler[InputT, T],
-        request: InputT,
-        *,
-        workflow_id: str | None = None,
-        idempotency_key: str | None = None,
-        request_ttl: float | None = None,
-    ) -> dict[str, Any]:
-        """Prepare a validated start command without writing it to storage."""
-        if (
-            not isinstance(workflow, Handler)
-            or workflow.kind != "workflow"
-            or self.app.handlers.get(workflow.name) is not workflow
-        ):
-            msg = "registered workflow required"
-            raise TypeError(msg)
-        self.check("start", workflow.name)
-        data = encode(typed(workflow.input, request))
-        if len(data) > 4 << 20:
-            msg = "input too large"
-            raise ValueError(msg)
-        run = str(uuid4())
-        j: dict[str, Any] = {
-            "namespace": self.namespace,
-            "tenant": self.tenant,
-            "workflow": workflow.name,
-            "registration": workflow.registration,
-            "key": idempotency_key or run,
-            "run": run,
-            "input": json.loads(data),
-            "workflow_id": workflow_id,
-        }
-        if workflow.deduplication_key:
-            key = workflow.deduplication_key(request)
-            if key is not None:
-                j["dedup"] = json.loads(encode(key))
-        if request_ttl is not None:
-            j["ttl_ms"] = round(request_ttl * 1000)
-        return j
-
     async def start(  # noqa: PLR0913 - Keep the documented keyword options explicit.
         self,
         workflow: Handler[InputT, T],
@@ -270,7 +216,7 @@ class Client:
         *,
         workflow_id: str | None = None,
         idempotency_key: str | None = None,
-        session: AsyncSession | None = None,
+        session: object | None = None,
         request_ttl: float | None = None,
     ) -> RunHandle[T]:
         """Submit a workflow and return a handle to the accepted run."""

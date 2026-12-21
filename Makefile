@@ -34,8 +34,11 @@ test-compose:
 test-k8s:
 	.venv/bin/python -m tests.release.rollout k8s
 
-.PHONY: test-adapters
-test-adapters:
+.PHONY: test-adapters build-watcher
+build-watcher:
+	cargo build --locked --bin queuecumber
+
+test-adapters: build-watcher
 	PYTHONPATH=python:. .venv/bin/python -m tests.release.adapters
 
 .PHONY: test-faults
@@ -103,7 +106,7 @@ test-pitr:
 	PYTHONPATH=python:. .venv/bin/python -m tests.release.pitr
 
 .PHONY: bench-cold
-bench-cold:
+bench-cold: build-watcher
 	PYTHONPATH=python:. .venv/bin/python -m bench.cold
 
 .PHONY: test-examples bench-examples
@@ -123,3 +126,11 @@ bench-orders:
 .PHONY: bench-orders-scale
 bench-orders-scale:
 	for processes in 1 2 4 8; do $(MAKE) bench-orders BENCH_ARGS="$(BENCH_ARGS) --processes $$processes" || exit 1; done
+
+.PHONY: bench-postgres
+bench-postgres:
+	PYTHONPATH=python:. .venv/bin/python -m bench.postgres
+
+.PHONY: bench-postgres-burst
+bench-postgres-burst:
+	PYTHONPATH=python:. .venv/bin/python -m bench.postgres_burst

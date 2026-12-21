@@ -4,6 +4,5 @@ services:
     volumes: ["${QC_PANEL}:/panel:ro"]
     environment:
       QUEUECUMBER_APP: diagnostics
-      QC_AUTH: postgresql://qc:test@db/qc
       QUEUECUMBER_UI_DIR: /panel
       QUEUECUMBER_TRACE_URL: https://trace.example.test/find/{id}

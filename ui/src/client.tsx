@@ -8,7 +8,7 @@ export type Reply<K extends keyof operations> =
     : never;
 export type Run = components["schemas"]["Run"];
 export type Scope = NonNullable<Reply<"sessionStatus">["scopes"]>[number];
-export type Session = Reply<"sessionStatus">;
+export type Session = Reply<"sessionStatus"> & Reply<"login">;
 export type Intent = {
   path: string;
   title: string;

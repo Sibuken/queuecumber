@@ -4,7 +4,7 @@ Start with the run ID returned by the client. The same order may have several de
 
 ## Find the run
 
-Open **Runs** in the [management panel](cli.md). Select the cluster, namespace and tenant in the top bar. Check the last sync time next to **Online** before taking action.
+Open **Runs** in the [management panel](../deployment/access.md). Select the cluster, namespace and tenant in the top bar. Check the last sync time next to **Online** before taking action.
 
 ![Runs in demo / cloud / shop showing a batch and a single order](../../assets/panel/runs.png)
 

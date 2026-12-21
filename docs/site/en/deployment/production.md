@@ -28,7 +28,7 @@ Choose a PostgreSQL 15 journal. Back it up before upgrades. Use a single applica
 queuecumber db migrate
 ```
 
-Check the [Alembic revision and worker protocol](../backend/migrations.md) after migration. For two databases, also [install and verify the outbox](../backend/outbox.md) with the application database login.
+Check the [Refinery revision and worker protocol](../backend/migrations.md) after migration. For two databases, also [install and verify the outbox](../backend/outbox.md) with the application database login.
 
 Print the role definitions with `queuecumber db sql roles`. As a database administrator, apply them to the intended journal using psql with `ON_ERROR_STOP` in one transaction. Assign `qc_worker` to the worker login and `qc_watcher` to an independent observer when needed. Use separate credentials for migration, relay and normal operation. Worker privileges span tenants. Run trusted handler code only.
 

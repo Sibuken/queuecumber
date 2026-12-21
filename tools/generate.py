@@ -12,7 +12,7 @@ for msg in file.message_type:
     for field in msg.field:
         field.ClearField("json_name")
 Path(
-    "python/queuecumber/executor_pb2.py",
+    "python/queuecumber/_runtime/executor_pb2.py",
 ).write_text(f"""# Generated from executor.proto
 from google.protobuf import descriptor_pool
 from google.protobuf.internal import builder

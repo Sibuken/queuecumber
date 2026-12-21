@@ -119,7 +119,8 @@ def record_snapshot(
 ) -> None:
     """Record the business operation in the manual start transaction."""
     conn.execute(
-        "insert into manual_operations values(%s,%s,%s)",
+        "insert into snapshot_example.manual_operations(run_id,volume_id,actor) "
+        "values(%s,%s,%s)",
         (run_id, request.volume_id, actor),
     )
 

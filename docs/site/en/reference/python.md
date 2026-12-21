@@ -10,9 +10,9 @@ Install `queuecumber[postgres]` for persistent execution. Pass an existing async
 
 ```python
 from queuecumber import Client
-from queuecumber.backends.postgresql import PostgreSQLBackend
+from queuecumber.postgres import Postgres
 
-client = Client(app, "cloud", "shop", backend=PostgreSQLBackend(engine))
+client = Client(app, "cloud", "shop", backend=Postgres(engine))
 ```
 
 ## Registration

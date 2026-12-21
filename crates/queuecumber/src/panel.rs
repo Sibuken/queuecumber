@@ -91,3 +91,14 @@ pub async fn serve(path: String) -> Response {
         .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     res
 }
+
+/// Critical bundle installs invalidate cookies across replicas sharing this directory.
+pub async fn session_epoch() -> std::io::Result<String> {
+    let Some(root) = std::env::var_os("QUEUECUMBER_UI_DIR") else {
+        return Ok(String::new());
+    };
+    match tokio::fs::read_to_string(PathBuf::from(root).join("session-epoch")).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        result => result,
+    }
+}

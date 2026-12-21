@@ -1,5 +1,5 @@
 services:
-  west: &db
+  west:
     image: postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd
     environment: {POSTGRES_USER: qc, POSTGRES_DB: qc, POSTGRES_PASSWORD: test}
     healthcheck:
@@ -7,9 +7,7 @@ services:
       interval: 1s
       timeout: 2s
       retries: 30
-  identity: *db
   test:
     environment:
-      QC_AUTH: postgresql://qc:test@identity/qc
       QC_EAST: postgresql://qc:test@db/qc
       QC_WEST: postgresql://qc:test@west/qc

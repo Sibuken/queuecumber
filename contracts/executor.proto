@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package queuecumber.executor.v1;
+package queuecumber.executor.v2;
 
 // Local protocol. One frame contains one Envelope.
 // Application messages must not use enum value zero.
@@ -27,6 +27,8 @@ message Envelope {
     PermitRequest permit_request = 23;
     PermitReply permit_reply = 24;
     HistoryPage history_page = 25;
+    // Abandon an outstanding wait by correlation ID and attempt token.
+    Token permit_cancel = 26;
   }
 }
 
@@ -116,98 +118,22 @@ message Task {
 message WorkflowActivation {
   Task task = 1;
   uint64 base_revision = 2;
-  repeated HistoryEvent history = 3;
+  reserved 3;
+  reserved "history";
   bool more_pages = 4;
+  // UTF-8 JSON object {revision, commands: [[seq, command], ...], answers: {step: answer}}.
+  // Rust checks sequence and projects commands and answers before dispatch.
+  bytes replay_json = 5;
 }
 
-// For long histories when history-pages has been negotiated.
+// Reserved for negotiated paging. No peer currently advertises history-pages.
 message HistoryPage {
   Token token = 1;
   uint64 base_revision = 2;
-  repeated HistoryEvent history = 3;
+  reserved 3;
+  reserved "history";
   bool more_pages = 4;
-}
-
-message HistoryEvent {
-  uint64 seq = 1;
-  string kind = 2;
-  int64 occurred_at_unix_ms = 3;
-  string step_id = 4;
-  string attempt_id = 5;
-  string child_run_id = 6;
-  string signal_id = 7;
-  oneof body {
-    WorkflowCommand recorded = 10;
-    Payload value = 11;
-    Failure failure = 12;
-    Empty marker = 13;
-  }
-}
-
-// Resolve definition references only through the application catalog.
-message Invocation {
-  string handler = 1;
-  string registration_id = 2;
-  Payload input = 3;
-  string queue = 4;
-  string concurrency_key = 5;
-  string fairness_key = 6;
-  string deduplication_key = 7;
-  string lock_key = 8;
-}
-
-message Timer {
-  uint64 delay_ms = 1;
-}
-
-message SignalWait {
-  SignalDescriptor signal = 1;
-  oneof expiration {
-    uint64 timeout_ms = 2;
-    Empty unbounded = 3;
-  }
-}
-
-message ChildWait {
-  string start_step_id = 1;
-}
-
-message Branch {
-  string step_id = 1;
-  oneof call {
-    Invocation activity = 2;
-    Invocation child = 3;
-  }
-}
-
-message Gather {
-  repeated Branch branches = 1;
-  uint32 concurrency = 2;
-}
-
-message Compensation {
-  enum OnFailure {
-    ON_FAILURE_UNSPECIFIED = 0;
-    STOP = 1;
-    CONTINUE = 2;
-  }
-  Invocation activity = 1;
-  OnFailure on_failure = 2;
-}
-
-message WorkflowCommand {
-  string step_id = 1;
-  oneof operation {
-    Invocation schedule_activity = 10;
-    Invocation start_child = 11;
-    Timer sleep = 12;
-    SignalWait wait_signal = 13;
-    ChildWait wait_child = 14;
-    Gather gather = 15;
-    Compensation defer_compensation = 16;
-    Empty compensate = 17;
-    Empty read_clock = 18;
-  }
+  bytes replay_json = 5;
 }
 
 message Divergence {
@@ -220,7 +146,12 @@ message Divergence {
 message WorkflowCompletion {
   Token token = 1;
   uint64 base_revision = 2;
-  repeated WorkflowCommand commands = 3;
+  reserved 3;
+  reserved "commands";
+  // A UTF-8 array of deferred compensations followed by one command if waiting.
+  // Handler registration pins input schema and queue. Rust validates against
+  // its catalog and rejects extra fields, invalid paths and unknown operations.
+  bytes commands_json = 4;
   oneof outcome {
     Empty waiting = 10;
     Payload success = 11;
@@ -291,6 +222,7 @@ message PermitRequest {
   string key = 3;
 }
 
+// Terminal reply. Only the supervisor retries or delays a request.
 message PermitReply {
   Token token = 1;
   oneof result {

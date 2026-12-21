@@ -17,6 +17,7 @@ from bench.limits import (
     VISIBILITY_P95_MS,
 )
 from bench.load import quantiles
+from bench.pg_stats import postgres_table
 
 LATENCIES = (
     "sdk_python",
@@ -360,6 +361,7 @@ def summarize(folders: list[Path]) -> tuple[str, list[str]]:
         )
         if rows:
             details.append(result)
+            details.extend(postgres_table(read_rows(folder, "pg-series")))
         cold.extend(read_rows(folder, "cold"))
         _measurements(folder, recovery, visibility, missing)
         data = read_rows(folder, "resources")

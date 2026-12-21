@@ -36,6 +36,8 @@ docker compose -p labels-a -f examples/deployment/compose/compose.yaml exec -T w
 
 Run a client against the same journal. Check that the run completes once and the queue drains. If the workers are healthy but idle, check the [active build](../guides/deploy.md). Use a new Compose project name for each build so the old group can finish. After [draining](shutdown.md) the old group, stop only that project.
 
-For on-demand startup, keep a separate observer on the host. Give it the Compose environment and `WATCH_DSN`, run `python -m queuecumber.watcher labels-a --file examples/deployment/compose/compose.yaml` and verify `python -m queuecumber.watcher labels-a --check-minimum 0` before removing the last replica. Keep a warm replica if the observer is unavailable.
+For on-demand startup, keep a separate observer on the host. Install the Queuecumber binary on the host. Give the observer the Compose environment, `QC_BUILD` and `WATCH_DSN`, run `queuecumber watch labels-a --file examples/deployment/compose/compose.yaml` and verify `queuecumber watch labels-a --check-minimum 0` before removing the last replica. Keep a warm replica if the observer is unavailable.
+
+For a single wake-up, append `--once` to the watch command. It waits for work, prints `detected_at` and `started`, then exits. Only a continuous observer refreshes the ten-second registration checked by `--check-minimum 0`.
 
 The observer accepts a single trusted Compose file through `--file` or `COMPOSE_FILE`. You can copy the file to the host without cloning the repository. A continuously running worker needs no observer.

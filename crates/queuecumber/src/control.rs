@@ -1,6 +1,9 @@
-//! Loopback gateway. Each configured target has a bounded, serial application
-//! channel. Dropping an incomplete exchange also drops the child, so a late
-//! reply can never be delivered to another principal.
+//! Loopback management API. Every SSE refresh rechecks session and scope.
+mod application;
+mod auth;
+mod contract;
+mod dispatch;
+use crate::backend;
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
@@ -8,106 +11,67 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use queuecumber_core::management::*;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     env,
-    future::poll_fn,
     io::{Error, Result},
-    process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdout, Command},
     sync::{Mutex, Semaphore, watch},
     time::{sleep, timeout},
 };
-use tokio_postgres::{AsyncMessage, NoTls};
 
-pub async fn command(args: &[String]) -> Result<()> {
-    if Command::new("python")
-        .args(["-m", "queuecumber.cli"])
-        .args(args)
-        .status()
-        .await?
-        .success()
-    {
-        Ok(())
-    } else {
-        Err(Error::other("management command failed"))
+#[derive(serde::Deserialize)]
+struct Cluster {
+    dsn_env: String,
+    permissions: BTreeSet<String>,
+}
+impl Cluster {
+    fn dsn(&self) -> Result<String> {
+        backend::setting(&self.dsn_env)
+            .map_err(|_| Error::other("missing cluster DSN, check dsn_env"))
     }
 }
-
-struct Bridge {
-    child: Child,
-    output: BufReader<ChildStdout>,
-}
-impl Bridge {
-    fn new() -> Result<Self> {
-        let mut child = Command::new("python")
-            .args(["-u", "-m", "queuecumber.management"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let output = BufReader::new(child.stdout.take().unwrap());
-        Ok(Self { child, output })
-    }
-    async fn exchange(&mut self, req: &Value) -> Result<Value> {
-        let mut line = serde_json::to_vec(req)?;
-        line.push(b'\n');
-        self.child.stdin.as_mut().unwrap().write_all(&line).await?;
-        line.clear();
-        self.output.read_until(b'\n', &mut line).await?;
-        Ok(serde_json::from_slice(&line)?)
-    }
-}
-#[derive(Default)]
-struct Channel(Mutex<Option<Bridge>>);
-impl Channel {
-    async fn call(&self, req: &Value) -> Result<Value> {
-        let mut lock = self.0.lock().await;
-        let mut worker = match lock.take() {
-            Some(w) => w,
-            None => Bridge::new()?,
-        };
-        let reply = timeout(Duration::from_secs(8), worker.exchange(req)).await??;
-        *lock = Some(worker);
-        Ok(reply)
-    }
+struct Target {
+    dsn_env: String,
+    hooks: Semaphore,
+    journal: Arc<dyn JournalApi>,
+    permissions: BTreeSet<String>,
 }
 
 // Even values mean disconnected. Only a completed LISTEN starts an odd epoch.
 type Epochs = HashMap<String, u64>;
 struct Api {
-    channels: HashMap<String, Channel>,
+    targets: HashMap<String, Target>,
+    routes: Vec<contract::Route>,
+    cache: Arc<dyn ClusterCache>,
+    trust: auth::Trust,
+    registry: tokio::sync::OnceCell<Value>,
+    links: [String; 2],
     changes: watch::Sender<Epochs>,
     slots: Arc<Semaphore>,
     rate: Mutex<(Instant, usize)>,
 }
 
-async fn listener(id: &str, dsn: &str, changes: &watch::Sender<Epochs>) -> Result<()> {
-    let (client, mut conn) = tokio_postgres::connect(dsn, NoTls)
+async fn listener(
+    journal: &dyn JournalApi,
+    id: &str,
+    dsn: &str,
+    changes: &watch::Sender<Epochs>,
+) -> Result<()> {
+    journal
+        .changes(dsn, &mut |initial| {
+            changes.send_modify(|epochs| {
+                if initial {
+                    *epochs.entry(id.to_owned()).or_default() += 1;
+                }
+            });
+        })
         .await
-        .map_err(|_| Error::other("offline"))?;
-    let mut listen = Box::pin(client.batch_execute("LISTEN qc_changes"));
-    let mut active = false;
-    loop {
-        tokio::select! {
-            result=&mut listen,if !active=>{
-                result.map_err(|_|Error::other("offline"))?;
-                active=true;
-                changes.send_modify(|epochs|*epochs.entry(id.to_owned()).or_default()+=1);
-            }
-            msg=poll_fn(|cx|conn.poll_message(cx))=>match msg{
-                Some(Ok(AsyncMessage::Notification(_)))=>changes.send_modify(|_|{}),
-                Some(Ok(_))=>(),
-                _=>return Err(Error::other("offline"))
-            }
-        }
-    }
 }
 
 pub async fn serve() -> Result<()> {
@@ -115,23 +79,57 @@ pub async fn serve() -> Result<()> {
         .unwrap_or_else(|_| "8170".into())
         .parse::<u16>()
         .map_err(Error::other)?;
+    let config: HashMap<String, Cluster> =
+        serde_json::from_str(&crate::backend::setting("QUEUECUMBER_CLUSTERS")?)
+            .map_err(|_| Error::other("invalid QUEUECUMBER_CLUSTERS"))?;
+    let mut hooks = crate::notifications::config()?;
+    let cache_dsn = match env::var("QUEUECUMBER_CACHE_DSN") {
+        Ok(dsn) if !dsn.trim().is_empty() => dsn,
+        Err(env::VarError::NotPresent) => {
+            let first = config
+                .keys()
+                .min()
+                .ok_or_else(|| Error::other("empty QUEUECUMBER_CLUSTERS"))?;
+            config[first].dsn()?
+        }
+        _ => return Err(Error::other("invalid QUEUECUMBER_CACHE_DSN")),
+    };
+    let trust = auth::Trust::load(&config, port)?;
     let socket = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    let config: HashMap<String, Value> =
-        serde_json::from_str(&env::var("QUEUECUMBER_CLUSTERS").map_err(Error::other)?)?;
     let changes = watch::channel(Epochs::new()).0;
-    let mut channels = HashMap::from([(String::new(), Channel::default())]);
-    for (id, target) in config {
-        let dsn = env::var(
-            target["dsn_env"]
-                .as_str()
-                .ok_or(Error::other("invalid target"))?,
-        )
+    let mut targets = HashMap::new();
+    let backend = backend::configured()?;
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
         .map_err(Error::other)?;
-        channels.insert(id.clone(), Channel::default());
+    for (id, target) in config {
+        let dsn = target.dsn()?;
+        let journal = backend.views(dsn.clone())?;
+        targets.insert(
+            id.clone(),
+            Target {
+                dsn_env: target.dsn_env,
+                hooks: Semaphore::new(4),
+                journal: journal.clone(),
+                permissions: target.permissions,
+            },
+        );
+        if let Some(allowed) = hooks.remove(&id) {
+            tokio::spawn(crate::notifications::dispatch(
+                id.clone(),
+                allowed,
+                backend.webhooks(dsn.clone())?,
+                http.clone(),
+            ));
+        }
+
         let tx = changes.clone();
         tokio::spawn(async move {
             loop {
-                let _ = listener(&id, &dsn, &tx).await;
+                let _ = listener(journal.as_ref(), &id, &dsn, &tx).await;
                 tx.send_if_modified(|epochs| {
                     if let Some(n) = epochs.get_mut(&id)
                         && *n % 2 == 1
@@ -146,32 +144,34 @@ pub async fn serve() -> Result<()> {
         });
     }
     let api = Arc::new(Api {
-        channels,
+        targets,
+        cache: backend.cache(cache_dsn)?,
+        routes: contract::routes()?,
+        trust,
+        registry: tokio::sync::OnceCell::new(),
+        links: ["QUEUECUMBER_TRACE_URL", "QUEUECUMBER_LOGS_URL"]
+            .map(|k| env::var(k).unwrap_or_default()),
         changes,
         slots: Arc::new(Semaphore::new(128)),
         rate: Mutex::new((Instant::now(), 0)),
     });
-    let _dispatcher = if env::var_os("QUEUECUMBER_WEBHOOKS").is_some() {
-        Some(
-            Command::new("python")
-                .args(["-m", "queuecumber.notifications"])
-                .stdin(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()?,
-        )
-    } else {
-        None
-    };
     axum::serve(socket, Router::new().fallback(handle).with_state(api)).await
 }
 
-fn problem(status: StatusCode) -> Response {
-    (status,Json(json!({"code":status.as_str(),"message":"request rejected","request_id":format!("{:08x}-0000-4000-8000-{:012x}",rand::random::<u32>(),rand::random::<u64>()>>16),"retryable":status.is_server_error()||status==429}))).into_response()
+impl Api {
+    async fn call(&self, req: &Value) -> Outcome<Value> {
+        timeout(Duration::from_secs(8), self.process(req))
+            .await
+            .map_err(|_| OFFLINE)?
+    }
+}
+fn problem(status: StatusCode, code: &str) -> Response {
+    (status,Json(json!({"code":code,"message":code,"request_id":uuid::Uuid::new_v4().to_string(),"retryable":matches!(status.as_u16(),429|503)}))).into_response()
 }
 async fn handle(State(api): State<Arc<Api>>, request: Request) -> Response {
     let mut response = match dispatch(api, request).await {
         Ok(r) => r,
-        Err(status) => problem(status),
+        Err(status) => problem(status, status.as_str()),
     };
     response
         .headers_mut()
@@ -230,13 +230,15 @@ async fn dispatch(api: Arc<Api>, request: Request) -> std::result::Result<Respon
         .next()
         .unwrap()
         .to_owned();
-    let channel = api.channels.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+    if !id.is_empty() && !api.targets.contains_key(&id) {
+        return Ok(problem(StatusCode::NOT_FOUND, "NOT_FOUND"));
+    }
     // Subscribe before the first read. watch coalesces bursts in constant space.
     let mut rx = api.changes.subscribe();
     if parts.uri.path().ends_with("/events") {
         let ready = rx.wait_for(|epochs| {
             if id.is_empty() {
-                epochs.len() == api.channels.len() - 1 && epochs.values().all(|n| n % 2 == 1)
+                epochs.len() == api.targets.len() && epochs.values().all(|n| n % 2 == 1)
             } else {
                 epochs.get(&id).is_some_and(|n| n % 2 == 1)
             }
@@ -247,14 +249,19 @@ async fn dispatch(api: Arc<Api>, request: Request) -> std::result::Result<Respon
         }
     }
     let epoch = rx.borrow_and_update().clone();
-    let mut reply = channel
-        .call(&req)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut reply = match api.call(&req).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            return Ok(problem(
+                StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                e.code,
+            ));
+        }
+    };
     if reply["stream"].is_array() {
         let stream = futures_util::stream::unfold(
-            (api, id, req, rx, epoch, Some(reply), permit),
-            |(api, id, req, mut rx, mut epoch, mut initial, permit)| async move {
+            (api, req, rx, epoch, Some(reply), permit),
+            |(api, req, mut rx, mut epoch, mut initial, permit)| async move {
                 let mut chunk = String::new();
                 let mut previous = initial.take()?;
                 if !previous["sent"].as_bool().unwrap_or(false) {
@@ -266,7 +273,7 @@ async fn dispatch(api: Arc<Api>, request: Request) -> std::result::Result<Respon
                     let _ = timeout(Duration::from_secs(1), rx.changed()).await;
                     sleep(Duration::from_millis(50)).await;
                     let next_epoch = rx.borrow_and_update().clone();
-                    let mut next = api.channels[&id].call(&req).await.ok()?;
+                    let mut next = api.call(&req).await.ok()?;
                     for scope in next["stream"].as_array()? {
                         let cluster = scope["cluster_id"].as_str()?;
                         let continuous = epoch.get(cluster) == next_epoch.get(cluster);
@@ -307,7 +314,7 @@ async fn dispatch(api: Arc<Api>, request: Request) -> std::result::Result<Respon
                 }
                 Some((
                     Ok::<_, Error>(chunk),
-                    (api, id, req, rx, epoch, Some(previous), permit),
+                    (api, req, rx, epoch, Some(previous), permit),
                 ))
             },
         );

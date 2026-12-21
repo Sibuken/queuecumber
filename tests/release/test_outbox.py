@@ -2,21 +2,25 @@
 
 """AC-703. The business database installer is independent of the worker."""
 
+from pathlib import Path
+
 import pytest
 from sqlalchemy import inspect, select
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from queuecumber.backends.postgresql.migrations.outbox import render
-from queuecumber.outbox import OutboxStart, main
+from queuecumber import App, WorkflowContext
+from queuecumber.outbox import Outbox, OutboxStart
 
 
 def test_ac703_business_migration() -> None:
-    ddl = render().lower()
+    migration = Path("crates/queuecumber-postgres/sql/outbox.sql")
+    ddl = migration.read_text().lower()
     assert ddl.count("create table") == 1
     assert "qc_starts" in ddl
     assert "qc_starts_due" in ddl
     assert "create schema" not in ddl
-    assert "alembic_version" not in ddl
+    assert "schema_migrations" not in ddl
 
 
 def test_outbox_mapping() -> None:
@@ -42,15 +46,38 @@ def test_outbox_mapping() -> None:
     assert "ORDER BY qc_starts.due" in sql
 
 
-@pytest.mark.parametrize("command", ["migrate", "relay", "status"])
-def test_ac703_no_fallback_to_worker(
-    command: str,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.delenv("QUEUECUMBER_OUTBOX_DSN", raising=False)
-    monkeypatch.setenv("QUEUECUMBER_DSN", "postgresql://secret@worker/database")
-    assert main([command]) == 1
-    error = capsys.readouterr().err
-    assert "QUEUECUMBER_OUTBOX_DSN" in error
-    assert "secret" not in error
+def test_outbox_does_not_need_a_journal_engine() -> None:
+    app = App("orders")
+
+    @app.workflow(name="order.label.v1")
+    async def label(_ctx: WorkflowContext, order: str) -> str:
+        return order
+
+    producer = Outbox(app, "orders", "shop")
+    data = producer.start_request(label, "A1", idempotency_key="order")
+    assert data["namespace"] == "orders"
+    assert data["tenant"] == "shop"
+    assert data["key"] == "order"
+    assert data["input"] == "A1"
+
+
+async def test_outbox_requires_a_business_transaction() -> None:
+
+    app = App("cloud")
+
+    @app.workflow(name="order.label.v1")
+    async def label(_ctx: WorkflowContext, order: str) -> str:
+        return order
+
+    producer = Outbox(app, "cloud", "shop")
+    async with AsyncSession() as session:
+        with pytest.raises(ValueError, match="transaction"):
+            await producer.enqueue(session, label, "A1", key="one")
+        async with session.begin():
+            with pytest.raises(ValueError, match="request key"):
+                await producer.enqueue(session, label, "A1", key="")
+            denied = Outbox(app, "cloud", "shop", authorize=lambda *_: False)
+            with pytest.raises(PermissionError):
+                await denied.enqueue(session, label, "A1", key="one")
+            with pytest.raises(PermissionError):
+                await denied.get(session, label, key="one")

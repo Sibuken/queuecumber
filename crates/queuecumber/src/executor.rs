@@ -1,9 +1,15 @@
+mod permits;
 use crate::wire::*;
+use queuecumber_core::{
+    Journal, LogBatch, LogSink,
+    journal::{Ack, Claim, FinishStatus, Session},
+};
 use serde_json::{Value, json};
 use std::{
     io::{Error, Result},
     os::{fd::OwnedFd, unix::net::UnixStream as Pair},
     process::Stdio,
+    sync::Arc,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -30,211 +36,28 @@ fn unpack(p: Payload, schema: &Value) -> Result<Value> {
     check(p.codec.as_deref() == Some("json") && p.schema_id.as_deref() == schema.as_str())?;
     Ok(serde_json::from_slice(&required(p.inline_data)?)?)
 }
-fn invocation(row: &Value, cat: &Value) -> Result<Invocation> {
-    let name = string(&row["handler"])?;
-    let def = &cat[&name];
-    Ok(Invocation {
-        handler: Some(name),
-        registration_id: Some(string(
-            row.get("registration").unwrap_or(&def["registration"]),
-        )?),
-        queue: Some(def["queue"].as_str().unwrap_or("default").into()),
-        input: Some(payload(&row["input"], &def["input"])?),
-        ..Default::default()
-    })
+async fn receive(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Envelope> {
+    let n = reader.read_u32().await? as usize;
+    check((1..=MAX).contains(&n))?;
+    let mut b = vec![0; n];
+    reader.read_exact(&mut b).await?;
+    let env = Envelope::parse(&b)?;
+    env.validate()?;
+    Ok(env)
 }
-fn recorded(row: &Value, cat: &Value) -> Result<WorkflowCommand> {
-    let mut c = WorkflowCommand {
-        step_id: Some(string(&row["step_id"])?),
-        ..Default::default()
-    };
-    match row["kind"].as_str() {
-        Some("sleep") => {
-            c.sleep = Some(Timer {
-                delay_ms: row["duration_ms"].as_u64(),
-            })
+
+impl From<&queuecumber_core::journal::Token> for Token {
+    fn from(t: &queuecumber_core::journal::Token) -> Self {
+        Self {
+            namespace: Some(t.namespace.clone()),
+            tenant_id: Some(t.tenant_id.clone()),
+            run_id: Some(t.run_id.clone()),
+            command_id: Some(t.command_id.clone()),
+            attempt_id: Some(t.attempt_id.clone()),
+            epoch: Some(t.epoch),
+            step_id: Some(t.step_id.clone()),
         }
-        Some("read_clock") => c.read_clock = Some(Empty {}),
-        Some("compensate") => c.compensate = Some(Empty {}),
-        Some("start_child") => c.start_child = Some(invocation(row, cat)?),
-        Some("wait_child") => {
-            c.wait_child = Some(ChildWait {
-                start_step_id: Some(string(&row["start"])?),
-            })
-        }
-        Some("wait_signal") => {
-            let schema = string(&row["schema"])?;
-            let ms = row["timeout_ms"].as_u64();
-            c.wait_signal = Some(SignalWait {
-                signal: Some(SignalDescriptor {
-                    name: Some(schema.clone()),
-                    schema_id: Some(schema),
-                }),
-                timeout_ms: ms,
-                unbounded: ms.is_none().then_some(Empty {}),
-            });
-        }
-        Some("gather") => {
-            let mut branches = vec![];
-            for b in required(row["branches"].as_array())? {
-                branches.push(Branch {
-                    step_id: Some(string(&b["step_id"])?),
-                    child: Some(invocation(b, cat)?),
-                    activity: None,
-                });
-            }
-            c.gather = Some(Gather {
-                branches,
-                concurrency: Some(
-                    required(row["concurrency"].as_u64())?
-                        .try_into()
-                        .map_err(Error::other)?,
-                ),
-            });
-        }
-        Some("defer_compensation") => {
-            c.defer_compensation = Some(Compensation {
-                activity: Some(invocation(row, cat)?),
-                on_failure: Some(if row["on_failure"] == "STOP" { 1 } else { 2 }),
-            })
-        }
-        None => c.schedule_activity = Some(invocation(row, cat)?),
-        _ => return Err(Error::other("invalid stored command")),
     }
-    Ok(c)
-}
-fn history(job: &Value, cat: &Value) -> Result<Vec<HistoryEvent>> {
-    let mut events = vec![];
-    let mut outputs = std::collections::HashMap::new();
-    for row in required(job["history"].as_array())? {
-        let step = row["step_id"].as_str().unwrap_or_default();
-        let kind = string(&row["event"])?;
-        let mut e = HistoryEvent {
-            child_run_id: row["child"].as_str().map(String::from),
-            signal_id: row["signal_id"]
-                .as_str()
-                .or(row["id"].as_str())
-                .map(String::from),
-            seq: row["seq"].as_u64(),
-            kind: Some(kind.clone()),
-            step_id: Some(step.into()),
-            attempt_id: row["attempt"].as_str().map(String::from),
-            occurred_at_unix_ms: row["at"].as_i64(),
-            ..Default::default()
-        };
-        match kind.as_str() {
-            "CommandRecorded" => {
-                if let Some(name) = row["handler"].as_str() {
-                    outputs.insert(step, &cat[name]["output"]);
-                }
-                e.recorded = Some(recorded(row, cat)?);
-            }
-            "ChildStarted" => {
-                e.child_run_id = Some(string(&row["value"])?);
-                e.marker = Some(Empty {});
-            }
-            "ChildFailed" => {
-                e.failure = Some(Failure {
-                    code: Some(string(&row["status"])?),
-                    ..Default::default()
-                })
-            }
-            "ChildSucceeded" | "ClockRead" | "SignalConsumed" | "GatherCompleted"
-            | "ChildResult" | "Compensated" => {
-                e.value = Some(payload(&row["value"], &json!("answer.v1"))?)
-            }
-            "ActivitySucceeded" => {
-                e.value = Some(payload(
-                    &row["value"],
-                    required(outputs.get(step).copied())?,
-                )?)
-            }
-            "ActivityFailed" => {
-                e.failure = Some(Failure {
-                    code: Some(string(&row["value"])?),
-                    ..Default::default()
-                })
-            }
-            "WorkflowStarted"
-            | "TimerFired"
-            | "RetryScheduled"
-            | "Wake"
-            | "NeedsReview"
-            | "Resolved"
-            | "SignalTimedOut"
-            | "SignalReceived"
-            | "CompensationStopped"
-            | "CompensationResumed" => e.marker = Some(Empty {}),
-            _ => return Err(Error::other("unknown history event")),
-        }
-        events.push(e);
-    }
-    Ok(events)
-}
-fn call(inv: Invocation, cat: &Value, kind: &str, step: &str) -> Result<Value> {
-    let name = required(inv.handler)?;
-    let def = &cat[&name];
-    check(
-        def["kind"] == kind
-            && inv.registration_id.as_deref() == def["registration"].as_str()
-            && inv.queue.as_deref() == Some(def["queue"].as_str().unwrap_or("default"))
-            && inv.concurrency_key.is_none()
-            && inv.fairness_key.is_none()
-            && inv.deduplication_key.is_none()
-            && inv.lock_key.is_none(),
-    )?;
-    Ok(
-        json!({"step_id":step,"handler":name,"registration":def["registration"],"input":unpack(required(inv.input)?,&def["input"])?}),
-    )
-}
-fn decision(c: WorkflowCommand, cat: &Value) -> Result<Value> {
-    let step = required(c.step_id)?;
-    let mut v = json!({"step_id":step});
-    if let Some(t) = c.sleep {
-        let ms = t.delay_ms.unwrap_or_default();
-        check(i64::try_from(ms).is_ok())?;
-        v["kind"] = json!("sleep");
-        v["duration_ms"] = json!(ms);
-    } else if c.read_clock.is_some() {
-        v["kind"] = json!("read_clock");
-    } else if c.compensate.is_some() {
-        v["kind"] = json!("compensate");
-    } else if let Some(i) = c.start_child {
-        v = call(i, cat, "workflow", &step)?;
-        v["kind"] = json!("start_child");
-    } else if let Some(w) = c.wait_child {
-        v["kind"] = json!("wait_child");
-        v["start"] = json!(required(w.start_step_id)?);
-    } else if let Some(w) = c.wait_signal {
-        let signal = required(w.signal)?;
-        check(signal.name == signal.schema_id)?;
-        v["kind"] = json!("wait_signal");
-        v["schema"] = json!(required(signal.schema_id)?);
-        v["timeout_ms"] = json!(w.timeout_ms);
-    } else if let Some(g) = c.gather {
-        let mut branches = vec![];
-        for (n, b) in g.branches.into_iter().enumerate() {
-            let id = format!("{step}/b{n}");
-            check(required(b.step_id)? == id)?;
-            branches.push(call(required(b.child)?, cat, "workflow", &id)?);
-        }
-        check(!branches.is_empty() && g.concurrency.unwrap_or_default() > 0)?;
-        v["kind"] = json!("gather");
-        v["branches"] = json!(branches);
-        v["concurrency"] = json!(g.concurrency);
-    } else if let Some(d) = c.defer_compensation {
-        v = call(required(d.activity)?, cat, "activity", &step)?;
-        v["kind"] = json!("defer_compensation");
-        v["on_failure"] = json!(match d.on_failure {
-            Some(1) => "STOP",
-            Some(2) => "CONTINUE",
-            _ => return Err(Error::other("compensation policy")),
-        });
-    } else {
-        v = call(required(c.schedule_activity)?, cat, "activity", &step)?;
-        v.as_object_mut().unwrap().remove("registration");
-    }
-    Ok(v)
 }
 pub struct Executor {
     child: Child,
@@ -245,10 +68,15 @@ pub struct Executor {
     pool: String,
 }
 impl Executor {
-    pub async fn start(pool: &str, init: &Value) -> Result<Self> {
+    pub async fn start(
+        pool: &str,
+        init: &Session,
+        db: Option<Arc<dyn LogSink>>,
+        probe: bool,
+    ) -> Result<Self> {
         let (parent, child) = Pair::pair()?;
         parent.set_nonblocking(true)?;
-        let session = string(&init["session"])?;
+        let session = init.session.clone();
         let id = format!(
             "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
             rand::random::<u32>(),
@@ -259,6 +87,10 @@ impl Executor {
         );
         let build = std::env::var("QUEUECUMBER_BUILD").unwrap_or_else(|_| "001".into());
         let mut command = Command::new("python");
+        command
+            .env_remove("QUEUECUMBER_API_KEYS")
+            .env_remove("QUEUECUMBER_API_KEY")
+            .env_remove("QUEUECUMBER_SESSION_SECRET");
         #[cfg(target_os = "linux")]
         {
             let parent_pid = std::process::id();
@@ -274,11 +106,12 @@ impl Executor {
                 });
             }
         }
+        let descriptors = crate::telemetry::attach(&mut command, db, !probe)?;
         let spawning = std::time::Instant::now();
         let process = command
-            .args(["-m", "queuecumber.executor", pool, &session, &id])
+            .args(["-m", "queuecumber._runtime.executor", pool, &session, &id])
             .stdin(Stdio::from(OwnedFd::from(child)))
-            .stdout(if init["probe"] == true {
+            .stdout(if probe {
                 Stdio::null()
             } else {
                 Stdio::inherit()
@@ -287,12 +120,13 @@ impl Executor {
             .spawn()?;
         // Command retains the child socket. Release it before waiting for Ready or EOF.
         drop(command);
+        drop(descriptors);
         let mut ex = Self {
             child: process,
             socket: UnixStream::from_std(parent)?,
             id,
             session,
-            catalog: init["catalog"].clone(),
+            catalog: init.catalog.clone(),
             pool: pool.into(),
         };
         let hello = ex.read().await?;
@@ -357,7 +191,7 @@ impl Executor {
     }
     fn envelope(&self, corr: &str) -> Envelope {
         Envelope {
-            protocol_major: Some(1),
+            protocol_major: Some(MAJOR),
             worker_session_id: Some(self.session.clone()),
             executor_id: Some(self.id.clone()),
             correlation_id: Some(corr.into()),
@@ -368,21 +202,16 @@ impl Executor {
         self.socket.write_all(&env.frame()?).await
     }
     async fn read(&mut self) -> Result<Envelope> {
-        let n = self.socket.read_u32().await? as usize;
-        check((1..=MAX).contains(&n))?;
-        let mut b = vec![0; n];
-        self.socket.read_exact(&mut b).await?;
-        let env = Envelope::parse(&b)?;
-        env.validate()?;
+        let env = receive(&mut self.socket).await?;
         check(
             env.executor_id.as_ref() == Some(&self.id)
                 && env.worker_session_id.as_ref() == Some(&self.session),
         )?;
         Ok(env)
     }
-    pub async fn run(&mut self, j: &Value) -> Result<Value> {
-        let token: Token = serde_json::from_value(j["token"].clone())?;
-        let name = string(&j["handler"])?;
+    pub async fn run(&mut self, j: &Claim, db: Option<&dyn Journal>) -> Result<Value> {
+        let token = Token::from(&j.owner.token);
+        let name = j.handler.clone();
         let def = &self.catalog[&name];
         check(def["pool"] == self.pool)?;
         let schema = def["output"].clone();
@@ -390,33 +219,34 @@ impl Executor {
         let task = Task {
             token: Some(token.clone()),
             handler: Some(name),
-            input: Some(payload(&j["input"], &def["input"])?),
+            input: Some(payload(&j.input, &def["input"])?),
             registration_id: Some(string(&def["registration"])?),
-            deadline_unix_ms: j["deadline"].as_i64(),
-            traceparent: j["previous"]
-                .as_str()
-                .map(|id| format!("00-{id}-{}-01", &id[16..])),
+            deadline_unix_ms: j.deadline,
+            traceparent: j
+                .previous
+                .as_deref()
+                .and_then(|id| Some(format!("00-{id}-{}-01", id.get(16..32)?))),
         };
         let mut env = self.envelope(&corr);
         let wf = self.pool == "workflow";
         if wf {
             env.workflow_activation = Some(WorkflowActivation {
                 task: Some(task),
-                base_revision: j["base"].as_u64(),
-                history: history(j, &self.catalog)?,
+                base_revision: Some(j.base),
+                replay_json: Some(crate::replay::project(
+                    j.base,
+                    required(j.history.as_deref())?,
+                    &self.catalog,
+                )?),
                 more_pages: None,
             });
         } else {
             env.activity_task = Some(ActivityTask {
                 task: Some(task),
-                effect_id: Some(string(&j["effect"])?),
-                attempt_number: Some(
-                    required(j["number"].as_u64())?
-                        .try_into()
-                        .map_err(Error::other)?,
-                ),
+                effect_id: Some(required(j.effect.clone())?),
+                attempt_number: Some(required(j.number)?),
                 heartbeat_timeout_ms: def["heartbeat_ms"].as_u64(),
-                reconcile: j["reconcile"].as_bool(),
+                reconcile: Some(j.reconcile),
                 cancel_policy: Some("WAIT".into()),
             });
         }
@@ -424,34 +254,24 @@ impl Executor {
         let mut sequence = 0;
         let mut check_cancel = tokio::time::Instant::now();
         let mut cancelled = false;
+        let mut pending = permits::Pending::default();
         let result = loop {
-            let reply = timeout(Duration::from_secs(2), self.read())
-                .await
-                .map_err(|_| Error::other("Python loop heartbeat timeout"))??;
+            let header = self.envelope(&corr);
+            let reply = pending.read(&mut self.socket, header, &token).await?;
             if let Some(req) = reply.permit_request {
                 check(!wf && req.token.as_ref() == Some(&token))?;
-                let id = required(reply.correlation_id)?;
-                let ask = json!({"session":j["session"],"token":j["token"],"correlation":id,"policy":required(req.policy)?,"key":required(req.key)?});
-                let result = timeout(Duration::from_millis(500), async {
-                    crate::postgres::Db::new().await?.call("permit", &ask).await
-                })
-                .await;
-                let delay = match result {
-                    Ok(Ok(v)) => v.as_i64().unwrap_or(-1),
-                    _ => 250,
-                };
-                let mut reply = self.envelope(&id);
-                reply.permit_reply = Some(PermitReply {
-                    token: Some(token.clone()),
-                    granted: (delay == 0).then_some(Empty {}),
-                    denied: (delay != 0).then(|| Failure {
-                        code: Some(if delay > 0 { "WAIT" } else { "DENIED" }.into()),
-                        retryable: Some(delay > 0),
-                        message: Some(delay.to_string()),
-                        ..Default::default()
-                    }),
-                });
-                self.send(reply).await?;
+                pending.request(
+                    required(db)?,
+                    &j.owner,
+                    required(reply.correlation_id)?,
+                    req,
+                    cancelled,
+                )?;
+                continue;
+            }
+            if let Some(cancel) = reply.permit_cancel {
+                check(!wf && cancel == token)?;
+                pending.cancel(&required(reply.correlation_id)?);
                 continue;
             }
             check(reply.correlation_id.as_ref() == Some(&corr))?;
@@ -464,23 +284,21 @@ impl Executor {
                 sequence = h.sequence.unwrap_or_default();
                 if !wf && !cancelled && check_cancel.elapsed() >= Duration::from_millis(400) {
                     check_cancel = tokio::time::Instant::now();
-                    let owner = json!({"session":j["session"],"token":j["token"]});
-                    let asked = timeout(Duration::from_millis(200), async {
-                        crate::postgres::Db::new()
-                            .await?
-                            .call("cancel_requested", &owner)
-                            .await
-                    })
+                    let asked = timeout(
+                        Duration::from_millis(200),
+                        required(db)?.cancel_requested(&j.owner),
+                    )
                     .await;
-                    if matches!(asked, Ok(Ok(Value::Bool(true)))) {
+                    if matches!(asked, Ok(Ok(true))) {
                         let mut notice = self.envelope(&corr);
                         notice.cancellation = Some(Cancellation {
                             token: Some(token.clone()),
                             reason: Some("CANCELLED".into()),
-                            deadline_unix_ms: j["deadline"].as_i64(),
+                            deadline_unix_ms: j.deadline,
                         });
                         self.send(notice).await?;
                         cancelled = true;
+                        pending.cancel_all();
                     }
                 }
             } else {
@@ -490,19 +308,19 @@ impl Executor {
         check(result.correlation_id.as_ref() == Some(&corr))?;
         let mut deferred = vec![];
         let (mut returned, success, failure, other) = if wf {
-            let mut c = required(result.workflow_completion)?;
-            check(c.base_revision == j["base"].as_u64())?;
-            let next = if c.waiting.is_some() {
-                Some(required(c.commands.pop())?)
-            } else {
-                None
-            };
-            for d in c.commands {
-                check(d.defer_compensation.is_some() && c.non_deterministic.is_none())?;
-                deferred.push(decision(d, &self.catalog)?);
-            }
+            let c = required(result.workflow_completion)?;
+            check(c.base_revision == Some(j.base))?;
+            check(c.non_deterministic.is_none() || c.commands_json.is_none())?;
+            let (batch, next) = crate::replay::decisions(
+                c.commands_json.as_deref(),
+                c.waiting.is_some(),
+                required(j.history.as_deref())?,
+                &self.catalog,
+                &self.catalog[&j.handler],
+            )?;
+            deferred = batch;
             let other = if let Some(cmd) = next {
-                json!({"command":decision(cmd,&self.catalog)?})
+                json!({"command":cmd})
             } else if let Some(diff) = c.non_deterministic {
                 json!({"divergence":diff})
             } else {
@@ -533,20 +351,19 @@ impl Executor {
         }
         Ok(out)
     }
-    pub async fn ack(&mut self, j: &Value, answer: &Value) -> Result<()> {
-        let status = match answer["status"].as_str() {
-            Some("COMMITTED") => 1,
-            Some("DUPLICATE") => 2,
-            Some("STALE") => 3,
-            Some("CONFLICT") => 4,
-            Some("REVISION_CONFLICT") => 5,
-            _ => return Err(Error::other("ack")),
+    pub async fn ack(&mut self, j: &Claim, answer: &Ack) -> Result<()> {
+        let status = match answer.status {
+            FinishStatus::Committed => 1,
+            FinishStatus::Duplicate => 2,
+            FinishStatus::Stale => 3,
+            FinishStatus::Conflict => 4,
+            FinishStatus::RevisionConflict => 5,
         };
-        let mut reply = self.envelope(&string(&j["token"]["attempt_id"])?);
+        let mut reply = self.envelope(&j.owner.token.attempt_id);
         reply.completion_ack = Some(CompletionAck {
-            token: Some(serde_json::from_value(j["token"].clone())?),
+            token: Some(Token::from(&j.owner.token)),
             status: Some(status),
-            revision: answer["revision"].as_u64(),
+            revision: answer.revision,
         });
         self.send(reply).await
     }
@@ -563,16 +380,50 @@ impl Executor {
     }
 }
 
+/// Exercise the actual executor log transport without opening a database.
+struct ProbeSink(tokio::sync::mpsc::Sender<String>);
+
+#[async_trait::async_trait]
+impl LogSink for ProbeSink {
+    async fn store(&self, batch: &LogBatch) -> Result<()> {
+        if batch
+            .entries
+            .iter()
+            .any(|entry| entry["message"] == "Finished")
+        {
+            self.0
+                .try_send(batch.attempt_id.clone())
+                .map_err(Error::other)?;
+        }
+        Ok(())
+    }
+}
+
 pub async fn probe() -> Result<()> {
     let cat: Value = serde_json::from_reader(std::io::stdin())?;
-    let init = json!({"probe":true,"session":"00000000-0000-4000-8000-000000000001","workflow":"00000000-0000-4000-8000-000000000002","async_io":"00000000-0000-4000-8000-000000000003","catalog":cat});
-    let j = json!({"token":{"namespace":"cloud","tenant_id":"project-1","run_id":init["session"],"command_id":init["workflow"],"attempt_id":init["async_io"],"step_id":"","epoch":1},"handler":"cloud.prepare_snapshot.v1","input":{"volume_id":"vol-17"},"base":1,"history":[{"seq":1,"event":"WorkflowStarted"}]});
+    let init = Session {
+        session: "00000000-0000-4000-8000-000000000001".into(),
+        catalog: cat,
+    };
+    let attempt = "00000000-0000-4000-8000-000000000003";
+    let j: Claim = serde_json::from_value(
+        json!({"session":init.session,"budget_ms":30000,"token":{"namespace":"cloud","tenant_id":"project-1","run_id":init.session,"command_id":"00000000-0000-4000-8000-000000000002","attempt_id":attempt,"step_id":"","epoch":1},"handler":"cloud.prepare_snapshot.v1","input":{"volume_id":"vol-17"},"base":1,"history":[{"seq":1,"event":"WorkflowStarted"}]}),
+    )?;
     timeout(Duration::from_secs(8), async {
-        let mut wf = Executor::start("workflow", &init).await?;
-        let mut io = Executor::start("async_io", &init).await?;
-        println!("{}", wf.run(&j).await?);
-        wf.ack(&j, &json!({"status":"COMMITTED","revision":2}))
-            .await?;
+        let (tx, mut received) = tokio::sync::mpsc::channel(1);
+        let mut wf =
+            Executor::start("workflow", &init, Some(Arc::new(ProbeSink(tx))), true).await?;
+        let mut io = Executor::start("async_io", &init, None, true).await?;
+        println!("{}", wf.run(&j, None).await?);
+        wf.ack(
+            &j,
+            &Ack {
+                status: FinishStatus::Committed,
+                revision: Some(2),
+            },
+        )
+        .await?;
+        check(received.recv().await.as_deref() == Some(attempt))?;
         wf.stop().await?;
         io.stop().await
     })

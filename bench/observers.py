@@ -33,13 +33,18 @@ def panel(lab: Lab) -> None:
     digest = hashlib.sha256((dist / "bundle.json").read_bytes()).hexdigest()
     install(dist, root, digest)
     perms = ["clusters.read", "runs.read", "catalog.read"]
-    lab.db.execute(
-        "insert into grants values('viewer','demo','cloud','test',%s,'{}')",
-        (perms,),
+    lab.env["QUEUECUMBER_API_KEYS"] = json.dumps(
+        [
+            {
+                "name": "viewer",
+                "key": secrets.token_urlsafe(32),
+                "role": "read",
+                "scopes": [{"cluster": "demo", "namespace": "cloud", "tenant": "test"}],
+            },
+        ],
     )
-    lab.env["QC_AUTH"] = lab.env["QUEUECUMBER_LISTEN_DSN"]
     lab.env["QUEUECUMBER_CLUSTERS"] = json.dumps(
-        {"demo": {"dsn_env": "QC_AUTH", "permissions": perms}},
+        {"demo": {"dsn_env": "QUEUECUMBER_LISTEN_DSN", "permissions": perms}},
     )
     name = lab.name + "-ui"
     lab.cmd(
@@ -56,9 +61,11 @@ def panel(lab: Lab) -> None:
         "-p",
         "127.0.0.1::8180",
         "-e",
-        "QC_AUTH",
+        "QUEUECUMBER_LISTEN_DSN",
         "-e",
         "QUEUECUMBER_CLUSTERS",
+        "-e",
+        "QUEUECUMBER_API_KEYS",
         "-e",
         "QUEUECUMBER_APP",
         "-e",
@@ -96,13 +103,7 @@ def observe(lab: Lab, n: int) -> None:
     """Measure commit visibility in isolated browser contexts."""
     run = lab.start("watch", workflow="cloud.observe.v1")
     wait(lambda: lab.one("select status from runs where run_id=%s", run) == "WAITING")
-    codes = [secrets.token_urlsafe(32) for _ in range(n)]
-    for code in codes:
-        lab.db.execute(
-            "insert into login_codes(digest,subject) "
-            "values(sha256(convert_to(%s,'UTF8')),'viewer')",
-            (code,),
-        )
+    codes = [json.loads(lab.env["QUEUECUMBER_API_KEYS"])[0]["key"]] * n
     proc = subprocess.Popen(
         ["node", "ui/tests/observe.mjs"],
         text=True,

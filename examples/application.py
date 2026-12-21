@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from queuecumber import App, Client
-from queuecumber.backends.postgresql import PostgreSQLBackend
 from queuecumber.settings import JournalSettings
 
 if TYPE_CHECKING:
@@ -27,6 +26,6 @@ async def client() -> AsyncGenerator[Client]:
     )
     engine = create_async_engine(url)
     try:
-        yield Client(app, "cloud", "shop", backend=PostgreSQLBackend(engine))
+        yield Client(app, "cloud", "shop", engine)
     finally:
         await engine.dispose()

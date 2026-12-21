@@ -8,6 +8,7 @@ info:
     Successful writes return only after commit.
 security:
   - session: []
+  - bearer: []
 paths:
   /api/v1/clusters/{cluster_id}/workflows:
     parameters:
@@ -456,13 +457,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: []
+              required: [token]
               properties:
                 token:
                   $ref: '#/components/schemas/Name'
               additionalProperties: false
             example:
-              token: one-time-example
+              token: example-api-key-not-for-production
     get:
       operationId: sessionStatus
       parameters: []
@@ -475,8 +476,7 @@ paths:
                 type: object
                 required:
                 - subject
-                - csrf
-                - expires_at
+                - scopes
                 properties:
                   subject:
                     $ref: '#/components/schemas/Name'
@@ -496,6 +496,7 @@ paths:
                         permissions: { type: array, items: { type: string } }
               example:
                 subject: operator
+                scopes: []
                 csrf: example
                 expires_at: '2026-01-02T00:00:00Z'
         default:
@@ -513,15 +514,15 @@ paths:
               schema:
                 type: object
                 required:
-                - revoked
+                - signed_out
                 properties:
-                  revoked:
+                  signed_out:
                     type: boolean
               example:
-                revoked: true
+                signed_out: true
         default:
           $ref: '#/components/responses/Error'
-      x-permission: session.revoke
+      x-permission: session.logout
   /api/v1/clusters:
     get:
       operationId: listClusters
@@ -1321,6 +1322,9 @@ paths:
 
 components:
   securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
     session:
       type: apiKey
       in: cookie
@@ -1330,10 +1334,10 @@ components:
     Namespace: { name: namespace, in: query, required: true, schema: { $ref: '#/components/schemas/Name' } }
     Tenant: { name: tenant_id, in: query, required: true, schema: { $ref: '#/components/schemas/Name' } }
     Run: { name: run_id, in: path, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
-    Cursor: { name: cursor, in: query, schema: { type: string, minLength: 1, maxLength: 2048 } }
+    Cursor: { name: cursor, in: query, schema: { type: string, pattern: '^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]{43}$', maxLength: 2048 } }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     Key: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
-    Csrf: { name: X-CSRF-Token, in: header, required: true, schema: { type: string, minLength: 1 } }
+    Csrf: { name: X-CSRF-Token, in: header, description: Required for cookie-authenticated writes, required: false, schema: { type: string, minLength: 1 } }
   requestBodies:
     Reason:
       required: true

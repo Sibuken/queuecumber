@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Queuecumber contributors
 
-"""Private databases for two execution clusters and an independent identity store."""
+"""Private databases for two execution clusters."""
 
 from tests.support.compose import command, compose, dc, project, reports, test
 
@@ -15,7 +15,6 @@ try:
         "--no-build",
         "db",
         "west",
-        "identity",
         "pool",
         "test",
         "cloud",

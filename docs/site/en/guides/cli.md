@@ -8,16 +8,9 @@ Check the [order endpoint](../integrations/fastapi.md). If delivery is pending, 
 
 ## 2. Connect to the management API
 
-Install the [worker binary](../deployment/host.md). The same executable supplies the CLI. Local migration, outbox and worker commands use environment variables. Remote inspection needs a management API, a configured cluster and a login code. The label tutorial leaves the management API off.
+Install the [worker binary](../deployment/host.md) for its CLI. Follow [access setup](../deployment/access.md) to start the management API and issue a key for `demo/cloud/shop`. The label tutorial leaves the API off.
 
-For a local management process, configure `QC_AUTH`, `QUEUECUMBER_APP` and the journal connection. A database administrator must grant the operator access to `demo/cloud/shop`. The cluster permission list limits what user grants can authorize. Start a read-only example in its own terminal.
-
-```bash
-export QUEUECUMBER_CLUSTERS='{"demo":{"dsn_env":"QUEUECUMBER_LISTEN_DSN","permissions":["clusters.read","runs.read"]}}'
-queuecumber ui
-```
-
-In the client terminal set `QUEUECUMBER_API` to the origin, for example `http://127.0.0.1:8170`. Use HTTPS for a remote origin. Run each command separately and supply a fresh one-time code on standard input.
+Set `QUEUECUMBER_API` to the server origin, for example `http://127.0.0.1:8170`. Use HTTPS for a remote origin. Supply the same API key on standard input for each command.
 
 ```bash
 queuecumber run get "$RUN_ID" --cluster demo --namespace cloud --tenant shop --token-stdin --json

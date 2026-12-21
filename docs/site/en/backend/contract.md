@@ -10,8 +10,7 @@ Save this as `test_client.py`. Install `pytest` alongside the base SDK and run `
 import asyncio
 from unittest.mock import create_autospec
 
-from queuecumber import App, Client
-from queuecumber.backends import Backend, RunKey
+from queuecumber import App, Backend, Client, RunKey
 
 app = App("cloud")
 
@@ -43,7 +42,7 @@ The returned ID and status come from the test double. The workflow body never ru
 
 ## Backend contract
 
-Implement these asynchronous methods when writing a reusable test backend. `RunKey` contains `namespace`, `tenant` and `run_id`. Apply all three fields to each scoped read.
+`Backend` is a Python protocol. Implement its asynchronous methods without inheriting from a base class. `RunKey` contains `namespace`, `tenant` and `run_id`. Apply all three fields to each scoped read.
 
 | Method | Responsibility |
 | --- | --- |
@@ -53,4 +52,37 @@ Implement these asynchronous methods when writing a reusable test backend. `RunK
 | `child_summary(key)` | Count child runs by status. |
 | `failed_children(key)` | Return failed and timed-out child IDs so the client can check rerun permissions. |
 
+The `queuecumber.backend.ClientCommand` type lists every operation accepted by `execute`. Scope all seven commands to the supplied namespace and tenant. Only `start` currently accepts a caller-owned session.
+
+| Command | Return value | Required behavior |
+| --- | --- | --- |
+| `start` | Run ID | Preserve the first ID across identical retries. Reject conflicts under an active key. |
+| `signal` | Sequence number | Deduplicate the signal ID and validate its schema. |
+| `cancel` | Boolean | Request cancellation within the run's scope. |
+| `resume` | Boolean | Check the compensation step, decision ID and expected revision. |
+| `rerun` | New run ID | Keep the source history and honor the failed-child filter. |
+| `schedule` | Boolean | Apply the validated schedule for this tenant. |
+| `pause_schedule` | Boolean | Change future admission for the named schedule. |
+
 Use `client.backend` to access the configured implementation. `client.engine` is available only when that implementation exposes an engine. A custom client backend does not change the worker's storage protocol.
+
+## Worker backend
+
+The worker uses a separate Rust interface. `QUEUECUMBER_BACKEND=postgresql` selects the built-in adapter. An unknown value stops startup. A [Redis pool in an activity](../integrations/redis.md) is independent of the journal.
+
+The `queuecumber-core` crate defines the storage contracts. The `queuecumber-postgres` crate implements them. The binary selects adapters in `crates/queuecumber/src/backend.rs`.
+
+| Contract | Guarantee |
+| --- | --- |
+| `Journal` | Claim work atomically, fence stale attempts, renew leases and record each completion once. Scan after a subscription or reconnect because a wakeup can be lost. |
+| `IntentSource` and `StartTarget` | Lease a committed request, start it with a stable key and acknowledge the same lease. The source and destination may use different databases. |
+| `ReadModel` | Read a permitted view within the authorized cluster, namespace and tenant scope. |
+| `ClusterCache` | Share the latest per-user snapshot and cluster sync time across API replicas. The gateway handles authentication. |
+| `Management` | Read a consistent page and return the next position for the gateway to sign. Commit each command together with its audit record and replay data. |
+| `Notifications` | Lease a delivery and record its outcome only for that attempt. |
+| `Demand` | Refresh the observer lease and check for work that needs a worker. |
+| `LogSink` | Save bounded log snapshots outside the workflow commit path. |
+
+A new storage adapter must provide the same atomic operations and failure behavior. Test competing claims, lost replies, expired leases, reconnects and duplicate deliveries. An application transaction stays with its Python client. Use the [outbox](outbox.md) to cross database boundaries.
+
+[Add a storage backend](add.md) shows how to replace the journal, run a worker without PostgreSQL and plan the Redis adapter.

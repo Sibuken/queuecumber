@@ -17,7 +17,8 @@ from uuid import uuid4
 import psycopg
 import pytest
 
-from queuecumber.diagnostics import buffer, context, log
+from queuecumber import diagnostics
+from queuecumber.diagnostics import context, log
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -56,7 +57,10 @@ def wait[T](fn: Callable[[], T | None]) -> T:
     pytest.fail("deadline")
 
 
-def test_ac601_context() -> None:
+def test_ac601_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[dict] = []
+    monkeypatch.setattr(diagnostics, "_emit", events.append)
+
     async def work(tag: str) -> None:
         with context(tag, tag, "task", "step"):
             for i in range(1000):
@@ -69,11 +73,10 @@ def test_ac601_context() -> None:
         await asyncio.gather(work("a"), work("b"))
 
     asyncio.run(both())
+    assert len(events) == 2004
     for tag in "ab":
-        rows, gaps = buffer(tag)
-        assert gaps
-        assert 0 < len(rows) <= 500
-        assert len(json.dumps(rows).encode()) <= 262144
+        rows = [e for e in events if e["attempt_id"] == tag and "message" in e]
+        assert len(rows) == 1001
         assert rows[-1]["message"] == tag + "-thread"
         assert all(
             r["message"].startswith(tag + "-") and "do-not-log" not in r["message"]
@@ -140,6 +143,7 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
                 ).fetchone(),
             )
             assert row[0]
+            assert row[1] > 0
             assert row[1] <= 500
             assert row[2] <= 262144
             sink.shutdown()
@@ -167,7 +171,14 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
                 "log_drops",
             ]:
                 assert "queuecumber_" + name in metrics
-            assert "do-not-log" not in (tmp_path / "out").read_text()
+            stdout = (tmp_path / "out").read_text()
+            assert "do-not-log" not in stdout
+            assert "[redacted]" in stdout
+            assert any(
+                json.loads(line).get("run_id") == r
+                for line in stdout.splitlines()
+                if line.startswith("{") and line.endswith("}")
+            )
         finally:
             p.terminate()
             p.wait(timeout=12)

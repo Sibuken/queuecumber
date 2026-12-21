@@ -151,3 +151,14 @@ async def test_schedule_examples(
         2,
         "PARALLEL",
     )
+
+
+def test_add_backend_guide() -> None:
+    module = load_guide("backend/add")
+    assert module.ship.definition["pool"] == "workflow"
+    guide = (ROOT / "backend/add.md").read_text()
+    fixture = Path("crates/queuecumber-core/tests/one_order.rs").read_text()
+    assert f'const HANDLER: &str = "{module.ship.name}";' in fixture
+    assert "queuecumber_one_order::OneOrder" in guide
+    assert "--no-default-features --features one-order" in guide
+    assert "QC_BACKEND_LAB=redis make test-backends" in guide

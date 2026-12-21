@@ -1,0 +1,135 @@
+use queuecumber_core::{LogBatch, LogSink};
+use serde_json::Value;
+use std::{collections::VecDeque, sync::Mutex, time::Duration};
+use tokio::time::timeout;
+
+const ATTEMPTS: usize = 32;
+const ENTRIES: usize = 500;
+const BYTES: usize = 256 * 1024;
+
+#[derive(Default)]
+struct Attempt {
+    id: String,
+    entries: VecDeque<(Value, usize)>,
+    bytes: usize,
+    incomplete: bool,
+    dirty: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Buffers(VecDeque<Attempt>);
+
+impl Buffers {
+    pub(super) fn record(&mut self, id: &str, row: Option<Value>, gap: bool) {
+        let index = self.0.iter().position(|a| a.id == id);
+        let mut a = index
+            .and_then(|i| self.0.remove(i))
+            .unwrap_or_else(|| Attempt {
+                id: id.into(),
+                ..Default::default()
+            });
+        a.dirty = true;
+        a.incomplete |= gap;
+        if let Some(row) = row {
+            // JSONB text adds a space after each colon and comma in our flat row.
+            // Count the array delimiters or the separator as another two bytes.
+            let size = row.to_string().len() + 2 * row.as_object().map_or(0, |v| v.len()) + 2;
+            a.bytes += size;
+            a.entries.push_back((row, size));
+            while a.entries.len() > ENTRIES || a.bytes > BYTES {
+                a.bytes -= a.entries.pop_front().unwrap().1;
+                a.incomplete = true;
+            }
+        }
+        self.0.push_back(a);
+        if self.0.len() > ATTEMPTS {
+            self.0.pop_front();
+        }
+    }
+
+    fn pending(&mut self) -> Vec<LogBatch> {
+        self.0
+            .iter_mut()
+            .filter(|a| a.dirty)
+            .map(|a| {
+                a.dirty = false;
+                LogBatch {
+                    attempt_id: a.id.clone(),
+                    entries: a.entries.iter().map(|(row, _)| row.clone()).collect(),
+                    incomplete: a.incomplete,
+                }
+            })
+            .collect()
+    }
+}
+
+pub(super) async fn flush(buffers: &Mutex<Buffers>, sink: &dyn LogSink) {
+    // No lock across I/O. A concurrent append dirties the next snapshot.
+    let pending = buffers.lock().unwrap().pending();
+    for batch in pending {
+        if !matches!(
+            timeout(Duration::from_secs(3), sink.store(&batch)).await,
+            Ok(Ok(()))
+        ) && let Some(a) = buffers
+            .lock()
+            .unwrap()
+            .0
+            .iter_mut()
+            .find(|a| a.id == batch.attempt_id)
+        {
+            a.incomplete = true;
+            a.dirty = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::{Error, Result};
+
+    #[test]
+    fn ac601_caps_each_attempt_by_count_and_postgres_text_size() {
+        let mut buffers = Buffers::default();
+        for n in 0..1000 {
+            buffers.record("a", Some(json!({"n":n})), false);
+            buffers.record("b", Some(json!({"n":n,"message":"🍏".repeat(512)})), false);
+        }
+        let batches = buffers.pending();
+        assert_eq!(batches[0].entries.len(), ENTRIES);
+        assert!(batches[1].entries.len() < ENTRIES);
+        for b in batches {
+            assert!(b.incomplete);
+            assert_eq!(b.entries.last().unwrap()["n"], 999);
+            assert!(serde_json::to_vec(&b.entries).unwrap().len() + 4 * b.entries.len() <= BYTES);
+        }
+        assert!(buffers.pending().is_empty());
+        for id in 0..50 {
+            buffers.record(&id.to_string(), None, true);
+        }
+        assert_eq!(buffers.pending().len(), ATTEMPTS);
+    }
+
+    struct Busy;
+    #[async_trait::async_trait]
+    impl LogSink for Busy {
+        async fn store(&self, _: &LogBatch) -> Result<()> {
+            Err(Error::other("busy"))
+        }
+    }
+    #[tokio::test]
+    async fn ac601_failed_snapshot_is_retried_with_new_entries_and_gap() {
+        let buffers = Mutex::new(Buffers::default());
+        buffers
+            .lock()
+            .unwrap()
+            .record("a", Some(json!({"n":1})), false);
+        flush(&buffers, &Busy).await;
+        let mut b = buffers.lock().unwrap();
+        b.record("a", Some(json!({"n":2})), false);
+        let batch = b.pending().pop().unwrap();
+        assert!(batch.incomplete);
+        assert_eq!(batch.entries.len(), 2);
+    }
+}

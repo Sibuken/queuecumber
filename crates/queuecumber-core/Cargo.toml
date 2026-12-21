@@ -1,0 +1,14 @@
+[package]
+name = "queuecumber-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+async-trait.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

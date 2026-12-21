@@ -1,3 +1,11 @@
 [workspace]
-members = ["crates/queuecumber"]
+members = ["crates/queuecumber", "crates/queuecumber-core", "crates/queuecumber-postgres"]
 resolver = "3"
+
+[workspace.dependencies]
+async-trait = "0.1"
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+serde = { version = "1", features = ["derive"] }
+queuecumber-core = { path = "crates/queuecumber-core" }
+queuecumber-postgres = { path = "crates/queuecumber-postgres" }

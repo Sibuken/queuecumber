@@ -12,13 +12,13 @@ queuecumber --version
 ```
 
 ```sql
-SELECT version_num FROM queuecumber.alembic_version;
+SELECT version, name, checksum FROM queuecumber.schema_migrations ORDER BY version;
 SELECT version FROM queuecumber.schema_version;
 SELECT namespace, worker_group, generation, build
 FROM queuecumber.deployments;
 ```
 
-Alembic отслеживает ревизии схемы. Воркер проверяет протокол хранилища. Активное развёртывание выбирает сборку для новой работы. Сравните все три значения до и после переключения.
+Refinery отслеживает ревизии схемы. Воркер проверяет протокол хранилища. Активное развёртывание выбирает сборку для новой работы. Сравните все три значения до и после переключения.
 
 ## Проведите пробное обновление на копии
 

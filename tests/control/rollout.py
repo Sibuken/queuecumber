@@ -10,26 +10,22 @@ import subprocess
 import sys
 import time
 
-import psycopg
-
 
 def main() -> None:
     """Run the checks for this test environment."""
-    dsn = os.environ["QUEUECUMBER_LISTEN_DSN"]
     permissions = ["workers.drain", "deployments.activate"]
     token = secrets.token_urlsafe(32)
-    with psycopg.connect(dsn) as db:
-        db.execute(
-            "insert into queuecumber.grants values('rollout','local','cloud',"
-            "'',%s,'{}') on conflict do nothing",
-            (permissions,),
-        )
-        db.execute(
-            "insert into queuecumber.login_codes(digest,subject) "
-            "values(sha256(convert_to(%s,'UTF8')),'rollout')",
-            (token,),
-        )
-    config = {"local": {"dsn_env": "QC_AUTH", "permissions": permissions}}
+    access = [
+        {
+            "name": "rollout",
+            "role": "operator",
+            "key": token,
+            "scopes": [{"cluster": "local", "namespace": "cloud", "tenant": ""}],
+        },
+    ]
+    config = {
+        "local": {"dsn_env": "QUEUECUMBER_LISTEN_DSN", "permissions": permissions},
+    }
     args = sys.argv[1:3]
     opts = dict(zip(sys.argv[3::2], sys.argv[4::2], strict=True))
     args += [
@@ -51,7 +47,11 @@ def main() -> None:
         args += ["--build-id", opts["--build"]]
     p = subprocess.Popen(
         ["queuecumber", "ui"],
-        env=os.environ | {"QUEUECUMBER_CLUSTERS": json.dumps(config), "QC_AUTH": dsn},
+        env=os.environ
+        | {
+            "QUEUECUMBER_CLUSTERS": json.dumps(config),
+            "QUEUECUMBER_API_KEYS": json.dumps(access),
+        },
     )
     try:
         for _ in range(100):

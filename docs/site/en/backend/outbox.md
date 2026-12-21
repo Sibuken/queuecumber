@@ -8,14 +8,14 @@ For a single database, including [separate schemas](../guides/databases.md), use
 
 ## 1. Install the application table
 
-[Migrate the journal](migrations.md) with the workflow handlers registered. In a separate shell, set `QUEUECUMBER_OUTBOX_DSN` to the application database with migration privileges. Run the following commands with the PostgreSQL extra installed.
+[Migrate the journal](migrations.md) with the workflow handlers registered. In a separate shell, set `QUEUECUMBER_OUTBOX_DSN` to the application database with migration privileges. Both commands run directly in the Rust binary.
 
 ```bash
 queuecumber outbox migrate
 queuecumber outbox status
 ```
 
-The installer uses Alembic operations to create `qc_starts` and the partial index `qc_starts_due`. It leaves the application's Alembic history alone. You can also use `python -m queuecumber.outbox migrate`. To check the schema chosen by the connection, run the following query with each outbox role.
+The Rust installer creates `qc_starts` and the partial index `qc_starts_due`. It leaves the application's Alembic history alone. To check the schema chosen by the connection, run the following query with each outbox role.
 
 ```sql
 SELECT current_database(), current_schema(), current_schemas(false);
@@ -37,24 +37,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from examples.application import app
 from examples.fastapi_sqlalchemy.storage import orders
 from examples.fastapi_sqlalchemy.workflows import Parcel, fulfill
-from queuecumber import Client
-from queuecumber.outbox import enqueue
+from queuecumber.outbox import Outbox
+
+outbox = Outbox(app, "cloud", "shop")
 
 
 async def accept(engine, order_id: str, units: int) -> None:
-    client = Client(app, "cloud", "shop", engine)
     async with AsyncSession(engine) as session, session.begin():
         await session.execute(orders.insert().values(id=order_id, units=units))
-        await enqueue(
+        await outbox.enqueue(
             session,
-            client,
             fulfill,
             Parcel(order_id, units),
             key=f"pack-{order_id}",
         )
 ```
 
-`enqueue` requires an active transaction and a nonempty key. It uses the client to validate the input and prepare a request, then writes through the supplied session. Rolling back removes both writes. The client in this example is bound to the business engine for request preparation only. Use a [journal client](client.md) for run status and results.
+`Outbox` needs the registry and scope only. The API can run without journal credentials. `enqueue` checks the input, permissions and nonempty key, writes through the active session and returns an `OutboxStart`. Rolling back removes both writes. Repeating an identical request returns the original intent. Changing its payload under the same key raises `ValueError`.
+
+For one order, use `await outbox.get(session, fulfill, key=f"pack-{order_id}")`. It refreshes the delivery record or returns `None` if no matching request exists. Once the relay fills `accepted`, use a [journal client](client.md) to read the workflow result.
 
 ### Query delivery status with SQLAlchemy
 
@@ -91,6 +92,8 @@ queuecumber outbox relay --watch
 ```
 
 Without `--watch` the command handles a batch of up to 32 requests. Check `queuecumber outbox status` from another terminal with just the application connection. On an empty outbox expect zero for `pending`, `review` and `lag_seconds`.
+
+The Rust relay delivers one request at a time by default. Set `QUEUECUMBER_RELAY_CONCURRENCY=4` to allow four in flight. Budget up to four connections to each database per relay process. Concurrent deliveries can complete out of order. The relay releases the source transaction before contacting the journal. If the acknowledgement is lost, it resubmits the same key after the lease expires.
 
 ## 4. Check delivery
 

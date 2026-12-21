@@ -2,16 +2,27 @@
 
 """AC-502. Read-only diagnostics under real contention in PostgreSQL 15."""
 
+import shutil
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from queuecumber.backends.postgresql.sql import script
 from tests.support.postgres import call, connect
 
 if TYPE_CHECKING:
     import psycopg
+
+
+def diagnostic(name: str) -> str:
+    """Read the SQL embedded in the installed binary."""
+    binary = shutil.which("queuecumber")
+    assert binary
+    return subprocess.check_output(  # noqa: S603 - Installed binary, fixed names.
+        [binary, "db", "sql", name],
+        text=True,
+    )
 
 
 def submit(c: psycopg.Connection) -> str:
@@ -29,7 +40,7 @@ def submit(c: psycopg.Connection) -> str:
 
 
 def test_ac502_database_wait() -> None:
-    query = script("queue-locks")
+    query = diagnostic("queue-locks")
     with (
         connect() as holder,
         connect() as waiter,
@@ -58,7 +69,7 @@ def test_ac502_database_wait() -> None:
 
 
 def test_ac502_admission_waits() -> None:
-    query = script("queue-waits")
+    query = diagnostic("queue-waits")
     with connect() as c:
         holder, waiter = submit(c), submit(c)
         try:

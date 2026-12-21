@@ -2,6 +2,8 @@
 
 A single order can have several attempts. Use `run_id` to find the order's history, `attempt_id` to filter its log entries and `trace_id` to open a trace for one attempt. A retry gets a new trace and can link to the previous attempt.
 
+The Python executor redacts messages and attaches attempt metadata. Separate channels carry log batches and spans to the Rust worker. It writes logs to the journal and sends spans to the collector. Keep the worker binary and Python executor on matching versions.
+
 ## 1. Add a message inside an activity
 
 In the [label tutorial](../tutorial/first-workflow.md), replace the existing `label` definition in `examples/labels.py` with this one. Keep the existing `app` and workflow. Rebuild the worker image if the module is bundled with it.
@@ -55,7 +57,7 @@ Submit a fresh order. Reusing the key of a completed order can return its result
 
 1. Find `Packing label prepared` in the worker output and copy its `run_id`, `attempt_id` and `trace_id`.
 2. In the collector output find an `activity` span for that trace. The worker also emits `activation` spans for visits to workflow code. Each attempt's trace ID is its UUID without hyphens.
-3. With the [management API configured](../guides/cli.md), set `RUN_ID` and `ATTEMPT_ID` and supply a fresh login code for each command.
+3. With the [management API configured](../guides/cli.md), set `RUN_ID` and `ATTEMPT_ID` and supply an API key for each command.
 
 ```bash
 queuecumber run graph "$RUN_ID" --cluster demo --namespace cloud \

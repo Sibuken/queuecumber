@@ -45,6 +45,10 @@ subprocess.run(
     capture_output=True,
 )
 source = Path("ui/dist")
-install(source, root, hashlib.sha256((source / "bundle.json").read_bytes()).hexdigest())
-subprocess.run([*command, "revoke"], check=True)
+install(
+    source,
+    root,
+    hashlib.sha256((source / "bundle.json").read_bytes()).hexdigest(),
+    critical=True,
+)
 assert before == subprocess.check_output([*command, "identity"])

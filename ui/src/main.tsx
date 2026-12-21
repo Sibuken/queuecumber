@@ -76,12 +76,12 @@ function App() {
       await request(sessionPath, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(token ? { token } : {}),
+        body: JSON.stringify({ token }),
       });
       fail("");
       await load();
     } catch {
-      fail("Invalid or expired code");
+      fail("Invalid API key");
     }
   }
   return (
@@ -109,8 +109,13 @@ function App() {
               <Brand />
               <h1>Sign in to the dashboard</h1>
               <label>
-                One-time code
-                <input name="code" type="password" autoComplete="off" />
+                API key
+                <input
+                  name="code"
+                  required
+                  type="password"
+                  autoComplete="off"
+                />
               </label>
               <button className={s.primary}>Sign in</button>
               {error && <p role="alert">{error}</p>}
@@ -329,8 +334,7 @@ function Workspace({
                 <h1>{run ? "Run details" : pages[page]}</h1>
               </div>
               <div className={s.sync} data-off={stale}>
-                {stale ? "Offline · actions disabled" : "Online"} ·{" "}
-                {date(sync)}
+                {stale ? "Offline · actions disabled" : "Online"} · {date(sync)}
               </div>
             </div>
             {notice && <p role="status">{notice}</p>}
@@ -454,7 +458,8 @@ function Runs({
               <summary>Period</summary>
               <div>
                 <label>
-                  From<input name="since" type="datetime-local" />
+                  From
+                  <input name="since" type="datetime-local" />
                 </label>
                 <label>
                   Until
@@ -582,7 +587,8 @@ function Card({ id }: { id: string }) {
             <code>{id}</code>
             <p>
               Revision {r.revision} · {r.queue} · {date(r.started_at)}{" "}
-              {r.wait_reason} {r.next_wake_at && " until " + date(r.next_wake_at)}
+              {r.wait_reason}{" "}
+              {r.next_wake_at && " until " + date(r.next_wake_at)}
             </p>
             {r.parent_run_id && (
               <button onClick={() => nav.open(r.parent_run_id!)}>

@@ -1,9 +1,16 @@
+mod backend;
+mod catalog;
+mod cli;
 mod control;
 mod executor;
 mod health;
+mod notifications;
 mod panel;
-mod postgres;
+mod relay;
+mod replay;
 mod runtime;
+mod telemetry;
+mod watcher;
 mod wire;
 
 #[tokio::main(flavor = "current_thread")]
@@ -16,7 +23,9 @@ async fn main() -> std::io::Result<()> {
         }
         "probe" => executor::probe().await,
         "codec" => wire::codec(),
-        "db migrate" => runtime::migrate().await,
+        "catalog export" => python_module("queuecumber._runtime.catalog", &["export".into()]),
+        "db migrate" => backend::migrate(false).await,
+        "db migrate --schema-only" => backend::migrate(true).await,
         "ui" => control::serve().await,
         "worker start" => {
             if std::env::var("QUEUECUMBER_EMBED_UI").as_deref() == Ok("1") {
@@ -26,15 +35,25 @@ async fn main() -> std::io::Result<()> {
                     }
                 });
             }
-            runtime::worker().await
+            runtime::worker(backend::configured()?.worker()?).await
         }
         _ if matches!(args.as_slice(), [db, sql, ..] if db == "db" && sql == "sql") => {
-            python_module("queuecumber.backends.postgresql.sql", &args[2..])
+            backend::configured()?.script(&args[2..])
         }
         _ if args.first().is_some_and(|arg| arg == "outbox") => {
-            python_module("queuecumber.outbox", &args[1..])
+            let result = if args.len() == 2 && args[1] == "migrate" {
+                backend::source()?.install_outbox().await
+            } else {
+                relay::command(&args[1..]).await
+            };
+            result.inspect_err(|_| {
+                eprintln!(
+                    "Outbox command failed. Check database roles, separate DSNs and migrations."
+                );
+            })
         }
-        _ if args.len() >= 2 => control::command(&args).await,
+        _ if args.first().is_some_and(|v| v == "watch") => watcher::command(&args[1..]).await,
+        _ if args.len() >= 2 => cli::command(&args).await,
         _ => Err(std::io::Error::other("invalid command")),
     }
 }

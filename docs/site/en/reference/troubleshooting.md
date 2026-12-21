@@ -5,8 +5,8 @@ Capture the run ID, build, queue and last committed event before restarting anyt
 | Symptom | First check | Next action |
 | --- | --- | --- |
 | Local SDK returns a command | Did you call `activate` once? | Start a [durable worker](../tutorial/first-workflow.md) |
-| Missing SQLAlchemy, psycopg or Alembic | Check which Python environment runs the client or CLI | Install the [PostgreSQL extra](../backend/client.md) |
-| `unsupported schema` or incomplete journal | Check the journal database and the worker protocol separately from the Alembic revision | [Verify the migration](../backend/migrations.md) |
+| Missing SQLAlchemy or psycopg | Check which Python environment runs the client or CLI | Install the [PostgreSQL extra](../backend/client.md) |
+| `unsupported schema` or incomplete journal | Check the journal database and the worker protocol separately from the Refinery revision | [Verify the migration](../backend/migrations.md) |
 | `Outbox command failed` | Check role grants, the application DSN and whether it points at a journal | [Check the outbox schema](../backend/outbox.md) |
 | `registration conflict` | Compare the existing handler definition with the new catalog | Keep compatible registrations and give incompatible handlers distinct names. [Test replay](../guides/testing.md). |
 | `invalid pool capacity` or `slot limit` | Check pools actually present in the catalog and counts | [Size the worker](../deployment/scaling.md) |

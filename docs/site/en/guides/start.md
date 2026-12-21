@@ -27,7 +27,7 @@ Persist the returned ID. With a configured client, `handle = await client.get_ru
 
 ## Two databases
 
-Use [the transactional outbox](../backend/outbox.md) when orders and workflow history live in different databases. Insert the order and call `await enqueue(session, client, pack, order.code, key=f"pack-{order.code}")` inside the same order transaction. Return the order ID after commit. The relay records the run ID in `qc_starts.accepted` after delivery.
+Use [the transactional outbox](../backend/outbox.md) when orders and workflow history live in different databases. Create `outbox = Outbox(app, "cloud", "shop")` using `from queuecumber.outbox import Outbox`. Insert the order and call `await outbox.enqueue(session, pack, order.code, key=f"pack-{order.code}")` inside the same order transaction. Return the order ID after commit. The relay records the run ID in `qc_starts.accepted` after delivery.
 
 If the caller loses its response, check the existing order and its outbox row with the original key. A pending request can still be delivered. For a request in review, [reconcile both databases](restore.md) before resubmitting.
 

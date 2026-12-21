@@ -10,6 +10,7 @@ from tempfile import gettempdir
 from examples.lab.fakecloud import open_cloud
 from queuecumber import (
     ActivityContext,
+    ActivityError,
     App,
     RetryPolicy,
     UnknownEffect,
@@ -18,6 +19,7 @@ from queuecumber import (
 
 app = App("cloud")
 app.rate_policy("nova", rate=10, burst=3)
+app.rate_policy("export", rate=0.05)
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,24 @@ def sync_call(ctx: ActivityContext, x: str) -> str:
 async def limited(x: str) -> str:
     """Exercise dispatch limits for the selected key."""
     return await sync_call(await call(x))
+
+
+@app.activity(name="reserve_export", attempt_timeout=60)
+async def reserve_export(ctx: ActivityContext, project: str) -> str:
+    """Wait for a per-project export slot before submitting any work."""
+    try:
+        async with ctx.rate_limit("export", key=project):
+            return project
+    except TimeoutError as error:
+        # The provider has not been called, so the outcome is known.
+        msg = "EXPORT_SLOT_UNAVAILABLE"
+        raise ActivityError(msg) from error
+
+
+@app.workflow(name="export")
+async def export(project: str) -> str:
+    """Reserve capacity for an export."""
+    return await reserve_export(project)
 
 
 app.schedule("hourly", normal, "code", tenant="t", interval=3600)

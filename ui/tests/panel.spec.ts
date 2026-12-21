@@ -35,13 +35,22 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true }).first();
   const login = async () => {
-    await page
-      .getByLabel("One-time code")
-      .fill(process.env["QC_" + browser]!);
+    await page.getByLabel("API key").fill(process.env["QC_" + browser]!);
     await button("Sign in").click();
   };
   await page.goto("/");
   await login();
+  await expect(page.getByLabel("Scope")).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      JSON.stringify([localStorage, sessionStorage, document.cookie]),
+    ),
+  ).not.toContain(process.env["QC_" + browser]!);
+  const sessionCookie = (await page.context().cookies()).find(
+    (v) => v.name === "__Host-qc_session",
+  );
+  expect(sessionCookie?.httpOnly).toBe(true);
+  expect(sessionCookie?.secure).toBe(true);
   await page.getByLabel("Scope").selectOption("1");
   await expect(
     page.getByText("Cluster unavailable", { exact: true }),
@@ -61,10 +70,7 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   await page.screenshot({ path: out + "-light.png" });
   await button("Flat list").click();
   await page.reload();
-  await expect(button("Flat list")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await expect(button("Flat list")).toHaveAttribute("aria-pressed", "true");
   await button("Requests").click();
   await row.getByRole("button", { name: "Open" }).click();
   await expect(page.locator("canvas").first()).toBeVisible();
@@ -148,14 +154,15 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   await expect(page.getByRole("status").first()).toContainText("Run created");
   await button("Infrastructure").click();
   const queues = page.getByRole("table", { name: "Queue diagnostics" });
-  const delayed = queues
-    .getByRole("row")
-    .filter({ hasText: "Rate limit" });
+  const delayed = queues.getByRole("row").filter({ hasText: "Rate limit" });
   await expect(
     delayed.getByRole("cell", { name: "0 s", exact: true }),
   ).toBeVisible();
   await expect(delayed).toContainText("RATE");
-  await queues.screenshot({ animations: "disabled", path: out + "-queues.png" });
+  await queues.screenshot({
+    animations: "disabled",
+    path: out + "-queues.png",
+  });
   await expect(
     page.getByText("Generation", { exact: false }).first(),
   ).toBeVisible();
@@ -191,9 +198,7 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
       timeout: 12000,
     })
     .not.toBe(script);
-  await page
-    .getByLabel("One-time code")
-    .fill(process.env["QC_" + browser + "_next"]!);
+  await page.getByLabel("API key").fill(process.env["QC_" + browser]!);
   await button("Sign in").click();
   await button("Failed").click();
   await row.getByRole("button", { name: "Open" }).click();
@@ -201,7 +206,9 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   await button("Catalog").click();
   await expect(page.getByLabel("volume_id")).toBeVisible();
   await button("Sign out").click();
-  await expect(page.getByLabel("One-time code")).toBeVisible();
+  await expect(page.getByLabel("API key")).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("API key")).toBeVisible();
   writeFileSync(
     out + ".json",
     JSON.stringify({

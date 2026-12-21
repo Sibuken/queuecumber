@@ -19,8 +19,7 @@ from examples.fastapi_sqlalchemy.storage import (
     packing_slips,
 )
 from examples.fastapi_sqlalchemy.workflows import Parcel, fulfill
-from queuecumber import Client
-from queuecumber.outbox import OutboxStart, enqueue
+from queuecumber.outbox import Outbox, OutboxStart
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -41,7 +40,7 @@ async def lifespan(api: FastAPI) -> AsyncIterator[None]:
         async with engine.begin() as conn:
             await conn.run_sync(metadata.create_all)
         api.state.engine = engine
-        api.state.client = Client(app, "cloud", "shop", engine)
+        api.state.outbox = Outbox(app, "cloud", "shop")
         yield
     finally:
         await engine.dispose()
@@ -66,9 +65,8 @@ async def create(order: Order, request: Request) -> dict[str, str]:
             )
             if units != order.units:
                 raise HTTPException(409, "Order already exists with different units")
-        await enqueue(
+        await request.app.state.outbox.enqueue(
             session,
-            request.app.state.client,
             fulfill,
             Parcel(order.order_id, order.units),
             key=f"pack-{order.order_id}",

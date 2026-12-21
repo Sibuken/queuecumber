@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import re
+import secrets
 import tempfile
 from pathlib import Path
 
@@ -59,17 +60,10 @@ def install(source: Path, root: Path, expected: str, *, critical: bool = False) 
         pointer = Path(tmp) / "current"
         pointer.write_text(expected)
         if critical:
-            # Load optional dependencies only when requested.
-            import psycopg  # noqa: PLC0415
-
-            # Load optional dependencies only when requested.
-            from queuecumber.settings import IdentitySettings  # noqa: PLC0415
-
-            with psycopg.connect(IdentitySettings().dsn.get_secret_value()) as conn:
-                conn.execute("delete from queuecumber.sessions")
-                pointer.replace(root / "current")
-        else:
-            pointer.replace(root / "current")
+            epoch = Path(tmp) / "session-epoch"
+            epoch.write_text(secrets.token_hex(32))
+            epoch.replace(root / "session-epoch")
+        pointer.replace(root / "current")
 
 
 if __name__ == "__main__":
