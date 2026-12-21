@@ -101,7 +101,8 @@ impl Journal for Store {
         let state = self.state.lock().unwrap();
         Ok(state.lease.is_none() || state.result.is_some())
     }
-    async fn claim(&self, session: &str, pool: &str) -> Result<Option<Claim>> {
+    async fn claim(&self, session: &str, pool: &str, capacity: usize) -> Result<Vec<Claim>> {
+        assert!((1..=MAX_CLAIM_BATCH).contains(&capacity));
         let mut state = self.state.lock().unwrap();
         if session != SESSION
             || pool != "workflow"
@@ -109,7 +110,7 @@ impl Journal for Store {
             || state.result.is_some()
             || state.lease.is_some()
         {
-            return Ok(None);
+            return Ok(vec![]);
         }
         state.epoch += 1;
         let owner = Owner {
@@ -125,7 +126,7 @@ impl Journal for Store {
             },
         };
         state.lease = Some((owner.clone(), Instant::now() + self.lease_policy().duration));
-        Ok(Some(Claim {
+        Ok(vec![Claim {
             owner,
             base: 1,
             handler: HANDLER.into(),
@@ -137,7 +138,7 @@ impl Journal for Store {
             effect: None,
             number: None,
             reconcile: false,
-        }))
+        }])
     }
     async fn renew(&self, owner: &Owner) -> Result<bool> {
         let mut state = self.state.lock().unwrap();
@@ -194,8 +195,19 @@ mod tests {
     #[tokio::test]
     async fn ac801_reclaim_and_finish_once() {
         let store = Store::new(json!({"pool":"workflow"})).unwrap();
-        let old = store.claim(SESSION, "workflow").await.unwrap().unwrap();
-        assert!(store.claim(SESSION, "workflow").await.unwrap().is_none());
+        let old = store
+            .claim(SESSION, "workflow", 4)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(
+            store
+                .claim(SESSION, "workflow", 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert!(store.renew(&old.owner).await.unwrap());
         store.state.lock().unwrap().lease.as_mut().unwrap().1 = Instant::now();
         assert!(!store.renew(&old.owner).await.unwrap());
@@ -209,7 +221,12 @@ mod tests {
             slots: Default::default(),
         };
         store.scan(&worker, false, &[]).await.unwrap();
-        let job = store.claim(SESSION, "workflow").await.unwrap().unwrap();
+        let job = store
+            .claim(SESSION, "workflow", 4)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
         assert!(job.owner.token.epoch > old.owner.token.epoch);
         for (owner, base, value, status) in [
             (&old.owner, 1, "late", FinishStatus::Stale),
@@ -227,6 +244,12 @@ mod tests {
                 status
             );
         }
-        assert!(store.claim(SESSION, "workflow").await.unwrap().is_none());
+        assert!(
+            store
+                .claim(SESSION, "workflow", 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

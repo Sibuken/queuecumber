@@ -120,6 +120,9 @@ pub enum Permit {
     RetryAfter(Duration),
 }
 
+/// Maximum free executors filled by one admission transaction in one pool.
+pub const MAX_CLAIM_BATCH: usize = 4;
+
 #[async_trait]
 pub trait Journal: LogSink {
     /// The duration must match the expiry actually written by claim and renew.
@@ -131,8 +134,9 @@ pub trait Journal: LogSink {
     async fn drain(&self, session: &str, generation: u64) -> Result<()>;
     async fn drained(&self, session: &str) -> Result<bool>;
 
-    /// Fence the next eligible command. Never retry a claim with an unknown outcome.
-    async fn claim(&self, session: &str, pool: &str) -> Result<Option<Claim>>;
+    /// Fence up to `capacity` commands in dispatch order (1..=MAX_CLAIM_BATCH).
+    /// Return an empty vector on a miss. Never retry an unknown outcome.
+    async fn claim(&self, session: &str, pool: &str, capacity: usize) -> Result<Vec<Claim>>;
     async fn renew(&self, owner: &Owner) -> Result<bool>;
     /// Atomically persist the outcome and any next work. A lost reply can lead to
     /// another call with the same owner, revision and outcome.

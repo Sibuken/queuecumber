@@ -138,3 +138,7 @@ bench-postgres-burst:
 .PHONY: bench-postgres-scale
 bench-postgres-scale:
 	PYTHONPATH=python:. .venv/bin/python -m bench.postgres_burst --workers 2 4 8
+
+.PHONY: bench-capacity
+bench-capacity:
+	PYTHONPATH=python:. .venv/bin/python -m bench.capacity $(BENCH_ARGS)

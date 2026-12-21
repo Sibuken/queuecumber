@@ -86,7 +86,7 @@ For persistent workflows, install the PostgreSQL extra and [run a compatible Rus
 uv pip install 'queuecumber[postgres]'
 ```
 
-Queuecumber is in **alpha**. Read the [0.3.0 release notes](docs/releases/0.3.0.md) before upgrading. If you still run 0.1.0, start with the [journal migration guide](docs/releases/0.2.0.md).
+**Queuecumber 0.4.0 is an Alpha release.** It requires a fresh PostgreSQL journal. Keep existing runs on their original worker and journal. Read the [0.4.0 release notes](docs/releases/0.4.0.md) before switching.
 
 ## Build a workflow for your application
 

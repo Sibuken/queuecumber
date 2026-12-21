@@ -849,6 +849,12 @@ def test_ac504_mutation_during_snapshot() -> None:
         writer.execute("select pg_notify('qc_changes','')")
         writer.execute("""select emit(%s,'{"event":"Next"}')""", (run,))
         assert event(r)[1]["revision"] == change["revision"] + 1
+        # A concurrent writer owns the hint and may roll back. The open SSE
+        # stream must still converge without another commit or a reconnect.
+        with lock.transaction(force_rollback=True):
+            lock.execute("select pg_advisory_xact_lock(17439003)")
+            writer.execute("""select emit(%s,'{"event":"Coalesced"}')""", (run,))
+        assert event(r)[1]["revision"] == change["revision"] + 2
         r.close()
         conn.close()
         writer.execute("""select emit(%s,'{"event":"Disconnected"}')""", (run,))

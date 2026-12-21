@@ -20,7 +20,7 @@ python -m pip install 'queuecumber[postgres]'
 
 ### Match the SDK and the binary
 
-Use the Rust binary from the same revision as the SDK. It embeds the SQL migrations and owns the journal revision table. This development version requires a fresh journal. See the [installation guide](https://sibuken.github.io/queuecumber/en/backend/migrations.html).
+**Queuecumber 0.4.0 is an Alpha release.** Build the Rust binary from [v0.4.0](https://github.com/Sibuken/queuecumber/tree/v0.4.0). It embeds the SQL migrations and requires a fresh PostgreSQL journal. Keep existing runs on their original worker and journal. Read the [upgrade notes](https://github.com/Sibuken/queuecumber/releases/tag/v0.4.0) and the [installation guide](https://sibuken.github.io/queuecumber/en/backend/migrations.html).
 
 ## Define a workflow
 

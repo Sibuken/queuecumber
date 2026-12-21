@@ -62,7 +62,7 @@ impl Postgres {
 
     fn route(&self, op: Command) -> (&Pool, &'static str) {
         match op {
-            Command::Claim => (&self.scheduler, "claim"),
+            Command::Claim => (&self.scheduler, "claim_batch"),
             Command::Renew => (&self.renewals, "renew"),
             Command::Finish => (&self.tasks, "finish"),
             Command::Permit => (&self.tasks, "permit"),
@@ -193,9 +193,12 @@ impl Journal for Postgres {
                 .await?,
         )?)
     }
-    async fn claim(&self, session: &str, pool: &str) -> Result<Option<Claim>> {
+    async fn claim(&self, session: &str, pool: &str, capacity: usize) -> Result<Vec<Claim>> {
         let row = self
-            .apply(Command::Claim, &json!({"session":session,"pool":pool}))
+            .apply(
+                Command::Claim,
+                &json!({"session":session,"pool":pool,"capacity":capacity}),
+            )
             .await?;
         Ok(serde_json::from_value(row)?)
     }

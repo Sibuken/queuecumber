@@ -71,40 +71,23 @@ Both runs used FastAPI 0.165.2, CPython 3.14.11, SQLAlchemy 2.1.10, psycopg 3.3.
 
 ## How many Python processes should a worker use?
 
-The following scaling results come from Queuecumber 0.2.0. Repeat them on your deployed build before choosing a pool size.
-
-One Queuecumber container ran one Rust worker. Only the number of Python processes in the `async_io` pool changed. Both `workflow` and `isolated` kept one process. Each configuration started with fresh databases. We checked the registered slots and excluded 16 warmup orders. Only Queuecumber received orders in these series.
-
-Each row covers three bursts of 400 orders. All 9,600 orders received the expected price. In every configuration the number of distinct process IDs writing prices matched the pool size. Speedup is relative to one process at the same batch size.
+One Rust worker ran with four or eight Python processes in `async_io` on a local build with batched admission. The `workflow` and `isolated` pools kept one process each. Each configuration used fresh databases and excluded 16 warmup orders. Each row covers three bursts of 400 orders. All 4,800 orders received the expected price. Speedup is relative to four processes with the same batch size.
 
 | Orders/request | Processes | Orders/s | Speedup | Commit p95, s | CPU ms/order | Peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 7.06 | 1.00× | 53.39 | 101.00 | 590.3 |
-| 1 | 2 | 12.59 | 1.78× | 34.94 | 90.64 | 721.3 |
-| 1 | 4 | 21.43 | 3.04× | 23.33 | 87.48 | 1016.4 |
-| 1 | 8 | 17.30 | 2.45× | 23.59 | 109.66 | 1459.8 |
-| 10 | 1 | 62.07 | 1.00× | 6.06 | 17.39 | 565.8 |
-| 10 | 2 | 117.89 | 1.90× | 3.15 | 16.29 | 723.6 |
-| 10 | 4 | 205.50 | 3.31× | 1.78 | 17.11 | 1037.1 |
-| 10 | 8 | 162.89 | 2.62× | 2.39 | 20.23 | 1473.9 |
+| 1 | 4 | 31.90 | 1.00× | 11.28 | 28.69 | 621.2 |
+| 1 | 8 | 65.89 | 2.07× | 5.16 | 21.71 | 871.1 |
+| 10 | 4 | 266.89 | 1.00× | 1.38 | 7.34 | 640.8 |
+| 10 | 8 | 476.63 | 1.79× | 0.71 | 7.80 | 888.4 |
 
-**Four activity processes delivered the highest throughput on this host.** Going from four to eight reduced throughput by 19% for singles and 21% for batches. Peak memory across the active stack grew by about 440 MiB in both cases. For single orders the journal database used 82.7 CPU ms per order with eight processes, up from 61.9 with four.
+Eight processes improved throughput by 107% for singles and 79% for batches. Application batching changes how many orders share a workflow. The new worker can also claim several independent tasks together when multiple slots are free. Each task still has its own lease. The two-process Prefect comparison above used the earlier scheduler. These rows measure process scaling within Queuecumber.
 
-The load was uneven across the eight processes. For single orders the busiest process handled 254 and the least busy handled 50. With four processes the range was 297 to 307. The measurements do not identify a single cause. Start with four for this workload and repeat the test against your own database and downstream service.
-
-To reproduce the best measured configuration, set the following variable on one worker.
+Run the two configurations separately. `make bench-orders-scale` also tests one and two processes. See `examples/benchmark/orders/scale-results.json` for CPU costs by container and [scaling across hosts](../deployment/scaling.md) for a test with multiple Rust workers.
 
 ```bash
-export QUEUECUMBER_POOLS='{"workflow":1,"async_io":4,"isolated":1}'
+make bench-orders BENCH_ARGS="--processes 4"
+make bench-orders BENCH_ARGS="--processes 8"
 ```
-
-The following command tests all four sizes independently. The two-process row comes from this separate experiment, so its numbers can differ from the earlier comparison.
-
-```bash
-make bench-orders-scale
-```
-
-See `examples/benchmark/orders/scale-results.json` for orders per process and per-container costs. Run a single configuration with `make bench-orders BENCH_ARGS="--processes 4"`.
 
 ## Reproduce the test
 

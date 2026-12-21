@@ -29,7 +29,7 @@ Suppose orders arrive at 120/s. Each order needs one external HTTP request lasti
 
 ### What changes when a replica joins
 
-Each worker claims tasks directly from PostgreSQL. A new command sends a hint to at most one matching session with apparent capacity. The worker checks the journal again on slot release, reconnect and at least once per second during normal operation. Losing a hint can add a polling interval. The locked claim still enforces routing and quotas. Admission for one queue and pool shares a fairness cursor, so throughput need not grow linearly.
+Each worker claims tasks directly from PostgreSQL. A new command sends a hint to at most one matching session with apparent capacity. The worker checks the journal again on slot release, reconnect and at least once per second during normal operation. Losing a hint can add a polling interval. The locked claim still enforces routing and quotas. The supervisor combines already available slots in one pool into requests for up to four tasks. It never waits to fill a batch. Each task keeps its own lease. A queue and pool with normal priority and no fairness keys can skip locked runs independently. If any registered handler on that route defines a priority or fairness key, all workers use a shared cursor for that route. This preserves the weighted start order even when some classes are temporarily idle.
 
 PostgreSQL elects one coordinator per journal through a session advisory lock. It handles schedules, timers, expired leases, retention and global metrics. Other workers try to take over once per second after PostgreSQL releases the lock. A lost network connection may take longer to detect. Keep `QUEUECUMBER_LISTEN_DSN` on a direct session. Transaction pooling is suitable for `QUEUECUMBER_DSN`. With no supervisors, maintenance stops until a worker starts.
 
@@ -46,6 +46,31 @@ A local test on PostgreSQL 15.20 on 21 December 2026 ran empty workflows at 128 
 | 8 | 127.67 | 0.344 | 22.52 | 63,839 | 1,391–1,484 |
 
 All groups kept up with the offered load. In the four-replica run, 284 of the 316 workflows taking over 50 ms started during the same three seconds. A separate four-replica repeat reached 127.67/s with p99 of 17.64 ms. Repeat each configuration before sizing production for a latency target. Use this example to compare overhead at a fixed arrival rate. An empty workflow cannot predict the capacity of your order handlers. Run `make bench-postgres-scale` from the repository root with Docker and the development dependencies to repeat the test.
+
+## Measure capacity with queued work
+
+Run `make bench-capacity` with Docker and the development dependencies. Each replica uses the release build with one workflow slot and two async slots. A fresh PostgreSQL 15.20 journal serves each replica count. These short trials used the same ARM64 Docker host as the fixed-rate test. The first table includes submission and final drain. The generator submits eight workflows whenever space is available. The limit is a ceiling on unfinished runs, so a fast worker group may never fill the window.
+
+| Workflow | In-flight limit | 4 replicas, runs/s | 8 replicas, runs/s |
+| --- | ---: | ---: | ---: |
+| Return the input | 32 | 1,075.63 | 1,164.16 |
+| Return the input | 128 | 975.92 | 1,202.72 |
+| Wait 100 ms in an activity | 64 | 74.38 | 147.51 |
+
+Eight replicas have 16 async slots. With one 100 ms wait per run, the ideal upper bound is 160 runs/s before scheduling overhead. Doubling the replicas nearly doubled throughput for this workload.
+
+To isolate processing speed, the last profile commits 256 empty workflows together. It repeats this eight times. The rate below divides 2,048 completions by the total time from each submission commit to its final result commit. Use `make bench-capacity BENCH_ARGS="--workflow-slots 2 --workers 4 8 8 4"` for two workflow slots per replica and a repeat in reverse order. These runs used the default priority without fairness keys.
+
+| Admission | Workflow slots per replica | 4 replicas, runs/s | 8 replicas, runs/s |
+| --- | ---: | ---: | ---: |
+| Previous single claim with shared cursor | 2 | 539.37 | 545.24 |
+| Independent claims, separate management notifications | 2 | 901.92 | 918.59 |
+| Independent claims, coalesced notifications | 2 | 1,395.44 | 1,580.46 |
+| Independent claims, coalesced notifications | 1 | 1,108.77 | 1,352.31 |
+
+For each two-slot configuration with independent claims, we ran four and eight replicas, then repeated in reverse order. We divided total completions by total drain time. With coalesced notifications, adding four replicas increased throughput by 13%. These short runs also showed higher CPU time per workflow with more replicas. Start small and compare the oldest eligible wait and the completion rate under your own workload.
+
+Concurrent writers can share a management notification. The UI may need to wait for the next one-second refresh. History and outbox writes still commit with each change. The [FastAPI order test](../guides/order-load.md) varies the number of Python processes inside one Rust worker.
 
 ## Keep limits close to the scarce resource
 

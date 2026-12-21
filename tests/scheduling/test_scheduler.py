@@ -171,6 +171,31 @@ def test_ac401_direct_wakeup(db: psycopg.Connection) -> None:
         assert not list(observer.notifies(timeout=0.1, stop_after=1))
 
 
+def test_ac504_concurrent_history_writes_share_management_hint(
+    db: psycopg.Connection,
+) -> None:
+    # Initialize the route in a separate transaction before testing hints.
+    submit(db, "normal", "seed")
+    with connect() as observer, connect() as peer:
+        observer.execute("listen qc_changes")
+        peer.execute("set statement_timeout=1000")
+        with db.transaction():
+            submit(db, "normal", "first")
+            run = submit(peer, "normal", "second")
+            assert status(peer, run) == "QUEUED"
+            assert not list(observer.notifies(timeout=0.1, stop_after=1))
+        assert len(list(observer.notifies(timeout=0.3, stop_after=1))) == 1
+
+        # A rollback can lose a hint, never a peer's committed history.
+        with db.transaction(force_rollback=True):
+            submit(db, "normal", "rollback")
+            committed = submit(peer, "normal", "committed")
+        assert status(observer, committed) == "QUEUED"
+        assert not list(observer.notifies(timeout=0.1, stop_after=1))
+        submit(peer, "normal", "later")
+        assert len(list(observer.notifies(timeout=0.3, stop_after=1))) == 1
+
+
 def test_ac401_pulse_writes_on_change_or_renewal(db: psycopg.Connection) -> None:
     sid = str(uuid4())
     info = {
@@ -299,6 +324,79 @@ async def test_ac402_quota(db: psycopg.Connection) -> None:
     print("10 reserved including 3 reviews, independent project admitted")
 
 
+def claim_batch(db: psycopg.Connection, sid: str, capacity: int) -> list[dict]:
+    return call(db, "claim_batch", session=sid, pool="workflow", capacity=capacity)
+
+
+def test_ac403_unkeyed_queue_skips_inflight_claims(db: psycopg.Connection) -> None:
+    expected = [submit(db, "gpu", str(i)) for i in range(3)]
+    first, second = session(db), session(db)
+    db.execute("update worker_sessions set queue='gpu'")
+    with connect() as peer, db.transaction(force_rollback=True):
+        assert claim(db, first)["token"]["run_id"] == expected[0]
+        job = claim(peer, second)
+        assert job
+        assert job["token"]["run_id"] == expected[1]
+    # Rolling back the first claim makes only that command available again.
+    jobs = claim_batch(db, first, 4)
+    assert [j["token"]["run_id"] for j in jobs] == [expected[0], expected[2]]
+    assert claim_batch(db, second, 2) == []
+
+
+def test_ac403_batch_advances_each_weight_and_key(db: psycopg.Connection) -> None:
+    first, second = session(db), session(db)
+    for name in ("high", "normal", "low"):
+        for i in range(12):
+            submit(db, name, "a" if i < 10 else "b")
+    with connect() as peer, db.transaction():
+        jobs = claim_batch(db, first, 4)
+        assert len(jobs) == 4
+        assert claim_batch(peer, second, 4) == []
+    jobs += claim_batch(db, second, 3) + claim_batch(db, first, 4)
+    jobs += claim_batch(db, second, 1)
+    assert [job["handler"] for job in jobs] == ["high"] * 8 + ["normal"] * 3 + ["low"]
+    assert [job["input"] for job in jobs[8:11]] == ["a", "b", "a"]
+    assert len({job["token"]["attempt_id"] for job in jobs}) == 12
+    for job in jobs:
+        assert finish(db, job, success="ok")["status"] == "COMMITTED"
+
+
+def test_ac402_batch_bounds_and_quota(db: psycopg.Connection) -> None:
+    sid = session(db)
+    for i in range(12):
+        submit(db, "vm", {"project": "p", "disk": str(i)})
+    for capacity in (0, 5):
+        with pytest.raises(psycopg.Error, match="claim capacity"):
+            claim_batch(db, sid, capacity)
+    assert one(db, "select count(*) from attempts") == 0
+    assert [len(claim_batch(db, sid, 4)) for _ in range(4)] == [4, 4, 2, 0]
+    assert one(db, "select count(*) from reservations where key='p'") == 10
+    db.execute("update worker_sessions set mode='DRAINING'")
+    submit(db, "high", "ready")
+    assert not claim_batch(db, sid, 4)
+
+
+def test_ac403_skip_ineligible_before_limiting_candidates(
+    db: psycopg.Connection,
+) -> None:
+    sid = session(db)
+    submit(db, "normal", "b")
+    first = claim(db, sid)
+    assert first["input"] == "b"
+    finish(db, first, success="ok")
+    for _ in range(40):
+        submit(db, "normal", "c")
+    db.execute("update runs set deadline_at=now() where closed_at is null")
+    expected = [submit(db, "normal", value) for value in ("a", "d", "d")]
+    # The cursor at b must skip all expired c runs, visit d, wrap to a,
+    # then return to the second d. Keep FIFO within the same fairness key.
+    for index in (1, 0, 2):
+        job = claim(db, sid)
+        assert job["token"]["run_id"] == expected[index]
+        finish(db, job, success="ok")
+    assert not claim(db, sid)
+
+
 def test_ac403_weights(db: psycopg.Connection) -> None:
     for h, n in [("high", 900), ("normal", 1000), ("low", 150)]:
         db.execute(
@@ -347,6 +445,29 @@ def test_ac403_weights(db: psycopg.Connection) -> None:
     )
     assert claim(db, sid)["handler"] == "normal"
     print("parallel", Counter(a + b))
+
+
+def test_ac404_batch_skips_rate_key_held_by_another_claim(
+    db: psycopg.Connection,
+) -> None:
+    first, second = session(db), session(db)
+    for key in ("a", "a", "b"):
+        submit(db, "limited", key)
+        finish(
+            db,
+            claim(db, first),
+            command={"step_id": "s1", "handler": "call", "input": key},
+        )
+
+    with connect() as peer, db.transaction(force_rollback=True):
+        assert claim(db, first, "async_io")["input"] == "a"
+        peer.execute("set statement_timeout=1000")
+        jobs = call(peer, "claim_batch", session=second, pool="async_io", capacity=4)
+        assert [j["input"] for j in jobs] == ["b"]
+
+    jobs = call(db, "claim_batch", session=first, pool="async_io", capacity=4)
+    assert [j["input"] for j in jobs] == ["a", "a"]
+    assert one(db, "select count(*) from permits where charged") == 3
 
 
 def test_ac404_permit(db: psycopg.Connection) -> None:

@@ -98,6 +98,63 @@ At 128/s, 284 of the 316 four-worker submissions taking more than 50 ms started 
 
 A fixed input rate reveals changes in PostgreSQL overhead and latency. It cannot establish peak throughput. Measure your own handler durations and failure budget before sizing a deployment.
 
+## Capacity under bounded demand
+
+Use `make bench-capacity` to compare release workers on one queue without a fixed arrival rate. The tables in this section predate batch admission. The benchmark requires Linux containers with cgroup v2. Each replica count gets a fresh PostgreSQL instance and a 64-run empty workflow warmup followed by 32 activity warmups. For the rolling profiles, the driver submits eight starts per transaction, checks open runs every 2 ms when full and drains each window. It measures 1,024 empty workflows at each window size and 512 workflows with a 100 ms activity. The activity requires three attempts including the two workflow activations.
+
+On 21 December 2026 the baseline used `49b3ee1`. The revised claim orders ready commands first, then checks routing and eligibility on demand. The 32-candidate limit applies after these checks. The same row locks and cursor rotation apply to admission. The journal's initial migration changed, so reproduce on a fresh journal.
+
+| Replicas | Window | Earlier runs/s | Revised runs/s | Earlier candidate SQL, ms | Revised candidate SQL, ms | Revised CPU ms/run, PostgreSQL / Rust / Python |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 4 | 32 | 433.80 | 463.34 | 102.11 | 57.95 | 1.613 / 0.186 / 0.283 |
+| 8 | 32 | 481.80 | 515.76 | 100.59 | 70.38 | 2.172 / 0.332 / 0.371 |
+| 4 | 128 | 338.92 | 397.72 | 607.19 | 138.62 | 2.013 / 0.215 / 0.322 |
+| 8 | 128 | 355.48 | 510.78 | 555.13 | 130.98 | 2.219 / 0.303 / 0.381 |
+
+At eight replicas and a window of 128, shared buffer hits in the candidate query fell from 1,226,759 to 99,347. Median time from `eligible_at` to `started_at` fell from 336.44 to 231.35 ms. The median from `started_at` to `closed_at` changed from 1.78 to 1.52 ms. The cursor lookup returned no row 2,595 times in 3,619 calls before the change and 1,971 times in 2,995 calls after it. `SKIP LOCKED` allows another worker to try later. These counts measure misses, not time spent blocked. For a window of 64 workflows with an activity, throughput barely changed with the new query (74.51 to 74.17/s at four replicas and 146.48 to 146.15/s at eight).
+
+Inspect `capacity.jsonl` for process CPU and attempt counts and `refills.jsonl` for outstanding work before each submission. Each profile JSON lists the query prefix, calls, rows, total execution milliseconds and shared buffer hits from nested `pg_stat_statements` entries. Search for `from commands q where q.namespace` and `select * from turns`. Timings overlap between functions and their callees. PostgreSQL CPU includes submission and polling. Process CPU comes from Linux tick counters, so small deltas are approximate. These single short profiles include instrumentation overhead. Use repeated trials and sustained application traffic for sizing.
+
+## Compare single and batched admission
+
+Use `make bench-capacity BENCH_ARGS="--workflow-slots 2"` to allow two simultaneous workflows per replica. Keep the two async slots unchanged. The additional `preloaded-256` profile submits eight groups of 256 empty workflows. Each group becomes visible in one commit after the preceding group has drained. Check `refills.jsonl` for eight zeros. The lab records each group’s duration from the initial history transaction commit through the final run commit using `pg_xact_commit_timestamp`. Divide 2,048 by the sum of those durations for `drain_runs_s`. The ordinary `runs_s` and CPU costs include submission and polling.
+
+For each profile, `peak_slots_per_worker` gives the largest overlap of attempt intervals on any one worker per pool. The benchmark fails if the recorded overlap exceeds the configured slots. Measure admission calls including misses with the nested `select * from worker_sessions where id=` query ending in `for share`. One such check covers the entire group of offers. Count `select * from turns` calls separately. The insertion trigger also reads the table to initialize routing state.
+
+Before coalescing management hints, two workflow slots per worker gave the following results on the same ARM64 host for eight committed groups of 256. CPU is per workflow over the full submission and drain interval. The rate in the last column excludes submission. The last two trials ran in reverse replica order.
+
+| Admission | Replicas | Claim calls | Locked cursor lookups | CPU ms/run, PostgreSQL / Rust / Python | Drain runs/s |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Single with shared cursor | 4 | 3,801 | 3,801 | 1.725 / 0.195 / 0.356 | 539.37 |
+| Single with shared cursor | 8 | 5,893 | 5,893 | 2.187 / 0.293 / 0.400 | 545.24 |
+| Independent, up to two | 4 | 2,021 | 0 | 1.951 / 0.220 / 0.498 | 817.10 |
+| Independent, up to two | 8 | 1,991 | 0 | 2.219 / 0.269 / 0.601 | 866.48 |
+| Repeat | 8 | 1,995 | 0 | 2.115 / 0.264 / 0.542 | 977.38 |
+| Repeat | 4 | 2,024 | 0 | 1.875 / 0.205 / 0.488 | 1,006.40 |
+
+At eight replicas, 3,838 of the 5,893 original cursor lookups missed. The new worker still made close to one claim per completion when draining a backlog. Most slots became free individually. In the rolling 128-run profile it took 762 and 797 claim calls for 1,024 completed workflows. Neither profile isolates the contribution of batching from the change to admission.
+
+To investigate remaining contention, inspect the run row lock in `finish` and the foreign key check on `attempts`. At eight replicas these two statements accumulated 541 and 448 ms in the first trial and 432 and 225 ms in the repeat. At four replicas the corresponding numbers were 380 and 6 ms, then 414 and 5 ms. PostgreSQL execution time includes waits. Collect lock wait samples and blocker IDs before attributing these costs to a specific writer.
+
+## Separate management notifications from worker wakeups
+
+A separate diagnostic used eight replicas with two workflow slots each, `log_lock_waits=on` and `deadlock_timeout=1ms` on a private journal. It sampled `pg_blocking_pids` alongside the eight preloaded groups. Keep these settings confined to disposable diagnostics. Logging and sampling affect timings and logs may contain sensitive SQL.
+
+With the original management trigger, PostgreSQL logged 2,105 waits over the threshold for an exclusive object lock (class 1262, object 0). In a control that omitted only `pg_notify('qc_changes','')`, the count fell to zero. Drain throughput in these two diagnostic runs was 850.30 and 1,343.01/s. Worker notifications, history writes and outbox handling stayed enabled. Do not deploy the control.
+
+The current trigger retains `qc_changes`. One overlapping transaction can send a management hint using a nonblocking advisory lock. Other transactions continue recording history and preparing webhook deliveries. If an update misses the hint, the API's one-second SSE refresh checks the latest revision. Confirm this with `make verify-005`, `make verify-006` and `make test-observers`. With coalescing enabled, the same eight-replica diagnostic logged one wait over the threshold (1.144 ms) and drained 1,727.06 runs/s. Use the unsampled trials below for throughput comparisons.
+
+The final build repeated the same two-slot benchmark, including a reverse-order repeat. These are unmodified application runs without lock sampling. The last column still measures only the drain.
+
+| Replicas | Claim calls | Locked cursor lookups | CPU ms/run, PostgreSQL / Rust / Python | Drain runs/s |
+| ---: | ---: | ---: | --- | ---: |
+| 4 | 2,025 | 0 | 1.976 / 0.244 / 0.566 | 1,318.13 |
+| 8 | 2,008 | 0 | 2.276 / 0.337 / 0.645 | 1,560.31 |
+| 8 | 2,021 | 0 | 2.273 / 0.317 / 0.649 | 1,601.14 |
+| 4 | 2,024 | 0 | 1.783 / 0.225 / 0.513 | 1,482.37 |
+
+Across both repeats, draining reached 1,395.44/s at four replicas and 1,580.46/s at eight. The earlier unbatched eight-replica run reached 545.24/s. CPU per run increased even though the backlog drained faster. With a 100 ms activity and 64 outstanding runs, throughput including submission rose from 74.68/s at four replicas to 147.59/s at eight. Measure both profiles and the application workload separately.
+
 ## Verify a change
 
 - Run `make bench-postgres` and compare rows visited, buffer accesses and calls for the same cases. Reject any change in the selected timestamp or claim. Check the indexed plan for an ordered scan with an early limit.

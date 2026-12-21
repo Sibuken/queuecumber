@@ -1,6 +1,6 @@
 use crate::{executor::Executor, health, wire::check};
 use queuecumber_core::journal::{
-    Claim, FinishStatus, Journal, LeasePolicy, Mode, Owner, Session, WorkerInfo,
+    Claim, FinishStatus, Journal, LeasePolicy, MAX_CLAIM_BATCH, Mode, Owner, Session, WorkerInfo,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -303,35 +303,48 @@ impl Scheduler {
         if self.stopping || !status.admit {
             return Ok(Duration::from_secs(1));
         }
-        let mut ready = status.pools;
         let mut delay = Duration::from_millis(status.delay_ms).min(Duration::from_secs(1));
-        if !ready.is_empty() {
-            for slot in self.slots.iter_mut().filter(|s| s.available()) {
-                // A miss applies to every free slot in this pool for this scan.
-                if !ready.contains(&slot.pool) {
-                    continue;
+        for pool in free.iter().filter(|pool| status.pools.contains(pool)) {
+            loop {
+                // Capture specific offers before the transaction. A replacement
+                // process cannot inherit a lease granted to a dead executor.
+                let offers: Vec<_> = self
+                    .slots
+                    .iter_mut()
+                    .filter(|s| s.pool == *pool && s.available())
+                    .take(MAX_CLAIM_BATCH)
+                    .collect();
+                let capacity = offers.len();
+                if capacity == 0 {
+                    break;
                 }
                 let claimed = Instant::now();
-                let Some(j) = db.claim(&self.session, &slot.pool).await? else {
-                    ready.retain(|p| p != &slot.pool);
-                    // An admission race or rate limit can change the next
-                    // deadline after the scan. Refresh it without a tight loop.
-                    delay = delay.min(Duration::from_millis(5));
-                    continue;
-                };
-                check(j.owner.session == self.session)?;
-                println!("dispatch {} {}", self.session, json!(j.owner.token));
-                let offer = slot.offer.take().expect("checked free slot");
-                if let Err(job) = offer.send(Job {
-                    request: j,
-                    claimed,
-                }) {
-                    slot.warm = false;
-                    let j = job.request;
-                    if slot.pool != "workflow" {
-                        db.finish(&j.owner, j.base, &json!({"not_sent":true}))
-                            .await?;
+                let jobs = db.claim(&self.session, pool, capacity).await?;
+                let count = jobs.len();
+                check(count <= capacity && jobs.iter().all(|j| j.owner.session == self.session))?;
+                let mut unsent = Vec::new();
+                // Deliver every committed job before awaiting any recovery write.
+                for (slot, request) in offers.into_iter().zip(jobs) {
+                    println!("dispatch {} {}", self.session, json!(request.owner.token));
+                    let offer = slot.offer.take().expect("checked free slot");
+                    if let Err(job) = offer.send(Job { request, claimed }) {
+                        slot.warm = false;
+                        if pool != "workflow" {
+                            unsent.push(job.request);
+                        }
                     }
+                }
+                for j in unsent {
+                    db.finish(&j.owner, j.base, &json!({"not_sent":true}))
+                        .await?;
+                }
+                if count < capacity {
+                    // A miss affects all remaining slots in this pool.
+                    delay = delay.min(Duration::from_millis(5));
+                    break;
+                }
+                if capacity < MAX_CLAIM_BATCH {
+                    break;
                 }
             }
         }
@@ -481,17 +494,24 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
             },
             result = &mut listener => return result?,
             Some(join) = tasks.join_next() => join??,
-            Some(event) = rx.recv() => match event {
-                Event::Available(i,offer) => {
-                    scheduler.slots[i].offer = Some(offer);
-                    scheduler.slots[i].warm = true;
-                    scheduler.slots[i].lazy = false;
-                },
-                Event::Failed(i) => {
-                    scheduler.slots[i].offer = None;
-                    scheduler.slots[i].warm = false;
-                },
-                Event::Restart => health.send_modify(|h| h.restarts += 1)
+            Some(first) = rx.recv() => {
+                // Collect already waiting offers without delaying a lone slot.
+                let pending = rx.len();
+                let queued = std::iter::from_fn(|| rx.try_recv().ok()).take(pending);
+                for event in std::iter::once(first).chain(queued) {
+                    match event {
+                        Event::Available(i, offer) => {
+                            scheduler.slots[i].offer = Some(offer);
+                            scheduler.slots[i].warm = true;
+                            scheduler.slots[i].lazy = false;
+                        }
+                        Event::Failed(i) => {
+                            scheduler.slots[i].offer = None;
+                            scheduler.slots[i].warm = false;
+                        }
+                        Event::Restart => health.send_modify(|h| h.restarts += 1),
+                    }
+                }
             },
             _ = notifications.changed() => {},
             _ = sleep(delay.min(remaining)) => {}

@@ -19,12 +19,12 @@ Registration does not reserve a name. PyPI creates the project on first successf
 
 ## Preflight
 
-Update pyproject.toml, python/README.md, crates/queuecumber/Cargo.toml and examples/pyproject.toml, then run `make locks` and `cargo build`. Add upgrade notes in `docs/releases/<version>.md` to supply release notes. If the file is absent, GitHub generates the notes. The tag is the exact version prefixed with v. Use a fresh output directory for each build. This example uses 0.3.0.
+Update pyproject.toml, python/README.md, crates/queuecumber/Cargo.toml and examples/pyproject.toml, then run `make locks` and `cargo build`. Add upgrade notes in `docs/releases/<version>.md` to supply release notes. If the file is absent, GitHub generates the notes. The tag is the exact version prefixed with v. Use a fresh output directory for each build. This example uses 0.4.0.
 
 ```sh
 make lint check-locks test-supply
-.venv/bin/python tools/check_package.py --release-tag v0.3.0 --dist-dir reports/sdk-0.3.0
-uvx --from twine~=7.0.0 twine check --strict reports/sdk-0.3.0/*
+.venv/bin/python tools/check_package.py --release-tag v0.4.0 --dist-dir reports/sdk-0.4.0
+uvx --from twine~=7.0.0 twine check --strict reports/sdk-0.4.0/*
 ```
 
 Push the checked commit to master and wait for Python package, recovery and Supply checks. Inspect the artifact and checksums in the build summary. The build creates the wheel from the sdist, checks version, license and schema files, then verifies installation and imports in a clean environment.
