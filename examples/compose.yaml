@@ -17,7 +17,7 @@ x-worker: &worker
     QUEUECUMBER_LISTEN_DSN: postgresql://qc:local-demo@journal/qc
     QUEUECUMBER_OUTBOX_DSN: postgresql://qc:local-demo@orders/qc
     QUEUECUMBER_BUILD: "001"
-    QUEUECUMBER_POOLS: '{"workflow":1,"async_io":2,"isolated":1}'
+    QUEUECUMBER_POOLS: '${QUEUECUMBER_POOLS:-{"workflow":1,"async_io":2,"isolated":1}}'
 
 services:
   journal: *db
@@ -25,6 +25,34 @@ services:
   prefect-db:
     <<: *db
     profiles: [benchmark]
+  temporal-db:
+    <<: *db
+    profiles: [benchmark]
+    environment:
+      POSTGRES_USER: qc
+      POSTGRES_PASSWORD: local-demo
+      POSTGRES_DB: temporal
+  temporal:
+    image: temporalio/auto-setup:1.29.7
+    profiles: [benchmark]
+    command: ["autosetup"]
+    environment:
+      DB: postgres12
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+      POSTGRES_SEEDS: temporal-db
+      POSTGRES_USER: qc
+      POSTGRES_PWD: local-demo
+      DB_PORT: "5432"
+      BIND_ON_IP: "0.0.0.0"
+    ports: ["127.0.0.1::7233"]
+    depends_on:
+      temporal-db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "temporal operator cluster health | grep -q SERVING"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
   migrate:
     <<: *worker
     command: ["queuecumber", "db", "migrate"]

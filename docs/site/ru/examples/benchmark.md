@@ -8,9 +8,10 @@ make bench-examples
 
 | Маршрут | Где выполняется запрос |
 | --- | --- |
-| `/run/direct` | В процессе API |
+| `/run/prefect_warm` | Поток/задача Prefect в процессе API с подключением к серверу Prefect и PostgreSQL |
 | `/run/prefect` | На отдельном воркере Prefect в режиме Process с подключением к серверу Prefect |
 | `/run/queuecumber` | На воркере Queuecumber с подключением к PostgreSQL |
+| `/run/temporal` | На воркере Temporal с подключением к серверу Temporal на PostgreSQL |
 
 В `api.py` описаны маршруты, в `run.py` — порядок отправки запросов, в `stats.py` — расчёт перцентилей задержки.
 

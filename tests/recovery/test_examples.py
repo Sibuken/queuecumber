@@ -2,11 +2,17 @@
 
 """Public examples must work with just the SDK and the worker catalog."""
 
+import os
 from collections import Counter
 from itertools import combinations
 
 import pytest
 
+from examples.benchmark.memory import (
+    parse_mem_bytes,
+    process_tree_rss_bytes,
+    summarize_memory,
+)
 from examples.benchmark.orders.stats import summarize as summarize_orders
 from examples.benchmark.stats import summarize
 from examples.hello.basic import label
@@ -132,3 +138,30 @@ def test_order_benchmark_reconciles_results() -> None:
             summarize_orders({**data, "orders": [{**row, **changes}]})
     with pytest.raises(ValueError, match="Missing or duplicate orders or runs"):
         summarize_orders({**data, "orders": []})
+
+
+def test_memory_helpers() -> None:
+    assert parse_mem_bytes("29.71MB / 32.7GB") == 29_710_000
+    assert parse_mem_bytes("256MiB / 8GiB") == 256 * 1024 * 1024
+    assert parse_mem_bytes("614.4kB / 1GB") == 614_400
+    assert parse_mem_bytes("512B / 1GiB") == 512
+    assert process_tree_rss_bytes(os.getpid()) > 0
+    summary = summarize_memory(
+        [
+            {"api": 100 * 1024 * 1024, "worker": 200 * 1024 * 1024},
+            {
+                "api": 110 * 1024 * 1024,
+                "worker": 180 * 1024 * 1024,
+                "journal": 50 * 1024 * 1024,
+            },
+        ],
+    )
+    assert summary["samples"] == 2
+    assert summary["engine_peak_mib"] == 230.0
+    assert summary["total_peak_mib"] == 340.0
+    assert summary["api_peak_mib"] == 110.0
+    assert summary["components_peak_mib"] == {
+        "api": 110.0,
+        "journal": 50.0,
+        "worker": 200.0,
+    }
