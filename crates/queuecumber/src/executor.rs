@@ -1,21 +1,27 @@
 mod permits;
+use crate::runtime::{Event, Job, fault, renew_lease};
 use crate::wire::*;
+use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use queuecumber_core::{
     Journal, LogBatch, LogSink,
-    journal::{Ack, Claim, FinishStatus, Session},
+    journal::{Ack, Claim, FinishStatus, LeasePolicy, Session},
 };
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, VecDeque},
     io::{Error, Result},
     os::{fd::OwnedFd, unix::net::UnixStream as Pair},
     process::Stdio,
     sync::Arc,
+    time::Instant,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
     process::{Child, Command},
-    time::{Duration, timeout},
+    sync::{mpsc, oneshot, watch},
+    task::JoinSet,
+    time::{Duration, sleep, sleep_until, timeout},
 };
 
 fn required<T>(x: Option<T>) -> Result<T> {
@@ -59,21 +65,76 @@ impl From<&queuecumber_core::journal::Token> for Token {
         }
     }
 }
+const HEARTBEAT_WATCHDOG: Duration = Duration::from_secs(2);
+const LEASE_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
+
 pub struct Executor {
     child: Child,
-    socket: UnixStream,
+    socket: Option<UnixStream>,
     session: String,
     id: String,
     catalog: Value,
     pool: String,
+    slots: usize,
+}
+struct InFlight {
+    slot_idx: usize,
+    job: Claim,
+    token: Token,
+    wf: bool,
+    schema: Value,
+    cancelled: bool,
+    checking_cancel: bool,
+    check_cancel: tokio::time::Instant,
+    grace_started: bool,
+    _done: watch::Sender<bool>,
+}
+enum TaskEvent {
+    LeaseLost(String, Error),
+    Timeout(String),
+    GraceExpired(String, Error),
+    CancelCheck(String, bool),
+    Finished {
+        corr: String,
+        token: Token,
+        answer: Ack,
+    },
+}
+fn ack_status(answer: &Ack) -> u32 {
+    match answer.status {
+        FinishStatus::Committed => 1,
+        FinishStatus::Duplicate => 2,
+        FinishStatus::Stale => 3,
+        FinishStatus::Conflict => 4,
+        FinishStatus::RevisionConflict => 5,
+    }
+}
+fn spawn_with_cancel<F>(
+    tasks: &mut JoinSet<TaskEvent>,
+    mut stop: watch::Receiver<bool>,
+    fut: F,
+    map: impl FnOnce(F::Output) -> TaskEvent + Send + 'static,
+) where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    tasks.spawn(async move {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => TaskEvent::CancelCheck(String::new(), false),
+            out = fut => map(out),
+        }
+    });
 }
 impl Executor {
     pub async fn start(
         pool: &str,
+        slots: usize,
         init: &Session,
         db: Option<Arc<dyn LogSink>>,
         probe: bool,
     ) -> Result<Self> {
+        check(slots >= 1 && (pool == "async_io" || slots == 1))?;
         let (parent, child) = Pair::pair()?;
         parent.set_nonblocking(true)?;
         let session = init.session.clone();
@@ -108,8 +169,16 @@ impl Executor {
         }
         let descriptors = crate::telemetry::attach(&mut command, db, !probe)?;
         let spawning = std::time::Instant::now();
+        let slot_arg = slots.to_string();
         let process = command
-            .args(["-m", "queuecumber._runtime.executor", pool, &session, &id])
+            .args([
+                "-m",
+                "queuecumber._runtime.executor",
+                pool,
+                &session,
+                &id,
+                &slot_arg,
+            ])
             .stdin(Stdio::from(OwnedFd::from(child)))
             .stdout(if probe {
                 Stdio::null()
@@ -123,11 +192,12 @@ impl Executor {
         drop(descriptors);
         let mut ex = Self {
             child: process,
-            socket: UnixStream::from_std(parent)?,
+            socket: Some(UnixStream::from_std(parent)?),
             id,
             session,
             catalog: init.catalog.clone(),
             pool: pool.into(),
+            slots,
         };
         let hello = ex.read().await?;
         let corr = required(hello.correlation_id)?;
@@ -135,7 +205,7 @@ impl Executor {
         check(
             reg.pool.as_deref() == Some(pool)
                 && reg.build_id.as_deref() == Some(build.as_str())
-                && reg.slots == Some(1)
+                && reg.slots == Some(slots as u32)
                 && reg.capabilities.is_empty(),
         )?;
         let mut expected: std::collections::HashSet<_> = required(ex.catalog.as_object())?
@@ -170,9 +240,12 @@ impl Executor {
         });
         ex.send(reply).await?;
         let ready = ex.read().await?;
-        check(ready.correlation_id == Some(corr) && required(ready.ready)?.slots == Some(1))?;
+        check(
+            ready.correlation_id == Some(corr)
+                && required(ready.ready)?.slots == Some(slots as u32),
+        )?;
         eprintln!(
-            "executor ready pool={pool} id={} pid={} startup_us={}",
+            "executor ready pool={pool} id={} slots={slots} pid={} startup_us={}",
             ex.id,
             ex.pid(),
             spawning.elapsed().as_micros()
@@ -181,9 +254,6 @@ impl Executor {
     }
     pub fn pid(&self) -> u32 {
         self.child.id().unwrap_or_default()
-    }
-    pub async fn exited(&mut self) {
-        let _ = self.child.wait().await;
     }
     pub async fn kill(&mut self) {
         let _ = self.child.kill().await;
@@ -198,18 +268,25 @@ impl Executor {
             ..Default::default()
         }
     }
+    fn socket_mut(&mut self) -> Result<&mut UnixStream> {
+        self.socket
+            .as_mut()
+            .ok_or_else(|| Error::other("executor socket closed"))
+    }
     async fn send(&mut self, env: Envelope) -> Result<()> {
-        self.socket.write_all(&env.frame()?).await
+        self.socket_mut()?.write_all(&env.frame()?).await
     }
     async fn read(&mut self) -> Result<Envelope> {
-        let env = receive(&mut self.socket).await?;
+        let session = self.session.clone();
+        let id = self.id.clone();
+        let env = receive(self.socket_mut()?).await?;
         check(
-            env.executor_id.as_ref() == Some(&self.id)
-                && env.worker_session_id.as_ref() == Some(&self.session),
+            env.executor_id.as_ref() == Some(&id)
+                && env.worker_session_id.as_ref() == Some(&session),
         )?;
         Ok(env)
     }
-    pub async fn run(&mut self, j: &Claim, db: Option<&dyn Journal>) -> Result<Value> {
+    fn task_envelope(&self, j: &Claim) -> Result<(String, Token, Value, bool, Envelope)> {
         let token = Token::from(&j.owner.token);
         let name = j.handler.clone();
         let def = &self.catalog[&name];
@@ -250,6 +327,63 @@ impl Executor {
                 cancel_policy: Some("WAIT".into()),
             });
         }
+        Ok((corr, token, schema, wf, env))
+    }
+    fn decode_completion(
+        &self,
+        j: &Claim,
+        token: &Token,
+        schema: &Value,
+        wf: bool,
+        result: Envelope,
+    ) -> Result<Value> {
+        let mut deferred = vec![];
+        let (mut returned, success, failure, other) = if wf {
+            let c = required(result.workflow_completion)?;
+            check(c.base_revision == Some(j.base))?;
+            check(c.non_deterministic.is_none() || c.commands_json.is_none())?;
+            let (batch, next) = crate::replay::decisions(
+                c.commands_json.as_deref(),
+                c.waiting.is_some(),
+                required(j.history.as_deref())?,
+                &self.catalog,
+                &self.catalog[&j.handler],
+            )?;
+            deferred = batch;
+            let other = if let Some(cmd) = next {
+                json!({"command":cmd})
+            } else if let Some(diff) = c.non_deterministic {
+                json!({"divergence":diff})
+            } else {
+                Value::Null
+            };
+            (required(c.token)?, c.success, c.failure, other)
+        } else {
+            let c = required(result.activity_completion)?;
+            let other = if c.unknown.is_some() {
+                json!({"unknown":"UNKNOWN"})
+            } else {
+                Value::Null
+            };
+            (required(c.token)?, c.success, c.failure, other)
+        };
+        returned.step_id.get_or_insert_default();
+        check(&returned == token)?;
+        let mut out = if let Some(p) = success {
+            json!({"success":unpack(p,schema)?})
+        } else if let Some(f) = failure {
+            json!({"failure":required(f.code)?,"retryable":f.retryable.unwrap_or_default()})
+        } else {
+            check(!other.is_null())?;
+            other
+        };
+        if !deferred.is_empty() {
+            out["deferred"] = json!(deferred);
+        }
+        Ok(out)
+    }
+    pub async fn run(&mut self, j: &Claim, db: Option<&dyn Journal>) -> Result<Value> {
+        let (corr, token, schema, wf, env) = self.task_envelope(j)?;
         self.send(env).await?;
         let mut sequence = 0;
         let mut check_cancel = tokio::time::Instant::now();
@@ -257,7 +391,7 @@ impl Executor {
         let mut pending = permits::Pending::default();
         let result = loop {
             let header = self.envelope(&corr);
-            let reply = pending.read(&mut self.socket, header, &token).await?;
+            let reply = pending.read(self.socket_mut()?, header, &token).await?;
             if let Some(req) = reply.permit_request {
                 check(!wf && req.token.as_ref() == Some(&token))?;
                 pending.request(
@@ -306,72 +440,478 @@ impl Executor {
             }
         };
         check(result.correlation_id.as_ref() == Some(&corr))?;
-        let mut deferred = vec![];
-        let (mut returned, success, failure, other) = if wf {
-            let c = required(result.workflow_completion)?;
-            check(c.base_revision == Some(j.base))?;
-            check(c.non_deterministic.is_none() || c.commands_json.is_none())?;
-            let (batch, next) = crate::replay::decisions(
-                c.commands_json.as_deref(),
-                c.waiting.is_some(),
-                required(j.history.as_deref())?,
-                &self.catalog,
-                &self.catalog[&j.handler],
-            )?;
-            deferred = batch;
-            let other = if let Some(cmd) = next {
-                json!({"command":cmd})
-            } else if let Some(diff) = c.non_deterministic {
-                json!({"divergence":diff})
-            } else {
-                Value::Null
-            };
-            (required(c.token)?, c.success, c.failure, other)
-        } else {
-            let c = required(result.activity_completion)?;
-            let other = if c.unknown.is_some() {
-                json!({"unknown":"UNKNOWN"})
-            } else {
-                Value::Null
-            };
-            (required(c.token)?, c.success, c.failure, other)
-        };
-        returned.step_id.get_or_insert_default();
-        check(returned == token)?;
-        let mut out = if let Some(p) = success {
-            json!({"success":unpack(p,&schema)?})
-        } else if let Some(f) = failure {
-            json!({"failure":required(f.code)?,"retryable":f.retryable.unwrap_or_default()})
-        } else {
-            check(!other.is_null())?;
-            other
-        };
-        if !deferred.is_empty() {
-            out["deferred"] = json!(deferred);
-        }
-        Ok(out)
+        self.decode_completion(j, &token, &schema, wf, result)
     }
     pub async fn ack(&mut self, j: &Claim, answer: &Ack) -> Result<()> {
-        let status = match answer.status {
-            FinishStatus::Committed => 1,
-            FinishStatus::Duplicate => 2,
-            FinishStatus::Stale => 3,
-            FinishStatus::Conflict => 4,
-            FinishStatus::RevisionConflict => 5,
-        };
         let mut reply = self.envelope(&j.owner.token.attempt_id);
         reply.completion_ack = Some(CompletionAck {
             token: Some(Token::from(&j.owner.token)),
-            status: Some(status),
+            status: Some(ack_status(answer)),
             revision: answer.revision,
         });
         self.send(reply).await
+    }
+    async fn offer_slot(
+        slot_idx: usize,
+        events: &mpsc::Sender<Event>,
+        offers: &mut FuturesUnordered<BoxFuture<'static, (usize, Result<Job>)>>,
+    ) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        events
+            .send(Event::Available(slot_idx, tx))
+            .await
+            .map_err(Error::other)?;
+        offers.push(Box::pin(async move {
+            (slot_idx, rx.await.map_err(Error::other))
+        }));
+        Ok(())
+    }
+    async fn dispatch_job(
+        &self,
+        db: &Arc<dyn Journal>,
+        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        slot_idx: usize,
+        job: Job,
+        state: &mut ServeState,
+    ) -> Result<bool> {
+        let Job {
+            request: j,
+            claimed,
+        } = job;
+        let budget = Duration::from_millis(j.budget_ms);
+        let policy: LeasePolicy = db.lease_policy().validate()?;
+        if claimed.elapsed() >= policy.duration.min(budget) {
+            return Err(Error::other("expired dispatch"));
+        }
+        let owner = &j.owner;
+        let token = &owner.token;
+        if token.step_id == "s1" && fault("before-send") {
+            std::fs::remove_file("/tmp/before-send")?;
+            check(
+                db.finish(owner, j.base, &json!({"not_sent":true}))
+                    .await?
+                    .status
+                    == FinishStatus::Committed,
+            )?;
+            println!("not sent {}", json!(token));
+            return Ok(false);
+        }
+        let (corr, wire_token, schema, wf, env) = self.task_envelope(&j)?;
+        check(!state.in_flight.contains_key(&corr) && !state.committing.contains_key(&corr))?;
+        writer.write_all(&env.frame()?).await?;
+        let (done_tx, done_rx) = watch::channel(false);
+        let renew_db = db.clone();
+        let renew_owner = owner.clone();
+        let renew_corr = corr.clone();
+        spawn_with_cancel(
+            &mut state.tasks,
+            done_rx.clone(),
+            async move { renew_lease(renew_db.as_ref(), &renew_owner, policy, claimed).await },
+            move |err| TaskEvent::LeaseLost(renew_corr, err),
+        );
+        let timeout_corr = corr.clone();
+        spawn_with_cancel(
+            &mut state.tasks,
+            done_rx,
+            sleep(budget.saturating_sub(claimed.elapsed())),
+            move |()| TaskEvent::Timeout(timeout_corr),
+        );
+        state.in_flight.insert(
+            corr,
+            InFlight {
+                slot_idx,
+                job: j,
+                token: wire_token,
+                wf,
+                schema,
+                cancelled: false,
+                checking_cancel: false,
+                check_cancel: tokio::time::Instant::now(),
+                grace_started: false,
+                _done: done_tx,
+            },
+        );
+        Ok(true)
+    }
+    pub async fn serve(
+        &mut self,
+        db: Arc<dyn Journal>,
+        slot_indices: &[usize],
+        events: &mpsc::Sender<Event>,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<()> {
+        let socket = self
+            .socket
+            .take()
+            .ok_or_else(|| Error::other("executor socket closed"))?;
+        let (mut reader, mut writer) = socket.into_split();
+        let (rx_tx, mut rx) = mpsc::channel(32);
+        let session = self.session.clone();
+        let id = self.id.clone();
+        let reader_task = tokio::spawn(async move {
+            loop {
+                let msg = receive(&mut reader).await.and_then(|env| {
+                    check(
+                        env.executor_id.as_ref() == Some(&id)
+                            && env.worker_session_id.as_ref() == Some(&session),
+                    )?;
+                    Ok(env)
+                });
+                let failed = msg.is_err();
+                if rx_tx.send(msg).await.is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let result = self
+            .serve_loop(db, slot_indices, events, stop, &mut writer, &mut rx)
+            .await;
+        reader_task.abort();
+        let _ = reader_task.await;
+        result
+    }
+}
+struct ServeState {
+    in_flight: HashMap<String, InFlight>,
+    committing: HashMap<String, (usize, Token)>,
+    tasks: JoinSet<TaskEvent>,
+}
+impl Executor {
+    async fn serve_loop(
+        &mut self,
+        db: Arc<dyn Journal>,
+        slot_indices: &[usize],
+        events: &mpsc::Sender<Event>,
+        stop: &mut watch::Receiver<bool>,
+        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        rx: &mut mpsc::Receiver<Result<Envelope>>,
+    ) -> Result<()> {
+        let mut offers: FuturesUnordered<BoxFuture<'static, (usize, Result<Job>)>> =
+            FuturesUnordered::new();
+        for &slot_idx in slot_indices {
+            Self::offer_slot(slot_idx, events, &mut offers).await?;
+        }
+        let mut state = ServeState {
+            in_flight: HashMap::new(),
+            committing: HashMap::new(),
+            tasks: JoinSet::new(),
+        };
+        let mut recently_acked: VecDeque<(String, Instant)> = VecDeque::new();
+        let mut permits = permits::MuxPermits::default();
+        let mut stopping = *stop.borrow();
+        let mut sequence = 0u64;
+        let mut last_rx = tokio::time::Instant::now();
+        if stopping {
+            offers.clear();
+        }
+        loop {
+            if stopping && state.in_flight.is_empty() && state.committing.is_empty() {
+                let mut msg = self.envelope(&self.id);
+                msg.drain = Some(Drain::default());
+                writer.write_all(&msg.frame()?).await?;
+                let drain_id = self.id.clone();
+                timeout(Duration::from_secs(10), async {
+                    loop {
+                        let reply = rx
+                            .recv()
+                            .await
+                            .ok_or_else(|| Error::other("executor EOF"))??;
+                        if reply.heartbeat.is_some() {
+                            continue;
+                        }
+                        check(
+                            reply.correlation_id.as_ref() == Some(&drain_id)
+                                && required(reply.drained)?.teardown_error.is_none(),
+                        )?;
+                        break Ok::<(), Error>(());
+                    }
+                })
+                .await
+                .map_err(Error::other)??;
+                check(self.child.wait().await?.success())?;
+                return Ok(());
+            }
+            let watchdog_deadline = last_rx + HEARTBEAT_WATCHDOG;
+            let has_in_flight = !state.in_flight.is_empty();
+            tokio::select! {
+                biased;
+                _ = stop.changed(), if !stopping => {
+                    stopping = true;
+                    offers.clear();
+                }
+                Some((slot_idx, job)) = offers.next(), if !offers.is_empty() => {
+                    let job = job?;
+                    if stopping {
+                        if self.pool != "workflow" {
+                            db.finish(&job.request.owner, job.request.base, &json!({"not_sent":true}))
+                                .await?;
+                        }
+                        continue;
+                    }
+                    let was_empty = state.in_flight.is_empty();
+                    let sent = self
+                        .dispatch_job(&db, writer, slot_idx, job, &mut state)
+                        .await?;
+                    if !sent {
+                        Self::offer_slot(slot_idx, events, &mut offers).await?;
+                    } else if was_empty {
+                        last_rx = tokio::time::Instant::now();
+                    }
+                }
+                Some((permit_id, token, granted)) = permits.next(), if !permits.is_empty() => {
+                    let mut reply = self.envelope(&permit_id);
+                    reply.permit_reply = Some(PermitReply {
+                        token: Some(token),
+                        granted: granted.then_some(Empty {}),
+                        denied: (!granted).then(|| Failure {
+                            code: Some("DENIED".into()),
+                            ..Default::default()
+                        }),
+                    });
+                    writer.write_all(&reply.frame()?).await?;
+                }
+                Some(joined) = state.tasks.join_next(), if !state.tasks.is_empty() => {
+                    match joined.map_err(Error::other)? {
+                        TaskEvent::LeaseLost(corr, err) => {
+                            if self.slots == 1 {
+                                return Err(err);
+                            }
+                            if let Some(entry) = state.in_flight.get_mut(&corr) {
+                                if !entry.cancelled {
+                                    let mut notice = self.envelope(&corr);
+                                    notice.cancellation = Some(Cancellation {
+                                        token: Some(entry.token.clone()),
+                                        reason: Some("LEASE_LOST".into()),
+                                        deadline_unix_ms: entry.job.deadline,
+                                    });
+                                    writer.write_all(&notice.frame()?).await?;
+                                    entry.cancelled = true;
+                                }
+                                permits.cancel_for(&corr);
+                                if !entry.grace_started {
+                                    entry.grace_started = true;
+                                    let grace_corr = corr.clone();
+                                    spawn_with_cancel(
+                                        &mut state.tasks,
+                                        entry._done.subscribe(),
+                                        sleep(LEASE_TIMEOUT_GRACE),
+                                        move |()| TaskEvent::GraceExpired(grace_corr, err),
+                                    );
+                                }
+                            }
+                        }
+                        TaskEvent::Timeout(corr) => {
+                            let err = Error::other("attempt timeout");
+                            if self.slots == 1 {
+                                return Err(err);
+                            }
+                            if let Some(entry) = state.in_flight.get_mut(&corr) {
+                                if !entry.cancelled {
+                                    let mut notice = self.envelope(&corr);
+                                    notice.cancellation = Some(Cancellation {
+                                        token: Some(entry.token.clone()),
+                                        reason: Some("TIMEOUT".into()),
+                                        deadline_unix_ms: entry.job.deadline,
+                                    });
+                                    writer.write_all(&notice.frame()?).await?;
+                                    entry.cancelled = true;
+                                }
+                                permits.cancel_for(&corr);
+                                if !entry.grace_started {
+                                    entry.grace_started = true;
+                                    let grace_corr = corr.clone();
+                                    spawn_with_cancel(
+                                        &mut state.tasks,
+                                        entry._done.subscribe(),
+                                        sleep(LEASE_TIMEOUT_GRACE),
+                                        move |()| TaskEvent::GraceExpired(grace_corr, err),
+                                    );
+                                }
+                            }
+                        }
+                        TaskEvent::GraceExpired(corr, err) => {
+                            if state.in_flight.contains_key(&corr) {
+                                return Err(err);
+                            }
+                        }
+                        TaskEvent::CancelCheck(corr, requested) => {
+                            if let Some(entry) = state.in_flight.get_mut(&corr) {
+                                entry.checking_cancel = false;
+                                entry.check_cancel = tokio::time::Instant::now();
+                                if requested && !entry.cancelled {
+                                    let mut notice = self.envelope(&corr);
+                                    notice.cancellation = Some(Cancellation {
+                                        token: Some(entry.token.clone()),
+                                        reason: Some("CANCELLED".into()),
+                                        deadline_unix_ms: entry.job.deadline,
+                                    });
+                                    writer.write_all(&notice.frame()?).await?;
+                                    entry.cancelled = true;
+                                    permits.cancel_for(&corr);
+                                }
+                            }
+                        }
+                        TaskEvent::Finished { corr, token, answer } => {
+                            let (slot_idx, expected_token) = state
+                                .committing
+                                .remove(&corr)
+                                .ok_or_else(|| Error::other("unknown completion"))?;
+                            check(expected_token == token)?;
+                            let mut ack_env = self.envelope(&corr);
+                            ack_env.completion_ack = Some(CompletionAck {
+                                token: Some(token),
+                                status: Some(ack_status(&answer)),
+                                revision: answer.revision,
+                            });
+                            writer.write_all(&ack_env.frame()?).await?;
+                            let now = Instant::now();
+                            while recently_acked
+                                .front()
+                                .is_some_and(|(_, at)| now.duration_since(*at) > Duration::from_secs(5))
+                            {
+                                recently_acked.pop_front();
+                            }
+                            if recently_acked.len() >= 64 {
+                                recently_acked.pop_front();
+                            }
+                            recently_acked.push_back((corr, now));
+                            if !stopping {
+                                Self::offer_slot(slot_idx, events, &mut offers).await?;
+                            }
+                        }
+                    }
+                }
+                msg = rx.recv() => {
+                    let reply = msg.ok_or_else(|| Error::other("executor EOF"))??;
+                    if let Some(req) = reply.permit_request {
+                        let attempt_id = required(req.token.as_ref().and_then(|t| t.attempt_id.as_deref()))?;
+                        let entry = state
+                            .in_flight
+                            .get(attempt_id)
+                            .ok_or_else(|| Error::other("unknown permit task"))?;
+                        check(!entry.wf && req.token.as_ref() == Some(&entry.token))?;
+                        permits.request(
+                            db.clone(),
+                            entry.job.owner.clone(),
+                            required(reply.correlation_id)?,
+                            entry.token.clone(),
+                            req,
+                            entry.cancelled,
+                        )?;
+                    } else if let Some(cancel_token) = reply.permit_cancel {
+                        check(self.pool != "workflow")?;
+                        permits.cancel(&required(reply.correlation_id)?, &cancel_token)?;
+                    } else if let Some(h) = reply.heartbeat {
+                        let seq = h.sequence.unwrap_or_default();
+                        check(seq > sequence)?;
+                        check(h.free_slots.is_none_or(|f| f <= self.slots as u32))?;
+                        for t in &h.active {
+                            let id = t.attempt_id.as_deref().unwrap_or_default();
+                            check(
+                                state.in_flight.contains_key(id)
+                                    || state.committing.contains_key(id)
+                                    || recently_acked.iter().any(|(a, _)| a == id),
+                            )?;
+                        }
+                        for t in &h.reported_by_handler {
+                            check(h.active.iter().any(|a| a == t))?;
+                        }
+                        sequence = seq;
+                        last_rx = tokio::time::Instant::now();
+                        for (corr, entry) in &mut state.in_flight {
+                            if !entry.wf
+                                && !entry.cancelled
+                                && !entry.checking_cancel
+                                && entry.check_cancel.elapsed() >= Duration::from_millis(400)
+                            {
+                                entry.checking_cancel = true;
+                                let cancel_db = db.clone();
+                                let cancel_owner = entry.job.owner.clone();
+                                let cancel_corr = corr.clone();
+                                spawn_with_cancel(
+                                    &mut state.tasks,
+                                    entry._done.subscribe(),
+                                    async move {
+                                        let asked = timeout(
+                                            Duration::from_millis(200),
+                                            cancel_db.cancel_requested(&cancel_owner),
+                                        )
+                                        .await;
+                                        matches!(asked, Ok(Ok(true)))
+                                    },
+                                    move |requested| TaskEvent::CancelCheck(cancel_corr, requested),
+                                );
+                            }
+                        }
+                    } else if reply.workflow_completion.is_some()
+                        || reply.activity_completion.is_some()
+                    {
+                        let corr = required(reply.correlation_id.clone())?;
+                        let entry = state
+                            .in_flight
+                            .remove(&corr)
+                            .ok_or_else(|| Error::other("unexpected completion"))?;
+                        permits.cancel_for(&corr);
+                        let out = self.decode_completion(
+                            &entry.job,
+                            &entry.token,
+                            &entry.schema,
+                            entry.wf,
+                            reply,
+                        )?;
+                        let job = entry.job;
+                        let token = entry.token;
+                        let commit_db = db.clone();
+                        state
+                            .committing
+                            .insert(corr.clone(), (entry.slot_idx, token.clone()));
+                        state.tasks.spawn(async move {
+                            let mut answer = loop {
+                                match timeout(Duration::from_secs(4), async {
+                                    commit_db.finish(&job.owner, job.base, &out).await
+                                })
+                                .await
+                                {
+                                    Ok(Ok(answer)) => break answer,
+                                    _ => sleep(Duration::from_millis(500)).await,
+                                }
+                            };
+                            if job.owner.token.step_id == "s1"
+                                && fault("lose-commit")
+                                && let Ok(dup) = commit_db.finish(&job.owner, job.base, &out).await
+                                && dup.status == FinishStatus::Duplicate
+                            {
+                                answer = dup;
+                            }
+                            println!("ack {} {}", json!(job.owner.token), json!(answer));
+                            TaskEvent::Finished {
+                                corr,
+                                token,
+                                answer,
+                            }
+                        });
+                        last_rx = tokio::time::Instant::now();
+                    } else {
+                        return Err(Error::other("unexpected executor message"));
+                    }
+                }
+                () = sleep_until(watchdog_deadline), if has_in_flight => {
+                    return Err(Error::other("Python loop heartbeat timeout"));
+                }
+            }
+        }
     }
     pub async fn stop(&mut self) -> Result<()> {
         let mut msg = self.envelope(&self.id);
         msg.drain = Some(Drain::default());
         self.send(msg).await?;
-        let reply = self.read().await?;
+        let reply = loop {
+            let reply = self.read().await?;
+            if reply.heartbeat.is_some() {
+                continue;
+            }
+            break reply;
+        };
         check(
             reply.correlation_id.as_ref() == Some(&self.id)
                 && required(reply.drained)?.teardown_error.is_none(),
@@ -412,8 +952,8 @@ pub async fn probe() -> Result<()> {
     timeout(Duration::from_secs(8), async {
         let (tx, mut received) = tokio::sync::mpsc::channel(1);
         let mut wf =
-            Executor::start("workflow", &init, Some(Arc::new(ProbeSink(tx))), true).await?;
-        let mut io = Executor::start("async_io", &init, None, true).await?;
+            Executor::start("workflow", 1, &init, Some(Arc::new(ProbeSink(tx))), true).await?;
+        let mut io = Executor::start("async_io", 1, &init, None, true).await?;
         println!("{}", wf.run(&j, None).await?);
         wf.ack(
             &j,
@@ -428,4 +968,333 @@ pub async fn probe() -> Result<()> {
         io.stop().await
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use queuecumber_core::journal::{Mode, Owner, Permit, Scan, WorkerInfo};
+    use std::sync::Mutex;
+
+    struct FakeJournal {
+        cancel_attempt: Mutex<Option<String>>,
+        finished: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl FakeJournal {
+        fn new() -> Self {
+            Self {
+                cancel_attempt: Mutex::new(None),
+                finished: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LogSink for FakeJournal {
+        async fn store(&self, _batch: &LogBatch) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Journal for FakeJournal {
+        fn lease_policy(&self) -> LeasePolicy {
+            LeasePolicy {
+                duration: Duration::from_secs(10),
+                renew_after: Duration::from_secs(5),
+            }
+        }
+        async fn init(&self) -> Result<Session> {
+            Err(Error::other("unused"))
+        }
+        async fn scan(
+            &self,
+            _worker: &WorkerInfo,
+            _register: bool,
+            _free: &[String],
+        ) -> Result<Scan> {
+            Ok(Scan {
+                pools: vec![],
+                delay_ms: 10,
+                mode: Mode::Serving,
+                generation: 0,
+                admit: true,
+            })
+        }
+        async fn drain(&self, _session: &str, _generation: u64) -> Result<()> {
+            Ok(())
+        }
+        async fn drained(&self, _session: &str) -> Result<bool> {
+            Ok(true)
+        }
+        async fn claim(&self, _session: &str, _pool: &str, _capacity: usize) -> Result<Vec<Claim>> {
+            Ok(vec![])
+        }
+        async fn renew(&self, _owner: &Owner) -> Result<bool> {
+            Ok(true)
+        }
+        async fn finish(&self, owner: &Owner, _base: u64, outcome: &Value) -> Result<Ack> {
+            self.finished
+                .lock()
+                .unwrap()
+                .push((owner.token.attempt_id.clone(), outcome.clone()));
+            Ok(Ack {
+                status: FinishStatus::Committed,
+                revision: Some(2),
+            })
+        }
+        async fn cancel_requested(&self, owner: &Owner) -> Result<bool> {
+            Ok(self.cancel_attempt.lock().unwrap().as_deref()
+                == Some(owner.token.attempt_id.as_str()))
+        }
+        async fn permit(
+            &self,
+            _owner: &Owner,
+            _correlation: &str,
+            _policy: &str,
+            _key: &str,
+        ) -> Result<Permit> {
+            Ok(Permit::Granted)
+        }
+        async fn demand(&self, _queue: &str, _pool: &str, _build: &str) -> Result<bool> {
+            Ok(false)
+        }
+        async fn listen(&self, _session: &str, _wake: watch::Sender<bool>) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn make_executor(slots: usize) -> (Executor, UnixStream, String, String) {
+        let session = "00000000-0000-4000-8000-000000000001".to_string();
+        let id = "00000000-0000-4000-8000-000000000002".to_string();
+        let (parent, peer) = UnixStream::pair().unwrap();
+        let child = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let catalog = json!({
+            "io": {
+                "pool": "async_io",
+                "kind": "activity",
+                "input": "str",
+                "output": "str",
+                "registration": "reg-io",
+            }
+        });
+        let ex = Executor {
+            child,
+            socket: Some(parent),
+            session: session.clone(),
+            id: id.clone(),
+            catalog,
+            pool: "async_io".into(),
+            slots,
+        };
+        (ex, peer, session, id)
+    }
+
+    fn make_job(session: &str, attempt: &str) -> Job {
+        Job {
+            request: Claim {
+                owner: Owner {
+                    session: session.into(),
+                    token: queuecumber_core::journal::Token {
+                        namespace: "cloud".into(),
+                        tenant_id: "t1".into(),
+                        run_id: "00000000-0000-4000-8000-000000000010".into(),
+                        command_id: "00000000-0000-4000-8000-000000000011".into(),
+                        attempt_id: attempt.into(),
+                        epoch: 1,
+                        step_id: "s1".into(),
+                    },
+                },
+                base: 1,
+                handler: "io".into(),
+                input: json!("ok"),
+                budget_ms: 10_000,
+                deadline: None,
+                previous: None,
+                history: None,
+                effect: Some("eff-1".into()),
+                number: Some(1),
+                reconcile: false,
+            },
+            claimed: Instant::now(),
+        }
+    }
+
+    fn peer_env(session: &str, id: &str, corr: &str) -> Envelope {
+        Envelope {
+            protocol_major: Some(MAJOR),
+            worker_session_id: Some(session.into()),
+            executor_id: Some(id.into()),
+            correlation_id: Some(corr.into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn multislot_concurrent_cancel_and_drain() {
+        let (mut ex, mut peer, session, id) = make_executor(3);
+        let db = Arc::new(FakeJournal::new());
+        let (tx, mut rx) = mpsc::channel(16);
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let a1 = "00000000-0000-4000-8000-000000000101";
+        let a2 = "00000000-0000-4000-8000-000000000102";
+        *db.cancel_attempt.lock().unwrap() = Some(a1.into());
+
+        let db_serve = db.clone();
+        let serve = tokio::spawn(async move {
+            let res = ex.serve(db_serve, &[0, 1, 2], &tx, &mut stop_rx).await;
+            ex.kill().await;
+            res
+        });
+
+        let mut offers = HashMap::new();
+        for _ in 0..3 {
+            let Event::Available(slot, offer) = rx.recv().await.unwrap() else {
+                panic!("expected Available");
+            };
+            offers.insert(slot, offer);
+        }
+        offers
+            .remove(&0)
+            .unwrap()
+            .send(make_job(&session, a1))
+            .unwrap();
+        offers
+            .remove(&1)
+            .unwrap()
+            .send(make_job(&session, a2))
+            .unwrap();
+
+        let t1 = receive(&mut peer)
+            .await
+            .unwrap()
+            .activity_task
+            .unwrap()
+            .task
+            .unwrap()
+            .token
+            .unwrap();
+        let t2 = receive(&mut peer)
+            .await
+            .unwrap()
+            .activity_task
+            .unwrap()
+            .task
+            .unwrap()
+            .token
+            .unwrap();
+        assert_eq!(t1.attempt_id.as_deref(), Some(a1));
+        assert_eq!(t2.attempt_id.as_deref(), Some(a2));
+
+        // Wait past the 400ms cancel check interval, then send one heartbeat listing both.
+        sleep(Duration::from_millis(450)).await;
+        let mut hb = peer_env(&session, &id, &id);
+        hb.heartbeat = Some(Heartbeat {
+            sequence: Some(1),
+            free_slots: Some(1),
+            active: vec![t1.clone(), t2.clone()],
+            reported_by_handler: vec![t2.clone()],
+        });
+        peer.write_all(&hb.frame().unwrap()).await.unwrap();
+
+        // Only a1 should be cancelled; sibling a2 stays untouched.
+        let cancel_msg = receive(&mut peer).await.unwrap();
+        assert_eq!(cancel_msg.correlation_id.as_deref(), Some(a1));
+        assert_eq!(
+            cancel_msg
+                .cancellation
+                .unwrap()
+                .token
+                .unwrap()
+                .attempt_id
+                .as_deref(),
+            Some(a1)
+        );
+
+        // Initiate Drain while BOTH tasks are still active.
+        stop_tx.send_replace(true);
+        // Unused offer on slot 2 must be closed immediately (never accepts new work after drain).
+        timeout(Duration::from_secs(1), offers.remove(&2).unwrap().closed())
+            .await
+            .expect("unused offer should close on drain");
+
+        // Complete both tasks and verify acks arrive before Drain.
+        for (attempt, tok, val) in [(a1, t1, "cancelled"), (a2, t2, "ok")] {
+            let mut comp = peer_env(&session, &id, attempt);
+            comp.activity_completion = Some(ActivityCompletion {
+                token: Some(tok),
+                success: Some(Payload {
+                    codec: Some("json".into()),
+                    schema_id: Some("str".into()),
+                    inline_data: Some(serde_json::to_vec(&val).unwrap()),
+                    blob: None,
+                }),
+                ..Default::default()
+            });
+            peer.write_all(&comp.frame().unwrap()).await.unwrap();
+        }
+        let mut acked = vec![];
+        for _ in 0..2 {
+            let ack = receive(&mut peer).await.unwrap();
+            assert!(ack.completion_ack.is_some());
+            acked.push(ack.correlation_id.unwrap());
+        }
+        acked.sort();
+        assert_eq!(acked, vec![a1.to_string(), a2.to_string()]);
+
+        // Now Drain must arrive; send Drained.
+        let drain = receive(&mut peer).await.unwrap();
+        assert!(drain.drain.is_some());
+        let mut drained = peer_env(&session, &id, drain.correlation_id.as_deref().unwrap());
+        drained.drained = Some(Drained::default());
+        peer.write_all(&drained.frame().unwrap()).await.unwrap();
+        drop(peer);
+        serve.await.unwrap().expect("drain should succeed cleanly");
+        assert_eq!(db.finished.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn multislot_crash_drops_unused_offers_without_lease_inheritance() {
+        let (mut ex, mut peer, session, _id) = make_executor(2);
+        let db = Arc::new(FakeJournal::new());
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_stop_tx, mut stop_rx) = watch::channel(false);
+        let serve = tokio::spawn(async move {
+            let res = ex.serve(db, &[0, 1], &tx, &mut stop_rx).await;
+            ex.kill().await;
+            res
+        });
+
+        let Event::Available(slot0, offer0) = rx.recv().await.unwrap() else {
+            panic!("expected Available");
+        };
+        let Event::Available(slot1, offer1) = rx.recv().await.unwrap() else {
+            panic!("expected Available");
+        };
+        assert_ne!(slot0, slot1);
+        offer0
+            .send(make_job(&session, "00000000-0000-4000-8000-000000000201"))
+            .unwrap();
+        let _ = receive(&mut peer).await.unwrap();
+        // Simulate sudden executor crash (EOF).
+        drop(peer);
+        let err = serve.await.unwrap().unwrap_err();
+        assert!(
+            err.kind() == std::io::ErrorKind::UnexpectedEof
+                || err.to_string().to_lowercase().contains("eof"),
+            "unexpected error: {err}"
+        );
+        // Unused offer belonging to dead child must reject sends (no lease inheritance).
+        assert!(offer1.is_closed());
+        assert!(
+            offer1
+                .send(make_job(&session, "00000000-0000-4000-8000-000000000202"))
+                .is_err()
+        );
+    }
 }

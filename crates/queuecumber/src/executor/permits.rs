@@ -10,6 +10,7 @@ use queuecumber_core::{
 use std::{
     collections::HashMap,
     io::{Error, Result},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -104,6 +105,72 @@ impl<'a> Pending<'a> {
                 }
             }
         }
+    }
+}
+
+/// Permit waits across multiple concurrent activities in one executor.
+/// Dropping this collection cancels all outstanding storage calls.
+#[derive(Default)]
+pub(super) struct MuxPermits {
+    waits: FuturesUnordered<BoxFuture<'static, (String, Token, bool)>>,
+    entries: HashMap<String, (String, Token, Option<oneshot::Sender<()>>)>,
+}
+
+impl MuxPermits {
+    pub fn request(
+        &mut self,
+        db: Arc<dyn Journal>,
+        owner: Owner,
+        id: String,
+        token: Token,
+        req: PermitRequest,
+        cancelled: bool,
+    ) -> Result<()> {
+        let policy = required(req.policy)?;
+        let key = required(req.key)?;
+        let owner_corr = owner.token.attempt_id.clone();
+        check(!policy.is_empty() && !key.is_empty() && !self.entries.contains_key(&id))?;
+        let (stop, stopped) = oneshot::channel();
+        self.entries
+            .insert(id.clone(), (owner_corr, token.clone(), Some(stop)));
+        self.waits.push(Box::pin(async move {
+            let granted = !cancelled
+                && tokio::select! {
+                    biased;
+                    _ = stopped => false,
+                    result = acquire(|| db.permit(&owner, &id, &policy, &key)) => result,
+                };
+            (id, token, granted)
+        }));
+        Ok(())
+    }
+
+    pub fn cancel(&mut self, id: &str, token: &Token) -> Result<()> {
+        let Some((_, expected, stop)) = self.entries.get_mut(id) else {
+            return Err(Error::other("unknown permit cancellation"));
+        };
+        check(expected == token)?;
+        // Keep the ID reserved until its terminal reply is sent.
+        stop.take();
+        Ok(())
+    }
+
+    pub fn cancel_for(&mut self, owner_corr: &str) {
+        for (entry_owner, _, stop) in self.entries.values_mut() {
+            if entry_owner == owner_corr {
+                stop.take();
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.waits.is_empty()
+    }
+
+    pub async fn next(&mut self) -> Option<(String, Token, bool)> {
+        let (id, token, granted) = self.waits.next().await?;
+        self.entries.remove(&id);
+        Some((id, token, granted))
     }
 }
 

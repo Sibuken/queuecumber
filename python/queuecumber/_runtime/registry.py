@@ -2,11 +2,11 @@
 
 """Resolve a trusted deployment setting once, separately from client imports."""
 
+import os
 from functools import cache
 from importlib import import_module
 
 from queuecumber.app import App
-from queuecumber.settings import application_settings
 
 _EXAMPLES = {
     "batch": "examples.vm_batch:app",
@@ -36,4 +36,4 @@ def load_app(target: str) -> App:
 @cache
 def get_app() -> App:
     """Resolve the configured application registry."""
-    return load_app(application_settings().app)
+    return load_app(os.environ.get("QUEUECUMBER_APP", "snapshot"))
