@@ -1,13 +1,37 @@
 //! Read a leased business intent, commit at the target, then fence the source
 //! acknowledgement by attempt. No connection is held across remote delivery.
-use crate::pool::Pool;
+use crate::{pool::Pool, tls::Tls};
 use async_trait::async_trait;
 use queuecumber_core::{Delivery, StartTarget};
 use serde_json::{Value, json};
-use std::io::{Error, Result};
-use tokio_postgres::types::Type;
+use std::{
+    future::poll_fn,
+    io::{Error, Result},
+    time::Duration,
+};
+use tokio::{
+    sync::{Mutex, watch},
+    task::JoinHandle,
+    time::sleep,
+};
+use tokio_postgres::{AsyncMessage, types::Type};
 
-pub struct Outbox(Pool);
+struct Listener {
+    rx: watch::Receiver<u64>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+pub struct Outbox {
+    pool: Pool,
+    dsn: String,
+    listener: Mutex<Option<Listener>>,
+}
 pub struct Target(Pool);
 
 pub struct Intent {
@@ -16,9 +40,40 @@ pub struct Intent {
     review: bool,
 }
 
+async fn listen_once(dsn: &str, tx: &watch::Sender<u64>) -> Result<()> {
+    let (client, mut conn) = tokio_postgres::connect(dsn, Tls)
+        .await
+        .map_err(Error::other)?;
+    let mut subscribe = Box::pin(client.batch_execute("LISTEN qc_starts_ready"));
+    let mut active = false;
+    loop {
+        tokio::select! {
+            result = &mut subscribe, if !active => {
+                result.map_err(Error::other)?;
+                active = true;
+                tx.send_modify(|n| *n = n.wrapping_add(1));
+            }
+            event = poll_fn(|cx| conn.poll_message(cx)) => match event {
+                Some(Ok(AsyncMessage::Notification(_))) if active => {
+                    tx.send_modify(|n| *n = n.wrapping_add(1));
+                }
+                Some(Ok(_)) => {}
+                _ => return Err(Error::other("listener disconnected")),
+            }
+        }
+    }
+}
+
+async fn listen_loop(dsn: String, tx: watch::Sender<u64>) {
+    loop {
+        let _ = listen_once(&dsn, &tx).await;
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
 impl Outbox {
     pub async fn open(dsn: String, size: usize) -> Result<Self> {
-        let pool = Pool::new(dsn.into(), size);
+        let pool = Pool::new(dsn.clone().into(), size);
         let c = pool.get().await?;
         if !c
             .query_typed(
@@ -32,10 +87,16 @@ impl Outbox {
             return Err(Error::other("expected a separate business database"));
         }
         c.recycle();
-        Ok(Self(pool))
+        // Spawn the best-effort LISTEN session lazily on the first wait() so
+        // one-shot status/relay commands do not open an extra connection.
+        Ok(Self {
+            pool,
+            dsn,
+            listener: Mutex::new(None),
+        })
     }
     pub async fn status(&self) -> Result<Value> {
-        let c = self.0.get().await?;
+        let c = self.pool.get().await?;
         let rows = c
             .query_typed(
                 "select count(*) filter(where not review), count(*) filter(where review),
@@ -51,7 +112,7 @@ impl Outbox {
         Ok(result)
     }
     pub async fn lease(&self) -> Result<Option<Intent>> {
-        let c = self.0.get().await?;
+        let c = self.pool.get().await?;
         let rows = c
             .query_typed(
                 "with next as (
@@ -84,7 +145,7 @@ impl Outbox {
             Delivery::Retry(code) => (None, Some(code), false),
             Delivery::Review(code) => (None, Some(code), true),
         };
-        let c = self.0.get().await?;
+        let c = self.pool.get().await?;
         let rows = c
             .query_typed(
                 "update qc_starts set accepted=$1::text::uuid,last_error=$2,review=$3,
@@ -182,6 +243,20 @@ impl queuecumber_core::IntentSource for Outbox {
             return Ok(None);
         };
         self.deliver(intent, target).await.map(Some)
+    }
+    async fn wait(&self, timeout: Duration) {
+        let mut guard = self.listener.lock().await;
+        let listener = guard.get_or_insert_with(|| {
+            let (tx, rx) = watch::channel(0u64);
+            let task = tokio::spawn(listen_loop(self.dsn.clone(), tx));
+            Listener { rx, task }
+        });
+        if tokio::time::timeout(timeout, listener.rx.changed())
+            .await
+            .is_ok()
+        {
+            let _ = *listener.rx.borrow_and_update();
+        }
     }
 }
 

@@ -2,7 +2,8 @@
 
 """The SDK can use a backend without opening any PostgreSQL connections."""
 
-from typing import get_args
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, get_args
 from unittest.mock import Mock
 
 import pytest
@@ -10,6 +11,9 @@ import pytest
 from queuecumber import App, Client, WorkflowContext
 from queuecumber.backend import Backend, ClientCommand, RunKey
 from queuecumber.postgres import Postgres
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
 app = App("cloud")
 
@@ -127,3 +131,55 @@ async def test_denied_child_blocks_rerun() -> None:
             failed_only=True,
         )
     assert not backend.commands
+
+
+async def test_adaptive_polling_and_authorization() -> None:
+    states = iter([("RUNNING", None), ("RUNNING", None), ("SUCCEEDED", "BOX-18")])
+    checks: list[tuple[str, str]] = []
+    poller_entries = 0
+
+    class FastBackend(RecordingBackend):
+        @asynccontextmanager
+        async def result_poller(
+            self,
+        ) -> AsyncGenerator[Callable[[RunKey], Awaitable[tuple[str, object]]]]:
+            nonlocal poller_entries
+            poller_entries += 1
+
+            async def read(key: RunKey) -> tuple[str, object]:
+                self.reads.append(key)
+                return next(states)
+
+            yield read
+
+    backend = FastBackend()
+    client = Client(
+        app,
+        "cloud",
+        "shop",
+        backend=backend,
+        authorize=lambda _ns, _tenant, action, target: (
+            checks.append((action, target)) is None
+        ),
+    )
+    handle = await client.start(label, "BOX-18", idempotency_key="fast")
+    assert await handle.result(timeout=1) == "BOX-18"
+    assert poller_entries == 1
+    assert len(backend.reads) == 3
+    assert checks == [
+        ("start", label.name),
+        ("read", handle.run_id),
+        ("read", handle.run_id),
+        ("read", handle.run_id),
+    ]
+
+    plain_states = iter([("RUNNING", None), ("SUCCEEDED", "BOX-19")])
+
+    class PlainBackend(RecordingBackend):
+        async def result(self, key: RunKey) -> tuple:
+            self.reads.append(key)
+            return next(plain_states)
+
+    plain_client = Client(app, "cloud", "shop", backend=PlainBackend())
+    plain_handle = await plain_client.start(label, "BOX-19", idempotency_key="plain")
+    assert await plain_handle.result(timeout=1) == "BOX-19"

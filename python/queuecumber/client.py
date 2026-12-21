@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Unpack
+from typing import TYPE_CHECKING, Any, Protocol, Unpack, runtime_checkable
 
 from ._submission import Submission
 from .activity import InputT, T, WorkflowFailed
@@ -14,13 +14,27 @@ from .codec import schema_id, typed
 from .scheduling import ScheduleOptions, schedule_definition
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
     from .app import App
     from .backend import ClientCommand
     from .workflow import Handler
+
+_FAST_POLL_SECONDS = 0.005
+_FAST_PHASE_SECONDS = 0.3
+_SLOW_POLL_SECONDS = 0.05
+
+
+@runtime_checkable
+class _FastPollBackend(Protocol):
+    def result_poller(
+        self,
+    ) -> AbstractAsyncContextManager[
+        Callable[[RunKey], Awaitable[tuple[str, Any]]]
+    ]: ...
 
 
 class RunHandle[T]:
@@ -38,6 +52,10 @@ class RunHandle[T]:
             RunKey(self.client.namespace, self.client.tenant, self.run_id),
         )
 
+    def _raise_if_failed(self, state: str, value: Any) -> None:  # noqa: ANN401
+        if state in ("FAILED", "CANCELLED", "TIMED_OUT", "NON_DETERMINISTIC"):
+            raise WorkflowFailed(state, value)
+
     async def status(self) -> str:
         """Read the current state without waiting for completion."""
         return (await self._read())[0]
@@ -46,13 +64,41 @@ class RunHandle[T]:
     async def result(self, timeout: float | None = None) -> T:  # noqa: ASYNC109
         """Poll for a typed result until the run closes or the local wait expires."""
         async with asyncio.timeout(timeout):
+            started = asyncio.get_running_loop().time()
+            key = RunKey(self.client.namespace, self.client.tenant, self.run_id)
+            backend = self.client.backend
+            if isinstance(backend, _FastPollBackend):
+                async with backend.result_poller() as read:
+                    while True:
+                        self.client.check("read", self.run_id)
+                        state, value = await read(key)
+                        if state == "SUCCEEDED":
+                            return typed(self.output, value, decode=True)
+                        self._raise_if_failed(state, value)
+                        if (
+                            asyncio.get_running_loop().time() - started
+                            >= _FAST_PHASE_SECONDS
+                        ):
+                            break
+                        await asyncio.sleep(_FAST_POLL_SECONDS)
+            else:
+                while True:
+                    state, value = await self._read()
+                    if state == "SUCCEEDED":
+                        return typed(self.output, value, decode=True)
+                    self._raise_if_failed(state, value)
+                    if (
+                        asyncio.get_running_loop().time() - started
+                        >= _FAST_PHASE_SECONDS
+                    ):
+                        break
+                    await asyncio.sleep(_FAST_POLL_SECONDS)
             while True:
                 state, value = await self._read()
                 if state == "SUCCEEDED":
                     return typed(self.output, value, decode=True)
-                if state in ("FAILED", "CANCELLED", "TIMED_OUT", "NON_DETERMINISTIC"):
-                    raise WorkflowFailed(state, value)
-                await asyncio.sleep(0.05)
+                self._raise_if_failed(state, value)
+                await asyncio.sleep(_SLOW_POLL_SECONDS)
 
 
 class Client(Submission):

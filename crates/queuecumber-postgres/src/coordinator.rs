@@ -14,6 +14,7 @@ use tokio::{
 use tokio_postgres::{AsyncMessage, Client, Config};
 
 const SECOND: Duration = Duration::from_secs(1);
+const CLEANUP_BATCH: i32 = 200;
 
 pub(crate) async fn run(dsn: &str, session: &str, snapshot: watch::Sender<String>) {
     let Ok(mut config) = dsn.parse::<Config>() else {
@@ -138,11 +139,20 @@ async fn collect(dsn: &str, session: &str, snapshot: &watch::Sender<String>) {
             ).await.map_err(Error::other)?;
             publish(snapshot, Some(data), true);
             if cycles == 0 {
-                db.execute("select queuecumber.cleanup(now(),32)", &[])
+                let row = db
+                    .query_one("select queuecumber.cleanup(now(),$1)", &[&CLEANUP_BATCH])
                     .await
                     .map_err(Error::other)?;
+                let purged: i32 = row.get(0);
+                // Keep draining every tick while a backlog fills the batch.
+                cycles = if purged >= CLEANUP_BATCH {
+                    0
+                } else {
+                    (cycles + 1) % 30
+                };
+            } else {
+                cycles = (cycles + 1) % 30;
             }
-            cycles = (cycles + 1) % 30;
             db.recycle();
             Ok::<_, Error>(())
         };

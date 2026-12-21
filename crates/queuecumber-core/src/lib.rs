@@ -82,6 +82,10 @@ pub trait IntentSource: Send + Sync {
     async fn status(&self) -> Result<Value>;
     /// None means no work. Some(false) is an attempted but unaccepted delivery.
     async fn forward(&self, target: &dyn StartTarget) -> Result<Option<bool>>;
+    /// Wait until new work may be ready or `timeout` elapses.
+    async fn wait(&self, timeout: std::time::Duration) {
+        tokio::time::sleep(timeout).await;
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -94,6 +98,12 @@ pub struct LogBatch {
 #[async_trait]
 pub trait LogSink: Send + Sync {
     async fn store(&self, batch: &LogBatch) -> Result<()>;
+    async fn store_many(&self, batches: &[LogBatch]) -> Result<()> {
+        for batch in batches {
+            self.store(batch).await?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

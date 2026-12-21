@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
-    time::{sleep, timeout},
+    time::timeout,
 };
 
 const LIMIT: usize = 32;
@@ -94,7 +94,7 @@ pub async fn command(args: &[String]) -> Result<()> {
             tokio::select! {
                 _=term.recv()=>return Ok(()),
                 _=interrupt.recv()=>return Ok(()),
-                _=sleep(Duration::from_secs(1))=>{}
+                _=source.wait(Duration::from_secs(1))=>{}
             }
         }
     }

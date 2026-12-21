@@ -116,3 +116,34 @@ def test_ac108_invalid_operations() -> None:
     for fn in (clock, choice, file_io):
         with pytest.raises(ValueError, match="unsupported workflow reference"):
             App("bad").workflow(fn)
+
+
+async def test_deterministic_cache_skips_disassembly_but_catches_monkeypatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dis  # noqa: PLC0415
+
+    # Warm the cache for prepare_snapshot.
+    assert await activate(prepare_snapshot, archive[0]["input"], archive, "run") == {
+        "success": "snap-42",
+    }
+
+    calls = 0
+    real_get_instructions = dis.get_instructions
+
+    def counting_get_instructions(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real_get_instructions(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dis, "get_instructions", counting_get_instructions)
+    assert await activate(prepare_snapshot, archive[0]["input"], archive, "run") == {
+        "success": "snap-42",
+    }
+    assert calls == 0
+
+    # A tampered global must still invalidate the cached snapshot and diverge.
+    monkeypatch.setattr(snapshot, "create_snapshot", time.time)
+    decision = await activate(prepare_snapshot, archive[0]["input"], archive, "run")
+    assert decision["divergence"]["seq"] == 2
+    assert calls == 1  # Only inspect.getclosurevars re-runs on invalidation.

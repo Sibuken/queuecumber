@@ -66,19 +66,19 @@ impl Buffers {
 pub(super) async fn flush(buffers: &Mutex<Buffers>, sink: &dyn LogSink) {
     // No lock across I/O. A concurrent append dirties the next snapshot.
     let pending = buffers.lock().unwrap().pending();
-    for batch in pending {
-        if !matches!(
-            timeout(Duration::from_secs(3), sink.store(&batch)).await,
-            Ok(Ok(()))
-        ) && let Some(a) = buffers
-            .lock()
-            .unwrap()
-            .0
-            .iter_mut()
-            .find(|a| a.id == batch.attempt_id)
-        {
-            a.incomplete = true;
-            a.dirty = true;
+    if pending.is_empty() {
+        return;
+    }
+    if !matches!(
+        timeout(Duration::from_secs(3), sink.store_many(&pending)).await,
+        Ok(Ok(()))
+    ) {
+        let mut guard = buffers.lock().unwrap();
+        for batch in &pending {
+            if let Some(a) = guard.0.iter_mut().find(|a| a.id == batch.attempt_id) {
+                a.incomplete = true;
+                a.dirty = true;
+            }
         }
     }
 }
@@ -131,5 +131,59 @@ mod tests {
         let batch = b.pending().pop().unwrap();
         assert!(batch.incomplete);
         assert_eq!(batch.entries.len(), 2);
+    }
+
+    struct Recording {
+        calls: Mutex<Vec<Vec<String>>>,
+        fail: bool,
+    }
+    #[async_trait::async_trait]
+    impl LogSink for Recording {
+        async fn store(&self, _: &LogBatch) -> Result<()> {
+            panic!("flush must use store_many")
+        }
+        async fn store_many(&self, batches: &[LogBatch]) -> Result<()> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(batches.iter().map(|b| b.attempt_id.clone()).collect());
+            if self.fail {
+                Err(Error::other("busy"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn flush_batches_multiple_attempts_and_redirties_all_on_failure() {
+        let buffers = Mutex::new(Buffers::default());
+        {
+            let mut b = buffers.lock().unwrap();
+            b.record("a", Some(json!({"n":1})), false);
+            b.record("b", Some(json!({"n":2})), false);
+        }
+        let ok_sink = Recording {
+            calls: Mutex::new(Vec::new()),
+            fail: false,
+        };
+        flush(&buffers, &ok_sink).await;
+        assert_eq!(*ok_sink.calls.lock().unwrap(), vec![vec!["a", "b"]]);
+        assert!(buffers.lock().unwrap().pending().is_empty());
+
+        {
+            let mut b = buffers.lock().unwrap();
+            b.record("a", Some(json!({"n":3})), false);
+            b.record("b", Some(json!({"n":4})), false);
+        }
+        let bad_sink = Recording {
+            calls: Mutex::new(Vec::new()),
+            fail: true,
+        };
+        flush(&buffers, &bad_sink).await;
+        assert_eq!(*bad_sink.calls.lock().unwrap(), vec![vec!["a", "b"]]);
+        let retried = buffers.lock().unwrap().pending();
+        assert_eq!(retried.len(), 2);
+        assert!(retried.iter().all(|b| b.incomplete));
     }
 }

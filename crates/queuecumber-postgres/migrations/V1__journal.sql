@@ -98,6 +98,8 @@ CREATE TABLE request_keys (
     CONSTRAINT request_keys_pkey PRIMARY KEY (namespace, tenant, workflow, key)
 );
 
+CREATE INDEX request_keys_expiry ON request_keys (expires_at) WHERE isfinite(expires_at);
+
 CREATE TABLE retention (
     singleton BOOLEAN DEFAULT true NOT NULL,
     success INTERVAL DEFAULT '7 days'::interval NOT NULL,
@@ -237,6 +239,8 @@ CREATE UNIQUE INDEX active_work ON runs (namespace, tenant, workflow, active_key
 CREATE INDEX cleanup_due ON runs (closed_at, run_id) WHERE ((purged_at IS NULL) AND (closed_at IS NOT NULL));
 
 CREATE INDEX closed ON runs (closed_at, run_id) WHERE (closed_at IS NOT NULL);
+
+CREATE INDEX failed_runs ON runs (run_id) WHERE status IN ('FAILED', 'TIMED_OUT', 'NON_DETERMINISTIC');
 
 CREATE INDEX open_locks ON runs (namespace, resource_key, lock_ticket) WHERE ((closed_at IS NULL) AND (resource_key IS NOT NULL));
 
@@ -459,9 +463,13 @@ CREATE TABLE attempts (
 
 CREATE INDEX attempt_timeline ON attempts (run_id, began_at);
 
+CREATE INDEX attempts_began ON attempts (began_at DESC) INCLUDE (command_id);
+
 CREATE INDEX busy_worker ON attempts (session_id, command_id) WHERE state='RUNNING';
 
 CREATE INDEX expired ON attempts (lease_until, attempt_id) WHERE (state = 'RUNNING'::text);
+
+CREATE INDEX lost_attempts ON attempts (attempt_id) WHERE (state = 'LOST'::text);
 
 CREATE UNIQUE INDEX live_attempt ON attempts (run_id, step_id) WHERE (state = 'RUNNING'::text);
 
@@ -486,6 +494,8 @@ CREATE TABLE history (
     CONSTRAINT history_run_id_fkey FOREIGN KEY(run_id) REFERENCES runs (run_id)
 );
 
+CREATE INDEX retry_history ON history (run_id) WHERE data->>'event' = 'RetryScheduled';
+
 CREATE TABLE log_buffers (
     attempt_id UUID NOT NULL,
     last_batch_at TIMESTAMP WITH TIME ZONE,
@@ -496,6 +506,8 @@ CREATE TABLE log_buffers (
     CONSTRAINT log_buffers_entries_check CHECK (jsonb_array_length(entries) <= 500 AND octet_length(entries::text) <= 262144),
     CONSTRAINT log_buffers_attempt_id_fkey FOREIGN KEY(attempt_id) REFERENCES attempts (attempt_id)
 );
+
+CREATE INDEX incomplete_logs ON log_buffers (attempt_id) WHERE incomplete;
 
 CREATE TABLE permit_requests (
     attempt_id UUID NOT NULL,
@@ -550,7 +562,7 @@ begin
    select count(*) from attempts a join commands c using(command_id)
    where a.session_id=w.id and a.state='RUNNING' and c.pool=cmd.pool)
  limit 1;
- if found then
+ if found and pg_try_advisory_xact_lock(17439004, hashtext(target::text)) then
   perform pg_notify('qc_'||replace(target::text,'-',''),'');
  end if;
 end$$;
