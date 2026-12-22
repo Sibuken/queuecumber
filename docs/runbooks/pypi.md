@@ -1,12 +1,12 @@
 # Publishing Queuecumber wheels to PyPI
 
-The [Python package workflow](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) builds one wheel for each combination of Linux (glibc 2.28+) or macOS with x86-64 or ARM64. Maturin packages the SDK and the compiled Rust CLI and worker. Linux jobs use Zig to target the declared glibc baseline. The project publishes wheels only. A source build requires a checkout with the Rust toolchain.
+The [Python package workflow](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) builds one wheel for each combination of Linux (glibc 2.28+, x86-64 and ARM64) or macOS ARM64. Intel Mac wheels are not built. Maturin packages the SDK and the compiled Rust CLI and worker. Linux jobs use Zig to target the declared glibc baseline. The project publishes wheels only. A source build requires a checkout with the Rust toolchain.
 
-Each build retains two artifacts per platform for 14 days. `python-package-*` contains only the Queuecumber wheel. `offline-cp314-*` also contains the wheels for the PostgreSQL extra and its dependencies, verified against `requirements-runtime.lock`, and SHA256SUMS. Only the first set can reach PyPI and GitHub Releases. Pull requests, pushes and manual runs without a version build and verify artifacts. A manual run on master with a version also publishes and tags the selected commit.
+Each build retains two artifacts per platform for 14 days. `python-package-*` contains only the Queuecumber wheel. `offline-cp314-*` also contains the wheels for the PostgreSQL extra and its dependencies, verified against `requirements-runtime.lock`, and SHA256SUMS. Only the first set can reach PyPI and GitHub Releases. Pull requests, pushes to master and manual runs build and verify artifacts only. Pushing a `v<version>` tag builds the same wheels and then publishes them and creates the GitHub release for that tag.
 
 ## Owner setup
 
-1. Create the [GitHub environment](https://github.com/Sibuken/queuecumber/settings/environments) named pypi. Restrict publication to master, require reviewer approval and limit release tag creation to trusted contributors.
+1. Create the [GitHub environment](https://github.com/Sibuken/queuecumber/settings/environments) named pypi. Restrict publication to the `v*.*.*` tags under deployment branches and tags, require reviewer approval and limit release tag creation to trusted contributors.
 2. For a new project register a pending GitHub publisher in [PyPI account publishing](https://pypi.org/manage/account/publishing/). For an existing project use its Publishing settings.
 
 | Field | Value |
@@ -33,10 +33,9 @@ Push the checked commit to master and wait for Python package, recovery and Supp
 
 ## Release
 
-1. Select **Run workflow** on master in [Python package](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml).
-2. Enter the version without the v prefix. Leave it empty for verification only. Let the workflow create both the tag and release.
-3. The build checks version, tag availability and recovery and supply results for the selected SHA. Verify the SHA and hashes from this run before approving the pypi job.
-4. After upload, a separate job with `contents: write` creates the tag at the same commit and attaches the wheels and release notes. If only that step failed, check tag and release state and choose **Re-run failed jobs**.
+1. Tag the checked master commit and push the tag: `git tag v0.4.1 && git push origin v0.4.1`. The tag name is the release trigger; there is no manual version input.
+2. The tag build requires the tagged commit to be on master with successful recovery and supply results for the exact SHA, and checks the tag against the version in pyproject.toml. Verify the SHA and hashes from this run before approving the pypi job.
+3. After upload, a separate job with `contents: write` creates the GitHub release for the existing tag and attaches the wheels and release notes. If only that step failed, check tag and release state and choose **Re-run failed jobs**; a retry uploads the wheels to the existing release instead of failing on a duplicate.
 
 Verify the [package page](https://pypi.org/project/queuecumber/) and a clean Python 3.14 installation. Test `from queuecumber import App, Client` in the base environment. Install `queuecumber[postgres]` for the same version and test `from queuecumber.outbox import Outbox, OutboxStart`. Activate the environment and check `queuecumber --version` and the [offline install](../site/en/deployment/host.md).
 

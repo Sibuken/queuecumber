@@ -15,6 +15,7 @@
 | `queuecumber watch PROJECT --file FILE` | Следить за очередью и запускать [воркер Compose](../deployment/compose.md) на хосте Docker |
 | `queuecumber watch PROJECT --file FILE --once` | Дождаться работы, при необходимости запустить воркер и вывести время обнаружения задачи в формате JSON |
 | `queuecumber watch PROJECT --check-minimum 0` | Перед остановкой последнего воркера проверить регистрацию наблюдателя с тем же проектом и `QC_BUILD` |
+| `queuecumber worker plan [--json]` | Показать [расчёт пулов](../deployment/scaling.md) для текущего журнала без запуска воркера |
 | `queuecumber worker start` | Запустить супервизор и исполнителей |
 | `queuecumber ui` | Запустить API управления и раздачу установленной панели |
 | `queuecumber --version` | Показать версию бинарника |

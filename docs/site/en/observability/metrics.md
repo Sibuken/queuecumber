@@ -48,6 +48,7 @@ Add a [Prometheus data source](https://grafana.com/docs/grafana/latest/datasourc
 | --- | --- |
 | How many coordinators are active? | `sum by (journal) (queuecumber_coordinator{job="queuecumber"})` |
 | How many slots can take work? | `sum by (journal) (queuecumber_available_slots{job="queuecumber"})` |
+| How many slots has automatic sizing paused? | `sum by (journal) (queuecumber_paused_slots{job="queuecumber"})` |
 | Which executor groups restarted? | `increase(queuecumber_restarts_total{job="queuecumber"}[5m])` |
 | How many commands are due? | `max by (journal) (queuecumber_queue_depth{job="queuecumber"})` |
 | How long has the oldest due command waited? | `max by (journal) (queuecumber_queue_age_seconds{job="queuecumber"})` |

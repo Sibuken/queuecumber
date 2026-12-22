@@ -23,6 +23,7 @@ from examples.benchmark.orders.stats import summarize
 
 logger = logging.getLogger(__name__)
 MIN_BATCH = 2
+MAX_ASYNC_SLOTS = 16
 MAX_BATCH = 20
 MAX_CONCURRENCY = 50
 MAX_DELAY_MS = 5000
@@ -190,7 +191,8 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
             slots = journal.execute(
                 "select slots from queuecumber.worker_sessions where active and ready",
             ).fetchall()
-            if len(slots) != 1 or slots[0][0].get("async_io") != (args.processes or 2):
+            expected = (args.processes or 2) * args.slots_per_process
+            if len(slots) != 1 or slots[0][0].get("async_io") != expected:
                 msg = f"Unexpected registered pools: {slots}"
                 raise RuntimeError(msg)
             config["slots"] = slots[0][0]
@@ -256,16 +258,20 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
     )
 
 
-def main() -> None:
-    """Run the example with its configured dependencies."""
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--processes",
         type=int,
         choices=(1, 2, 4, 8),
         help="Run Queuecumber alone with this many async_io processes in one worker",
+    )
+    parser.add_argument(
+        "--slots-per-process",
+        type=int,
+        choices=range(1, 17),
+        default=1,
+        help="Async slots per Python process for Queuecumber-only measurements",
     )
     parser.add_argument(
         "--queuecumber-only",
@@ -278,7 +284,11 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=12)
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
+    if args.slots_per_process > 1 and args.processes is None:
+        args.processes = 2
     args.queuecumber_only |= args.processes is not None
+    if (args.processes or 2) * args.slots_per_process > MAX_ASYNC_SLOTS:
+        parser.error("Use at most 16 async slots per worker")
     if not (
         MIN_BATCH <= args.batch <= MAX_BATCH
         and args.count >= args.batch
@@ -291,6 +301,14 @@ def main() -> None:
             "Use a positive multiple of batch (2-20), 1-50 clients, 0-5000 ms "
             "delay and positive repeats",
         )
+    return args
+
+
+def main() -> None:
+    """Run the example with its configured dependencies."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    args = _arguments()
     project = "qcorders" + uuid4().hex[:12]
     folder = Path("reports") / project
     folder.mkdir(parents=True)
@@ -312,7 +330,8 @@ def main() -> None:
         "benchmark",
     ]
     if args.queuecumber_only:
-        pools = {"workflow": 1, "async_io": args.processes or 2, "isolated": 1}
+        async_io = {"processes": args.processes or 2, "slots": args.slots_per_process}
+        pools = {"workflow": 1, "async_io": async_io, "isolated": 1}
         override = folder / "pools.json"
         override.write_text(
             json.dumps(

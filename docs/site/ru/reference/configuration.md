@@ -20,7 +20,9 @@ Python-процессы используют настройки Pydantic из `q
 | `QUEUECUMBER_OUTBOX_DSN` | Клиентская БД для команд outbox. Получатель relay задаётся через QUEUECUMBER_DSN. См. [две базы](../backend/outbox.md) |
 | `QUEUECUMBER_BUILD` | Неизменяемый ID сборки. Первое локальное развёртывание использует `001` |
 | `QUEUECUMBER_QUEUE` | Очередь воркера. По умолчанию `default` |
-| `QUEUECUMBER_POOLS` | Количество процессов, например `{"workflow":1,"async_io":2}` |
+| `QUEUECUMBER_POOLS` | [Автонастройка](../deployment/scaling.md) через `auto` или JSON, например `{"workflow":1,"async_io":"auto"}` |
+| `QUEUECUMBER_CPU_LIMIT` | Верхняя граница CPU для расчёта на один воркер, например `1.5` |
+| `QUEUECUMBER_MEMORY_LIMIT` | Верхняя граница памяти для расчёта, например `768MiB` или `2GiB`. Целые числа без суффикса означают МиБ |
 | `QUEUECUMBER_HTTP` | Внутренний адрес проб. По умолчанию `127.0.0.1:8080` |
 | `QUEUECUMBER_DRAIN_WARN_MS` | [Предупреждение о долгой остановке](../deployment/shutdown.md). По умолчанию 300000 мс |
 | `QUEUECUMBER_TERMINATION_MS` | Бюджет остановки после SIGTERM. По умолчанию 50000 мс |
