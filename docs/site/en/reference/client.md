@@ -1,8 +1,19 @@
 # Client and RunHandle
 
-`Client(app, namespace, tenant_id, engine=None, *, backend=None, authorize=None)`
+```text
+Client(
+    app, namespace, tenant_id, engine=None, *,
+    backend=None, authorize=None, listen_dsn=None, listen=True
+)
+```
 
 Choose one async SQLAlchemy `engine` or a [backend](../backend/client.md). Supplying both or neither raises `TypeError`. Keep the pool open while using handles. The client scopes operations to one namespace and tenant. `authorize(namespace, tenant, action, target)` is a synchronous callback. Returning false raises `PermissionError`. Omitting it trusts the caller.
+
+With PostgreSQL, `result()` reads the journal immediately. Waiters share one dedicated `LISTEN` connection per backend and poll while it is unavailable. Call `await client.aclose()` before disposing of the engine to release the listener.
+
+When using a transaction pooler, pass a direct `listen_dsn` for the same database or set `listen=False`. Set these options on `Client` when passing an engine, or on `Postgres` when supplying `backend=Postgres(...)`.
+
+If PgBouncer runs in transaction mode with `max_prepared_statements=0`, disable automatic preparation in psycopg with `create_async_engine(url, connect_args={"prepare_threshold": None})`.
 
 ## Submit and reconnect
 
@@ -15,11 +26,14 @@ from queuecumber import Client
 
 async def print_label(engine) -> str:
     client = Client(app, "cloud", "shop", engine)
-    handle = await client.start(
-        pack, "box-17", workflow_id="box-17", idempotency_key="pack-box-17"
-    )
-    recovered = await client.get_run(handle.run_id)
-    return await recovered.result(timeout=30)
+    try:
+        handle = await client.start(
+            pack, "box-17", workflow_id="box-17", idempotency_key="pack-box-17"
+        )
+        recovered = await client.get_run(handle.run_id)
+        return await recovered.result(timeout=30)
+    finally:
+        await client.aclose()
 ```
 
 ```text
@@ -41,7 +55,7 @@ Returns a typed `RunHandle`. The workflow must belong to this app. The request m
 | --- | --- |
 | `client.get_run(run_id)` | Handle with the output type from the local registry. Keep old handlers registered. |
 | `handle.status()` | Current state string. See [run lifecycle](../concepts/lifecycle.md). |
-| `handle.result(timeout=None)` | Poll until success, a terminal failure or a local timeout. Returns the decoded output on success. |
+| `handle.result(timeout=None)` | Wait for success, a terminal failure or a local timeout. Returns the decoded output on success. |
 | `client.summary(run_id)` | Dictionary of child counts by status. See [file batch](../recipes/files.md). |
 
 `FAILED`, `CANCELLED`, `TIMED_OUT` and `NON_DETERMINISTIC` raise `WorkflowFailed` from `result()`. A run under review may wait indefinitely. `TimeoutError` stops local waiting. The run can continue. A missing run can raise SQLAlchemy `NoResultFound` with PostgreSQL.

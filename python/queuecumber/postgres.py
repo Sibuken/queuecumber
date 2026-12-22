@@ -76,9 +76,7 @@ class _RunListener:
         self._waiters: dict[str, set[asyncio.Event]] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
-        self._ready: asyncio.Event | None = None
         self._conn: psycopg.AsyncConnection[Any] | None = None
-        self._connected = False
         self._unsupported = False
         self._closed = False
         self._retry_after = 0.0
@@ -91,9 +89,7 @@ class _RunListener:
             # Drop stale task/connection references bound to a previous loop.
             self._loop = loop
             self._task = None
-            self._ready = None
             self._conn = None
-            self._connected = False
             self._waiters.clear()
 
     def register(self, run_id: str) -> asyncio.Event:
@@ -120,130 +116,87 @@ class _RunListener:
             for event in list(events):
                 event.set()
 
-    async def ensure_subscribed(self) -> bool:
+    @property
+    def connected(self) -> bool:
+        return self._conn is not None
+
+    def start(self) -> bool:
         if self._closed or self._unsupported:
             return False
-        if self._connected and self._task is not None and not self._task.done():
-            return True
-        loop = asyncio.get_running_loop()
         if self._task is None or self._task.done():
+            loop = asyncio.get_running_loop()
             if loop.time() < self._retry_after:
                 return False
-            self._ready = asyncio.Event()
             self._task = loop.create_task(
                 self._run(),
                 name="queuecumber-run-listener",
             )
-        ready = self._ready
-        if ready is None:
-            return False
-        await ready.wait()
-        return self._connected
-
-    async def _connect_and_listen(self) -> psycopg.AsyncConnection[Any]:
-        async with asyncio.timeout(_CONNECT_TIMEOUT_SECONDS):
-            conn = await psycopg.AsyncConnection.connect(
-                self._dsn,
-                autocommit=True,
-                connect_timeout=max(1, int(_CONNECT_TIMEOUT_SECONDS)),
-            )
-            await conn.execute("LISTEN qc_run_done")
-            return conn
+        return True
 
     async def _listen_once(self) -> bool:
-        """Connect, subscribe, and drain notifications until disconnect.
-
-        Return True if the listener should retry after backoff, False to stop.
-        """
+        """Drain notifications and report whether LISTEN succeeded this time."""
         conn: psycopg.AsyncConnection[Any] | None = None
-        ready = self._ready
         try:
-            conn = await self._connect_and_listen()
+            async with asyncio.timeout(_CONNECT_TIMEOUT_SECONDS):
+                conn = await psycopg.AsyncConnection.connect(
+                    self._dsn,
+                    autocommit=True,
+                    connect_timeout=max(1, int(_CONNECT_TIMEOUT_SECONDS)),
+                )
+                await conn.execute("LISTEN qc_run_done")
             self._conn = conn
-            self._connected = True
             self._retry_after = 0.0
-            if ready is not None and not ready.is_set():
-                ready.set()
-            # Re-check waiters that may have raced with a disconnect gap.
+            # Re-read results that may have changed before LISTEN took effect.
             self._wake_all()
             async for notify in conn.notifies():
                 if notify.channel == _RUN_DONE_CHANNEL:
                     self._wake_run(notify.payload)
-        except asyncio.CancelledError:
-            raise
         except psycopg.errors.NotSupportedError:
             _LOG.warning(
                 "PostgreSQL LISTEN %s is not supported; falling back to polling",
                 _RUN_DONE_CHANNEL,
             )
             self._unsupported = True
-            return False
         except (psycopg.Error, OSError) as exc:
-            return self._handle_disconnect(exc, ready)
-        else:
-            return not self._closed
-        finally:
-            await self._cleanup_connection(conn)
-
-    def _handle_disconnect(
-        self,
-        exc: BaseException,
-        ready: asyncio.Event | None,
-    ) -> bool:
-        if ready is not None and not ready.is_set():
             _LOG.debug(
-                "PostgreSQL LISTEN %s unavailable (%s); falling back to polling",
+                "PostgreSQL LISTEN %s unavailable (%s)",
                 _RUN_DONE_CHANNEL,
                 exc,
             )
-            self._retry_after = (
-                asyncio.get_running_loop().time() + _RECONNECT_COOLDOWN_SECONDS
-            )
-            return False
-        _LOG.debug(
-            "PostgreSQL LISTEN %s disconnected (%s); reconnecting",
-            _RUN_DONE_CHANNEL,
-            exc,
-        )
-        return True
-
-    async def _cleanup_connection(
-        self,
-        conn: psycopg.AsyncConnection[Any] | None,
-    ) -> None:
-        was_connected = self._connected
-        self._connected = False
-        self._conn = None
-        if conn is not None:
-            with suppress(psycopg.Error, OSError):
-                await conn.close()
-        if was_connected:
-            self._wake_all()
+        finally:
+            subscribed = self.connected
+            self._conn = None
+            if conn is not None:
+                with suppress(psycopg.Error, OSError):
+                    await conn.close()
+            if subscribed:
+                self._wake_all()
+        return subscribed
 
     async def _run(self) -> None:
-        backoff = _INITIAL_BACKOFF_SECONDS
-        ready = self._ready
+        backoff: float | None = None
         try:
             while not self._closed:
-                # Reset backoff once a session completes after subscribing.
-                retry = await self._listen_once()
-                if not retry or self._closed:
+                subscribed = await self._listen_once()
+                if self._closed or self._unsupported:
+                    return
+                if subscribed:
+                    backoff = _INITIAL_BACKOFF_SECONDS
+                elif backoff is None:
+                    # Let a later request retry after an initial connection failure.
+                    self._retry_after = (
+                        asyncio.get_running_loop().time() + _RECONNECT_COOLDOWN_SECONDS
+                    )
                     return
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, _MAX_BACKOFF_SECONDS)
         finally:
-            self._connected = False
-            self._conn = None
-            if ready is not None and not ready.is_set():
-                ready.set()
             self._wake_all()
 
     async def aclose(self) -> None:
         self._closed = True
         task = self._task
         self._task = None
-        self._connected = False
-        self._ready = None
         if (
             task is not None
             and not task.done()
@@ -320,9 +273,13 @@ class Postgres:
             status, value = (await conn.execute(_RESULT, _params(key))).one()
             return status, value
 
+    @property
+    def _listen_connected(self) -> bool:
+        return self._listener is not None and self._listener.connected
+
     @asynccontextmanager
     async def listen_run(self, run_id: str) -> AsyncGenerator[asyncio.Event | None]:
-        """Subscribe to terminal notifications for one run on a shared connection."""
+        """Register a waiter without blocking result reads on LISTEN setup."""
         if not self._listen_enabled or self._listen_dsn is None:
             yield None
             return
@@ -330,13 +287,11 @@ class Postgres:
             self._listener = _RunListener(self._listen_dsn)
         listener = self._listener
         listener.sync_loop(asyncio.get_running_loop())
+        if not listener.start():
+            yield None
+            return
         event = listener.register(run_id)
         try:
-            subscribed = await listener.ensure_subscribed()
-            if not subscribed:
-                listener.unregister(run_id, event)
-                yield None
-                return
             yield event
         finally:
             listener.unregister(run_id, event)
