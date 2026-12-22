@@ -49,15 +49,21 @@ def parse_mem_bytes(text: str) -> int:
     return round(amount * _UNITS[unit])
 
 
-def _read_rss_bytes(pid: int) -> int | None:
+def _read_rss_bytes(pid: int, *, root: bool) -> int | None:
     rss_kb = None
     swap_kb = None
     try:
         for line in (_PROC / str(pid) / "status").read_text().splitlines():
+            if line.startswith("State:") and line.split()[1] == "Z":
+                return None if root else 0
             if line.startswith("VmRSS:"):
                 rss_kb = int(line.split()[1])
             elif line.startswith("VmSwap:"):
                 swap_kb = int(line.split()[1])
+    except FileNotFoundError, ProcessLookupError:
+        # A reaped child no longer contributes memory. Its children may
+        # still be alive, so keep walking the original process tree.
+        return None if root else 0
     except OSError, IndexError, ValueError:
         return None
     if rss_kb is None or swap_kb is None:
@@ -107,7 +113,11 @@ def process_tree_rss_bytes(root_pid: int) -> int | None:
         if pid in visited:
             continue
         visited.add(pid)
-        value = snapshot.get(pid) if snapshot is not None else _read_rss_bytes(pid)
+        value = (
+            snapshot.get(pid)
+            if snapshot is not None
+            else _read_rss_bytes(pid, root=pid == root_pid)
+        )
         if value is None:
             return None
         total += value

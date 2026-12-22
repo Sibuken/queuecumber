@@ -51,11 +51,11 @@ def run_cpu_job(job: CpuJob) -> CpuResult:
         msg = "repeats must be positive"
         raise ValueError(msg)
     start = time.perf_counter()
-    cpu_start = time.process_time_ns()
+    cpu_start = time.thread_time_ns()
     cuts: list[int] = []
     for _ in range(job.repeats):
         cuts = best_fit(job.lengths, job.capacity)
-    cpu_ms = (time.process_time_ns() - cpu_start) / 1_000_000
+    cpu_ms = (time.thread_time_ns() - cpu_start) / 1_000_000
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     return CpuResult(
         cuts=cuts,

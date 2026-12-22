@@ -378,7 +378,9 @@ def test_live_four_core_parallel_scaling(tmp_path: Path, cpus: int) -> None:
             max_ratio=0.45,
         )
         assert row["pid_balance"]["distinct_pids"] == 4
+        assert row["worker_cpu_ms"] is not None
         assert row["worker_cpu_ms"] > 0
+        assert row["peak_memory"]["total_kib"] is not None
         assert row["peak_memory"]["total_kib"] > 0
         assert check["ok"] is (cpus == 4), check
         assert lab.one("select count(*) from attempts where state <> 'DONE'") == 0
@@ -386,3 +388,73 @@ def test_live_four_core_parallel_scaling(tmp_path: Path, cpus: int) -> None:
         # Graceful drain before ScalingLab exits.
         lab.remove("a")
         assert lab.one("select count(*) from attempts where state <> 'DONE'") == 0
+
+
+def test_cpu_clock_is_per_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Mock(side_effect=[1_000_000, 3_000_000])
+    monkeypatch.setattr("examples.lab.scaling.time.thread_time_ns", clock)
+    job = CpuJob(lengths=CALIBRATION_LENGTHS, capacity=BAR_MM, repeats=1)
+    assert run_cpu_job(job).cpu_ms == 2
+
+
+def test_initial_memory_sample(monkeypatch: pytest.MonkeyPatch) -> None:
+    lab = object.__new__(ScalingLab)
+    sample = {"rss_kib": 7, "total_kib": None, "swap_kib": None, "workers": {}}
+    monkeypatch.setattr(lab, "memory_sample", Mock(return_value=sample))
+    with lab.track_memory(["worker"]) as peak:
+        assert peak == {**sample, "samples": 1}
+
+
+def test_mixed_short_cpu_batch() -> None:
+    rows = [
+        ("mix-cpu", "SUCCEEDED", 1.0, 2.0),
+        ("mix-io", "SUCCEEDED", 1.25, 1.5),
+        ("mix-io", "SUCCEEDED", 1.5, 2.25),
+        ("mix-io", "SUCCEEDED", 2.0, 4.0),
+    ]
+    report = scaling.mixed_metrics(rows, 1, 3)
+    assert report["cpu_runs_s"] == 1
+    assert report["cpu_window_s"] == 1
+    assert report["io_by_cpu_window"]["during"]["latency_ms"]["p95"] == 250
+    assert report["io_by_cpu_window"]["crossing"]["latency_ms"]["p95"] == 750
+    assert report["io_by_cpu_window"]["after"]["latency_ms"]["p95"] == 2000
+    assert report["io_by_cpu_window"]["during"]["runs"] == 1
+    with pytest.raises(ValueError, match="mixed"):
+        scaling.mixed_metrics(rows[:-1], 1, 3)
+
+
+def test_temporal_snapshots_are_not_a_stack_peak() -> None:
+    report = scaling.temporal_snapshot(
+        {"worker_memory": {"total_kib": 100}},
+        {"total_kib": 200},
+        {"total_kib": 300},
+    )
+    assert "total_stack_kib" not in report
+    assert "after batch" in report["memory_scope"]["worker_memory"]
+    assert "after runner exit" in report["memory_scope"]["server_memory"]
+    assert "after runner exit" in report["memory_scope"]["db_memory"]
+
+
+@pytest.mark.skipif(
+    os.environ.get("QC_SCALING_INTEGRATION") != "1",
+    reason="Requires an isolated PostgreSQL and worker stack",
+)
+def test_live_mixed_short_cpu_batch(tmp_path: Path) -> None:
+    job, cuts, total = build_cpu_job(target_ms=10.0)
+    image = f"qc-mixed-{uuid4().hex[:10]}:runtime"
+    scaling.build_runtime_image(image)
+    try:
+        row = scaling.run_mixed_scenario(
+            scaling.ScenarioContext(image, WorkloadSpec(job, cuts, total), tmp_path),
+            isolated_slots=1,
+            cpu_count=1,
+            io_count=20,
+            io_delay_ms=50,
+        )
+    finally:
+        scaling.remove_image(image)
+    groups = row["io_by_cpu_window"]
+    assert groups["after"]["runs"] > 0
+    assert sum(group["runs"] for group in groups.values()) == 20
+    assert row["cpu_window_s"] < row["io_window_s"]
+    assert row["heartbeats_healthy"]

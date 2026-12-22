@@ -121,7 +121,7 @@ def _mount_fstype(target: Path) -> str | None:
 def fsync_canary(folder: Path, canary_dir: str | None) -> float | None:
     """Measure median 4 KiB fsync latency on the journal backing filesystem."""
     probe_dir = Path(canary_dir) if canary_dir else folder
-    # Docker may report a volume path that only exists inside its VM.
+    # The volume may live inside Docker's VM or under a restricted host path.
     if not probe_dir.is_dir():
         return None
     # Walk up to the nearest writable ancestor on the same mount.
@@ -179,7 +179,8 @@ def load_guard(folder: Path, settings: BenchmarkSettings) -> dict[str, object]:
     canary = fsync_canary(folder, settings.canary_dir)
     if canary is None and not settings.allow_loaded:
         msg = (
-            "Journal volume unavailable for fsync checks. "
+            "Journal volume unavailable for fsync checks. Check host permissions "
+            "and whether the volume is accessible outside the Docker VM. "
             "Use --allow-loaded for a smoke run."
         )
         raise RuntimeError(msg)
@@ -245,11 +246,7 @@ def _build_config(
         "prefect_limit": settings.prefect_limit,
         "queuecumber_pools": pools,
         "temporal_max_activities": settings.temporal_max_activities,
-        "result_poll_ms": {
-            "queuecumber_fast": 5,
-            "queuecumber_slow": 50,
-            "prefect": 50,
-        },
+        "result_poll_ms": {"prefect": 50},
         "python": platform.python_version(),
         "postgres": pg,
         "versions": versions,

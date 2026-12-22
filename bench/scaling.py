@@ -444,10 +444,13 @@ def _format_summary(report: dict[str, Any]) -> str:
     if mixed := report.get("mixed"):
         lines.append(
             f"mixed: io_runs={mixed['io_runs']} "
-            f"io_p95={mixed['io_latency_ms'].get('p95')}ms "
             f"cpu_runs={mixed['cpu_runs']} cpu_runs/s={mixed['cpu_runs_s']} "
             f"heartbeats_healthy={mixed['heartbeats_healthy']}",
         )
+        for name, group in mixed["io_by_cpu_window"].items():
+            p95 = group["latency_ms"].get("p95")
+            latency = f"{p95}ms" if p95 is not None else "unavailable"
+            lines.append(f"  io_{name}: runs={group['runs']} p95={latency}")
     if cross := report.get("cross_engine"):
         lines.append("cross-engine:")
         lines.extend(
@@ -732,21 +735,20 @@ class ScalingLab(Lab):
     def track_memory(self, workers: list[str]) -> Generator[dict[str, Any]]:
         """Retain the largest simultaneous RSS + swap snapshot during a burst."""
         stop = Event()
-        peak: dict[str, Any] = {"samples": 0, "total_kib": None}
+        peak = {**self.memory_sample(workers), "samples": 1}
 
         def sample() -> None:
-            while not stop.is_set():
+            # docker exec probes share the worker CPU quota. Keep the initial
+            # sample outside the timed interval and limit subsequent probes.
+            while not stop.wait(0.25):
                 snapshot = self.memory_sample(workers)
                 key = "total_kib"
                 if snapshot[key] is None and peak[key] is None:
                     key = "rss_kib"
                 value = snapshot[key]
-                if not peak["samples"] or (
-                    value is not None and (peak.get(key) is None or value > peak[key])
-                ):
+                if value is not None and (peak[key] is None or value > peak[key]):
                     peak.update(snapshot)
                 peak["samples"] += 1
-                stop.wait(0.05)
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             task = pool.submit(sample)
@@ -891,8 +893,8 @@ class ScalingLab(Lab):
         self.one("select public.pg_stat_statements_reset()")
         sent = 0
         group = min(DEFAULT_GROUP, spec.window, spec.count)
-        before_usec = self.worker_cpu_usec(spec.workers)
         with self.track_memory(spec.workers) as mem:
+            before_usec = self.worker_cpu_usec(spec.workers)
             start = time.monotonic()
             while sent < spec.count:
                 active = self.one(
@@ -907,7 +909,7 @@ class ScalingLab(Lab):
                     time.sleep(0.005)
             self.wait_drained(spec.tenant)
             elapsed_s = time.monotonic() - start
-        after_usec = self.worker_cpu_usec(spec.workers)
+            after_usec = self.worker_cpu_usec(spec.workers)
         statements = self.db.execute(STATEMENTS).fetchall()
         after_cpu = cpu(self, spec.workers)
         collected = self.collect_cpu_run(
@@ -1090,6 +1092,52 @@ def run_horizontal_scenario(
     return results
 
 
+def mixed_metrics(
+    rows: list[tuple[str, str, float | None, float | None]],
+    cpu_count: int,
+    io_count: int,
+) -> dict[str, Any]:
+    """Split I/O at the last CPU workflow close using the journal clock."""
+    windows: dict[str, list[tuple[float, float]]] = {"mix-cpu": [], "mix-io": []}
+    for tenant, status, start, end in rows:
+        if status != "SUCCEEDED" or start is None or end is None or end <= start:
+            msg = "Invalid mixed workflow result or timestamps"
+            raise ValueError(msg)
+        windows[tenant].append((start, end))
+    cpu, io = windows["mix-cpu"], windows["mix-io"]
+    if not cpu or not io or len(cpu) != cpu_count or len(io) != io_count:
+        msg = "Incomplete mixed workflow results"
+        raise ValueError(msg)
+    cpu_start = min(t for t, _ in cpu)
+    cpu_end = max(t for _, t in cpu)
+    cpu_seconds = cpu_end - cpu_start
+    io_seconds = max(t for _, t in io) - min(t for t, _ in io)
+    groups: dict[str, list[float]] = {"during": [], "crossing": [], "after": []}
+    for start, end in io:
+        if start < cpu_start:
+            msg = "Unexpected I/O submission before the mixed CPU batch"
+            raise ValueError(msg)
+        if start >= cpu_end:
+            group = "after"
+        elif end > cpu_end:
+            group = "crossing"
+        else:
+            group = "during"
+        groups[group].append((end - start) * 1000)
+    return {
+        "cpu_runs": cpu_count,
+        "cpu_window_s": cpu_seconds,
+        "cpu_runs_s": round(cpu_count / cpu_seconds, 3),
+        "io_runs": io_count,
+        "io_window_s": io_seconds,
+        "io_runs_s": round(io_count / io_seconds, 3),
+        "io_by_cpu_window": {
+            name: {"runs": len(times), "latency_ms": latency_summary(times)}
+            for name, times in groups.items()
+        },
+    }
+
+
 def run_mixed_scenario(
     ctx: ScenarioContext,
     *,
@@ -1098,7 +1146,7 @@ def run_mixed_scenario(
     io_count: int,
     io_delay_ms: int,
 ) -> dict[str, Any]:
-    """Peg isolated slots at 100% CPU while probing async_io latency & heartbeats."""
+    """Measure I/O latency and heartbeats alongside a finite CPU batch."""
     pools = {
         "workflow": min(isolated_slots, 4),
         "async_io": 2,
@@ -1114,9 +1162,8 @@ def run_mixed_scenario(
         lab.wait_drained("mix-warm-io")
 
         hb_samples: list[dict[str, Any]] = []
-        before_usec = lab.worker_cpu_usec(workers)
         with lab.track_memory(workers) as mem:
-            start = time.monotonic()
+            before_usec = lab.worker_cpu_usec(workers)
             lab.submit_batch("mix-cpu", "cloud.cpu_scale.v1", payload, cpu_count)
             io_sent = 0
             io_group = 2
@@ -1132,21 +1179,19 @@ def run_mixed_scenario(
                 hb_samples.append(lab.check_heartbeats(1))
                 time.sleep(0.02)
             lab.wait_drained("mix-io")
-            io_elapsed = time.monotonic() - start
             lab.wait_drained("mix-cpu")
-            total_elapsed = time.monotonic() - start
-        after_usec = lab.worker_cpu_usec(workers)
+            after_usec = lab.worker_cpu_usec(workers)
         hb_samples.append(lab.check_heartbeats(1))
 
-        io_lat_rows = lab.db.execute(
+        timing = lab.db.execute(
             """
-            select 1000 * extract(epoch from r.closed_at
-                - pg_xact_commit_timestamp(h.xmin))::float
+            select r.tenant, r.status,
+                   extract(epoch from pg_xact_commit_timestamp(h.xmin))::float8,
+                   extract(epoch from r.closed_at)::float8
             from runs r join history h on h.run_id=r.run_id and h.seq=1
-            where r.tenant='mix-io'
+            where r.tenant in ('mix-cpu', 'mix-io')
             """,
         ).fetchall()
-        io_latencies = [float(r[0]) for r in io_lat_rows if r[0] is not None]
         cpu_verified = lab.collect_cpu_run(
             "mix-cpu",
             cpu_count,
@@ -1158,11 +1203,7 @@ def run_mixed_scenario(
             "scenario": "mixed",
             "isolated_slots": isolated_slots,
             "io_delay_ms": io_delay_ms,
-            "io_runs": io_count,
-            "io_runs_s": round(io_count / io_elapsed, 3),
-            "io_latency_ms": latency_summary(io_latencies),
-            "cpu_runs": cpu_count,
-            "cpu_runs_s": round(cpu_count / total_elapsed, 3),
+            **mixed_metrics(timing, cpu_count, io_count),
             "cpu_pid_balance": cpu_verified["pid_balance"],
             "heartbeats_healthy": all(s["healthy"] for s in hb_samples),
             "max_heartbeat_age_s": max(
@@ -1210,6 +1251,9 @@ def run_cross_engine_scenario(
                 {
                     "scenario": "cross-engine",
                     "engine": "queuecumber",
+                    "memory_scope": {
+                        "peak_memory": "worker processes, baseline and burst samples",
+                    },
                     "mode": "isolated",
                     "cores": cores,
                 },
@@ -1225,6 +1269,24 @@ def run_cross_engine_scenario(
         ),
     )
     return results
+
+
+def temporal_snapshot(
+    row: dict[str, Any],
+    server: dict[str, int | None],
+    database: dict[str, int | None],
+) -> dict[str, Any]:
+    """Keep non-simultaneous snapshots separate from sampled worker peaks."""
+    return row | {
+        "scenario": "cross-engine",
+        "server_memory": server,
+        "db_memory": database,
+        "memory_scope": {
+            "worker_memory": "runner and activity processes, after batch",
+            "server_memory": "Temporal server cgroup, after runner exit",
+            "db_memory": "PostgreSQL cgroup, after runner exit",
+        },
+    }
 
 
 def _run_temporal_suite(
@@ -1420,23 +1482,10 @@ def _run_temporal_suite(
                 )
                 server_mem = container_mem(server_name)
                 db_mem = container_mem(db_name)
-                for row in json.loads(out_file.read_text()):
-                    worker_kib = row["worker_memory"]["total_kib"]
-                    results.append(
-                        row
-                        | {
-                            "scenario": "cross-engine",
-                            "server_memory": server_mem,
-                            "db_memory": db_mem,
-                            "total_stack_kib": complete_sum(
-                                [
-                                    worker_kib,
-                                    server_mem["total_kib"],
-                                    db_mem["total_kib"],
-                                ],
-                            ),
-                        },
-                    )
+                results.extend(
+                    temporal_snapshot(row, server_mem, db_mem)
+                    for row in json.loads(out_file.read_text())
+                )
         return results
 
 

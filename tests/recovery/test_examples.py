@@ -17,7 +17,7 @@ from examples.benchmark.memory import (
     summarize_memory,
 )
 from examples.benchmark.orders.stats import summarize as summarize_orders
-from examples.benchmark.run import _render_report, load_guard
+from examples.benchmark.run import _build_config, _render_report, load_guard
 from examples.benchmark.stats import summarize
 from examples.hello.basic import label
 from examples.workloads.cpu_bound import best_fit, optimize
@@ -196,6 +196,24 @@ def test_memory_unavailable() -> None:
     }
 
 
+def test_benchmark_config_omits_assumed_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("examples.benchmark.run.version", Mock(return_value="test"))
+    monkeypatch.setattr(
+        "examples.benchmark.run.revision",
+        Mock(return_value=(None, None)),
+    )
+    config = _build_config(
+        Mock(),
+        ["queuecumber", "prefect"],
+        {"fsync_canary_ms": 1.0},
+        (0, 0, "15"),
+        {},
+    )
+    assert config["result_poll_ms"] == {"prefect": 50}
+
+
 def test_benchmark_report_wait_modes() -> None:
     config = dict.fromkeys(
         ["count", "repeats", "concurrency", "delay_ms", "sustained_seconds"],
@@ -281,3 +299,31 @@ def test_container_swap_inside_vm(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sample == {"worker": 1024**2, "journal": 2 * 1024**2 + 4096, "api": None}
     sample = sample_engine("queuecumber", containers=containers, pids={})
     assert sample == {"worker": None, "journal": 2 * 1024**2, "api": None}
+
+
+@pytest.mark.parametrize("gone", [FileNotFoundError, ProcessLookupError])
+def test_proc_tree_loses_descendant(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gone: type[OSError],
+) -> None:
+    monkeypatch.setattr("examples.benchmark.memory._PROC", tmp_path)
+    for pid in (1, 2, 3):
+        folder = tmp_path / str(pid)
+        folder.mkdir()
+        (folder / "stat").write_text(f"{pid} (child) R {pid - 1}")
+        (folder / "status").write_text("VmRSS: 4 kB\nVmSwap: 1 kB\n")
+    child = tmp_path / "2" / "status"
+    child.write_text("State:\tZ (zombie)\n")
+    assert process_tree_rss_bytes(1) == 10 * 1024
+    assert process_tree_rss_bytes(2) is None
+    read = Path.read_text
+
+    def disappearing(path: Path) -> str:
+        if path == child:
+            raise gone
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_text", disappearing)
+    assert process_tree_rss_bytes(1) == 10 * 1024
+    assert process_tree_rss_bytes(2) is None

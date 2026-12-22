@@ -374,3 +374,39 @@ async def test_wait_modes_during_disconnect() -> None:
     modes.clear()
     assert await handle.result(timeout=1) == "BOX-22"
     assert not modes
+
+
+@pytest.mark.parametrize(
+    ("connected", "expected"),
+    [(True, "polling"), (False, "LISTEN")],
+)
+async def test_wait_mode_uses_actual_wakeup(
+    monkeypatch: pytest.MonkeyPatch,
+    expected: str,
+    *,
+    connected: bool,
+) -> None:
+    monkeypatch.setattr("queuecumber.client._LISTEN_FALLBACK_SECONDS", 0.01)
+    event = asyncio.Event()
+
+    class Listener(RecordingBackend):
+        _listen_connected = connected
+
+        @asynccontextmanager
+        async def listen_run(self, _run_id: str) -> AsyncGenerator[asyncio.Event]:
+            yield event
+
+        async def result(self, key: RunKey) -> tuple:
+            self.reads.append(key)
+            if len(self.reads) == 1:
+                if not connected:
+                    asyncio.get_running_loop().call_soon(event.set)
+                return "RUNNING", None
+            return "SUCCEEDED", "BOX-23"
+
+    client = Client(app, "cloud", "shop", backend=Listener())
+    handle = await client.start(label, "BOX-23", idempotency_key="actual")
+    modes: set[str] = set()
+    handle._wait_modes = modes  # noqa: SLF001
+    assert await handle.result(timeout=1) == "BOX-23"
+    assert modes == {expected}

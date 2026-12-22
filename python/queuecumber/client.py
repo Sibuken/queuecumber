@@ -118,15 +118,14 @@ class RunHandle[T]:
                                 if connected
                                 else _SLOW_POLL_SECONDS
                             )
-                            if self._wait_modes is not None:
-                                self._wait_modes.add(
-                                    "LISTEN" if connected else "polling",
-                                )
                             try:
                                 await asyncio.wait_for(event.wait(), timeout=interval)
                             except TimeoutError:
                                 if self._wait_modes is not None:
                                     self._wait_modes.add("polling")
+                            else:
+                                if self._wait_modes is not None:
+                                    self._wait_modes.add("LISTEN")
                             self.client.check("read", self.run_id)
                 return await self._poll(key, already_checked=True)
             return await self._poll(key)
