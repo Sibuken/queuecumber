@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://pypi.org/project/queuecumber/"><img src="https://img.shields.io/pypi/v/queuecumber?label=PyPI&amp;labelColor=102d3a&amp;color=34d5ac" alt="PyPI version"></a>
-  <a href="python/README.md"><img src="https://img.shields.io/badge/Python-3.14-34d5ac?labelColor=102d3a" alt="Python 3.14"></a>
+  <a href="python/README.md"><img src="https://img.shields.io/badge/Python-3.14%20%7C%203.15-34d5ac?labelColor=102d3a" alt="Python 3.14 and 3.15"></a>
   <a href="https://github.com/Sibuken/queuecumber/actions/workflows/recovery.yml"><img src="https://github.com/Sibuken/queuecumber/actions/workflows/recovery.yml/badge.svg?branch=master" alt="Recovery tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-34d5ac?labelColor=102d3a" alt="Apache License 2.0"></a>
 </p>
@@ -72,6 +72,8 @@ docker compose -f examples/labels.compose.yaml down -v
 ```
 
 ## Install Queuecumber
+
+The current checkout supports CPython 3.14 and 3.15. For Python 3.15, install from source with `uv sync --locked --extra postgres --python 3.15` and the pinned Rust toolchain.
 
 The 0.4.1 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Intel or Apple Silicon). The target host needs no Rust toolchain.
 

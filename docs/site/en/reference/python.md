@@ -1,6 +1,6 @@
 # Python SDK
 
-Import public names from `queuecumber`. Use Python 3.14 and the dependencies from the repository. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
+Import public names from `queuecumber`. The repository supports Python 3.14 and 3.15. The published 0.4.1 wheels require Python 3.14. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
 
 [Client](client.md) · [Handlers and contexts](handlers.md) · [HTTP API](http.md)
 

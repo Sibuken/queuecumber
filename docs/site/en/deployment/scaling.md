@@ -2,6 +2,51 @@
 
 Start with the [reason for queueing](../guides/queues.md). If eligible work is waiting for slots and the oldest wait keeps growing, add capacity in the affected pool. A rate limit or a lock calls for a different response.
 
+## Plan capacity automatically
+
+Available in the source tree after 0.4.1. Once you have [installed the journal and catalog](../backend/migrations.md), use the same environment and container limits as the worker.
+
+```bash
+export QUEUECUMBER_POOLS=auto
+queuecumber worker plan
+queuecumber worker plan --json
+queuecumber worker start
+```
+
+The preview reads the configured journal without registering a worker, launching Python executors or claiming tasks. It shows which limits applied, estimated memory, the maximum slots per pool and an equivalent fixed configuration. Startup recalculates the plan because available memory can change. Copy the printed JSON into `QUEUECUMBER_POOLS` to freeze the process layout and disable automatic adjustments.
+
+For a shared machine, give each worker its own budget. Two workers reading the same limits can each allocate the whole allowance. These optional values can only lower the detected ceilings.
+
+```bash
+export QUEUECUMBER_CPU_LIMIT=4
+export QUEUECUMBER_MEMORY_LIMIT=2GiB
+export QUEUECUMBER_POOLS='{"workflow":1,"isolated":"auto","async_io":{"processes":2,"slots":1}}'
+```
+
+This example tunes only the compute pool. In a partial JSON configuration, omitted pools keep one process. A fixed count of zero reserves memory for one lazy executor. Without `auto`, the worker keeps manual capacity even if the estimate exceeds the suggested budget.
+
+### How the worker chooses a layout
+
+On Linux the supervisor checks CPU affinity, cpusets, fractional quotas and remaining memory in visible cgroup v1 or v2 ancestors. The estimate discounts inactive file cache using the local cgroup’s `inactive_file` (v2) or `total_inactive_file` (v1). The supervisor compares the full charge with `memory.high` and also checks available host memory. On macOS it uses available parallelism and free plus inactive pages. A CPU cap is a planning input. Use container or OS limits to enforce resource isolation.
+
+The worker reserves 20% of available memory. It estimates 64 MiB for supervisor growth, 128 MiB per Python process including the first slot and 32 MiB for each additional async slot. With all four pools, four available CPUs and 2 GiB available, the initial plan is one workflow process, three isolated processes, four async processes with two slots each and two blocking I/O processes. The estimate is 1,472 MiB for ten Python processes and fourteen slots.
+
+The planner reserves the minimum for every registered pool. When compute and async I/O both use automatic sizing, it first fits up to four async slots on one event loop within the CPU and memory budgets. This leaves room for I/O on hosts with many cores and little memory. It then expands compute up to 75% of CPU capacity and async I/O up to two slots per available CPU (eight total). With enough memory it spreads four, six or eight slots over two, three or four processes respectively. Finally it allows up to two blocking I/O processes. The workflow pool keeps one process. It tries smaller layouts when space is tight. Unknown memory or a cgroup memory pressure signal keeps automatic pools at the minimum. If the estimated minimum exceeds a known budget, startup reports the shortfall before registration. Check imports, payload peaks and any native thread pools against real measurements.
+
+Concurrent async activities share one event loop and process resources. Give each task a separate database session. Pin one slot per process when a handler can block the loop or needs exclusive state. A batch of ten orders can start ten external requests **per slot**. Limit external requests and application connections separately. Compare the [eight-slot measurements](../guides/order-load.md) before scaling up.
+
+### What changes while running
+
+The supervisor samples its own and executor CPU time and resident memory about every five seconds. Two consecutive samples near the CPU or memory limit halve the affected automatic targets, with a floor of one. In-flight work keeps its lease. The worker waits for capacity before taking more work. Under sustained memory pressure, the supervisor also drains surplus idle processes even when other processes in the pool are busy.
+
+After about a minute without tasks in a pool, the worker keeps one active slot and drains surplus idle processes. When demand returns, three consecutive saturated samples with enough resources and a responsive journal double the target up to the initial ceiling. Growing from one to eight slots takes nine such samples, roughly 45 seconds plus startup and scheduling time. After a reduction due to resource pressure, growth is limited to one slot per three healthy saturated samples. Starting executors count toward the target and receive work only after warm-up. Check `queuecumber_paused_slots`, `queuecumber_busy_slots` and `queuecumber_available_slots` together.
+
+In a local Docker test with four CPUs, 2 GiB and PostgreSQL 15, we let the async pool shrink to one slot, then submitted eight workflows whose activities waited for a shared release signal. We measured from the first submission until all eight activities were running. Doubling the target took 45.9 seconds. Adding one slot at a time took 106.5 seconds on the same setup. Each policy was tested once. Short tasks can finish before the pool reaches its ceiling.
+
+The supervisor backs off at 95% of the CPU budget, at 90% of the initial memory budget in summed process RSS, when available memory drops below 10% of its initial budget or when the cgroup reaches `memory.high`. Growth requires CPU and summed RSS below 80%, at least 20% memory available when measurable and a successful scheduler scan under 100 ms. With an explicit memory budget and no system memory reading, the supervisor still checks RSS. RSS can count shared pages more than once. The scan time is a local signal and does not measure the total load of PostgreSQL.
+
+Restart the worker to recalculate the ceiling after a resource change. Automatic sizing leaves the replica count and the PostgreSQL connection pool unchanged.
+
 ## Count the slots
 
 For an application with handlers in all four pools, set the following variable in the worker shell.
@@ -94,7 +139,7 @@ This workflow admits up to three runs for each warehouse key under the named lim
 
 ## Budget connections during a rollout
 
-For `N` supervisors sharing one PostgreSQL journal, budget up to `N × QUEUECUMBER_DB_POOL_SIZE` query connections and `3 × N + 1` direct connections. With eight replicas and the default pool of eight, that is 64 query and 25 direct connections. Count both builds during a rollout and leave extra room for reconnects. See [connection settings](../reference/configuration.md).
+For `N` supervisors sharing one PostgreSQL journal, budget up to `N × QUEUECUMBER_DB_POOL_SIZE` query connections and `3 × N + 2` direct connections. With eight replicas and the default pool of eight, that is 64 query and 26 direct connections. Count both builds during a rollout and leave extra room for reconnects. See [connection settings](../reference/configuration.md).
 
 Multiply replicas by processes that open a pool and by the per-process limit, including overflow. Three replicas with two async executors and four connections each can open 24 connections to that dependency. An equally sized replacement doubles the peak to 48. Add API, relay, journal queries, listeners, monitoring, migration and administrative headroom separately.
 

@@ -116,7 +116,9 @@ def main() -> None:
     """Check both minimal and PostgreSQL installs with no compiler on PATH."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--release-tag")
-    parser.add_argument("--dist-dir", type=Path)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--dist-dir", type=Path)
+    source.add_argument("--wheel", type=Path, help="Verify an existing platform wheel")
     parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--platform")
     args = parser.parse_args()
@@ -133,7 +135,11 @@ def main() -> None:
         wheels = tmp / "wheelhouse"
         wheels.mkdir()
         target = "macosx" if sys.platform == "darwin" else "manylinux_2_28"
-        wheel = build_wheel(root, wheels, env)
+        if args.wheel:
+            wheel = wheels / args.wheel.name
+            shutil.copyfile(args.wheel, wheel)
+        else:
+            wheel = build_wheel(root, wheels, env)
         validate_wheel(
             wheel,
             version,

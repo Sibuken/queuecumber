@@ -125,6 +125,9 @@ pub const MAX_CLAIM_BATCH: usize = 4;
 
 #[async_trait]
 pub trait Journal: LogSink {
+    /// Append process-local Prometheus samples without performing I/O.
+    fn local_metrics(&self, _out: &mut String) {}
+
     /// The duration must match the expiry actually written by claim and renew.
     fn lease_policy(&self) -> LeasePolicy;
     async fn init(&self) -> Result<Session>;

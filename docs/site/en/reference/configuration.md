@@ -20,7 +20,9 @@ For connection URL formats and per-process credentials see [PostgreSQL client se
 | `QUEUECUMBER_OUTBOX_DSN` | Application database for outbox commands. The relay uses QUEUECUMBER_DSN for delivery. See [two databases](../backend/outbox.md) |
 | `QUEUECUMBER_BUILD` | Immutable build ID. The initial local deployment uses `001` |
 | `QUEUECUMBER_QUEUE` | Worker queue. Default `default` |
-| `QUEUECUMBER_POOLS` | Process counts, for example `{"workflow":1,"async_io":2}` |
+| `QUEUECUMBER_POOLS` | [Automatic sizing](../deployment/scaling.md) with `auto` or JSON such as `{"workflow":1,"async_io":"auto"}` |
+| `QUEUECUMBER_CPU_LIMIT` | Per-worker CPU budget for planning in cores, for example `1.5` |
+| `QUEUECUMBER_MEMORY_LIMIT` | Per-worker memory budget for planning, for example `768MiB` or `2GiB`. Bare integers are MiB |
 | `QUEUECUMBER_HTTP` | Internal probe address. Default `127.0.0.1:8080` |
 | `QUEUECUMBER_DRAIN_WARN_MS` | [Slow drain warning](../deployment/shutdown.md). Default 300000 ms |
 | `QUEUECUMBER_TERMINATION_MS` | Shutdown budget after SIGTERM. Default 50000 ms |
@@ -29,7 +31,7 @@ A pool normally starts with one process. A zero pool count starts its first proc
 
 ### Budget PostgreSQL connections
 
-Each worker opens query connections on demand. Allow three additional direct connections per replica for LISTEN, coordinator election and log persistence. The elected coordinator opens one more direct connection per journal for metrics. With four replicas and the default pool size, budget up to 32 query connections and 13 direct connections. Count the management service, observer, relay and application pools separately. With PgBouncer, count client connections to the pooler separately from server connections to PostgreSQL.
+Each worker opens query connections on demand. Allow three additional direct connections per replica for LISTEN, coordinator election and log persistence. The elected coordinator opens two more direct connections per journal, one for metrics and one for cleanup. With four replicas and the default pool size, budget up to 32 query connections and 14 direct connections. Count the management service, observer, relay and application pools separately. With PgBouncer, count client connections to the pooler separately from server connections to PostgreSQL.
 
 Use a PostgreSQL connection URI for native processes. For encrypted connections with a publicly trusted certificate, use `sslmode=require` and a host matching the certificate. The Rust client verifies the certificate against its bundled public roots. SQLAlchemy driver prefixes and libpq certificate file options are specific to their clients.
 

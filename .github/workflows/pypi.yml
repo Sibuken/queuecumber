@@ -1,18 +1,10 @@
 name: Python package
 on:
-  pull_request:
-  push:
-    branches: [master]
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version from pyproject.toml (e.g. 0.4.1). Leave empty for build only."
-        type: string
-        required: false
-        default: ''
+  release:
+    types: [published]
 
 concurrency:
-  group: python-package-${{ inputs.version || github.run_id }}
+  group: python-package-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -30,8 +22,6 @@ jobs:
             platform: manylinux_2_28_aarch64
           - runner: macos-15
             platform: macosx_arm64
-          - runner: macos-15-intel
-            platform: macosx_x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -48,20 +38,17 @@ jobs:
         with:
           version: '0.7.2'
       - name: Require successful master checks for the exact release commit
-        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/master
           test "$GITHUB_REPOSITORY" = Sibuken/queuecumber
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '.[].ref')
-          if grep -Fxq "refs/tags/v$VERSION" <<< "$existing"; then
-            echo "Tag v$VERSION already exists" >&2
-            exit 1
-          fi
+          test "$GITHUB_REF" = "refs/tags/$TAG"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          compare_status=$(gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq '.status')
+          echo "compare master...$GITHUB_SHA: $compare_status"
+          [[ "$compare_status" == behind || "$compare_status" == identical ]] || exit 1
           for workflow in recovery.yml supply.yml; do
             result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&branch=master&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].conclusion')
             echo "$workflow $result"
@@ -69,15 +56,12 @@ jobs:
           done
       - name: Build the native wheel and verify offline installation
         env:
-          VERSION: ${{ inputs.version }}
+          TAG: ${{ github.event.release.tag_name }}
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          args=(--platform "$PLATFORM" --dist-dir dist --wheelhouse wheelhouse)
-          if [[ -n "$VERSION" ]]; then
-            args+=(--release-tag "v$VERSION")
-          fi
-          python tools/check_package.py "${args[@]}"
+          python tools/check_package.py --release-tag "$TAG" --platform "$PLATFORM" \
+            --dist-dir dist --wheelhouse wheelhouse
           uvx --from twine~=7.0.0 twine check --strict dist/*.whl
           (cd wheelhouse && shasum -a 256 *.whl > SHA256SUMS)
           cat wheelhouse/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
@@ -85,6 +69,25 @@ jobs:
         with:
           name: offline-cp314-${{ matrix.platform }}
           path: wheelhouse/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - name: Verify the same platform wheel with Python 3.15 dependencies
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          python tools/check_package.py --release-tag "$TAG" --platform "$PLATFORM" \
+            --wheel dist/*.whl --wheelhouse wheelhouse315
+          (cd wheelhouse315 && shasum -a 256 *.whl > SHA256SUMS)
+          cat wheelhouse315/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: offline-cp315-${{ matrix.platform }}
+          path: wheelhouse315/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -96,7 +99,9 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.version != '' && github.ref == 'refs/heads/master' && github.repository == 'Sibuken/queuecumber'
+    if: >-
+      github.event_name == 'release' && github.event.action == 'published' &&
+      github.ref_type == 'tag' && github.repository == 'Sibuken/queuecumber'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -124,23 +129,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: docs/releases
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: python-package-*
           merge-multiple: true
           path: dist/
-      - name: Tag the published commit and attach the verified distributions
+      - name: Attach the verified wheels to the published release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          notes=(--generate-notes)
-          if [[ -f "docs/releases/$VERSION.md" ]]; then
-            notes=(--notes-file "docs/releases/$VERSION.md")
-          fi
-          gh release create "v$VERSION" dist/*.whl --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Queuecumber $VERSION" "${notes[@]}"
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/*.whl --repo "$GITHUB_REPOSITORY" --clobber

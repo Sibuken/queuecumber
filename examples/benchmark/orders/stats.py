@@ -2,19 +2,40 @@
 
 """Reconcile raw order data and aggregate synchronized cgroup samples."""
 
-from math import ceil
+from itertools import pairwise
+from math import ceil, isfinite
+
+SHARED = ("intake", "orders", "carrier")
+BACKENDS = {
+    "queuecumber": ("worker", "journal"),
+    "prefect": ("process", "prefect-server", "prefect-db"),
+}
 
 
-def totals(samples: list[dict], count: int) -> dict:
+def totals(samples: list[dict], count: int, engine: str | None = None) -> dict:
     """Calculate resource totals across processes."""
     first, last = samples[0], samples[-1]
+    if engine and first["stats"].keys() != set(SHARED + BACKENDS[engine]):
+        msg = "Resource samples do not cover the expected containers"
+        raise ValueError(msg)
     wall = last["time"] - first["time"]
+    if not first["stats"] or not isfinite(wall) or wall <= 0:
+        msg = "Invalid resource sampling window"
+        raise ValueError(msg)
+    for before, after in pairwise(samples):
+        if (
+            not before["time"] < after["time"]
+            or before["stats"].keys() != after["stats"].keys()
+            or any(
+                after["stats"][service]["cpu_ns"] < stats["cpu_ns"]
+                for service, stats in before["stats"].items()
+            )
+        ):
+            msg = "Out-of-order samples, missing service or restarted container"
+            raise ValueError(msg)
     components = {}
     for name in first["stats"]:
         cpu = last["stats"][name]["cpu_ns"] - first["stats"][name]["cpu_ns"]
-        if cpu < 0:
-            msg = f"{name} restarted"
-            raise ValueError(msg)
         components[name] = {
             "cpu_ms_per_order": cpu / 1e6 / count,
             "peak_mib": max(r["stats"][name]["memory"] for r in samples) / 2**20,
@@ -49,6 +70,7 @@ def summarize(data: dict) -> dict:
     count = data["count"]
     if (
         len(submitted) != count
+        or any(len(req["orders"]) != data["batch"] for req in requests)
         or len(orders) != count
         or len(requests) * data["batch"] != count
         or len({req["run_id"] for req in requests}) != len(requests)
@@ -87,5 +109,9 @@ def summarize(data: dict) -> dict:
         ),
         "carrier_ms": percentiles([r["carrier_ms"] for r in orders]),
         "worker_pids": len({r["worker_pid"] for r in orders}),
-        "resources": totals(data["samples"], count),
+        "resources": totals(
+            data["samples"],
+            count,
+            data["engine"] if "runs" in data else None,
+        ),
     }

@@ -48,6 +48,7 @@ Add a [Prometheus data source](https://grafana.com/docs/grafana/latest/datasourc
 | --- | --- |
 | How many coordinators are active? | `sum by (journal) (queuecumber_coordinator{job="queuecumber"})` |
 | How many slots can take work? | `sum by (journal) (queuecumber_available_slots{job="queuecumber"})` |
+| How many slots has automatic sizing paused? | `sum by (journal) (queuecumber_paused_slots{job="queuecumber"})` |
 | Which executor groups restarted? | `increase(queuecumber_restarts_total{job="queuecumber"}[5m])` |
 | How many commands are due? | `max by (journal) (queuecumber_queue_depth{job="queuecumber"})` |
 | How long has the oldest due command waited? | `max by (journal) (queuecumber_queue_age_seconds{job="queuecumber"})` |
@@ -64,3 +65,42 @@ In staging, submit a fresh order and find its run ID. A short job can finish bet
 - An increase in `queuecumber_loop_blocks` points to a [missed event loop heartbeat](../guides/monitoring.md). Find the affected instance and compare its logs with the attempt.
 
 Keep order, run and attempt IDs in logs and spans. Using them as metric labels creates a new time series for every request.
+
+## 5. Separate connection waits from PostgreSQL work
+
+Each Rust worker exposes its own PostgreSQL pool metrics at `/metrics`. Scrapes read local counters without querying PostgreSQL. The `pool` label identifies `scheduler`, `renewals`, `tasks` or `logs`. The first two each reserve one slot from `QUEUECUMBER_DB_POOL_SIZE` (default 8). Tasks get the remaining six. Logs have their own single connection. The listener, coordinator, APIs, outbox and application connection pools are outside these numbers.
+
+| Question | PromQL |
+| --- | --- |
+| How many connections are checked out? | `queuecumber_postgres_pool_active` |
+| How many sessions are cached? | `queuecumber_postgres_pool_idle` |
+| How many slots can a pool use? | `queuecumber_postgres_pool_capacity` |
+| How many new connections succeeded? | `increase(queuecumber_postgres_pool_created_total[5m])` |
+| How often did the worker reuse a session? | `increase(queuecumber_postgres_pool_reused_total[5m])` |
+| How many sessions did the worker discard? | `increase(queuecumber_postgres_pool_discarded_total[5m])` |
+
+What is the p99 slot wait in milliseconds?
+
+```promql
+1000 * histogram_quantile(0.99,
+  sum by (journal, pool, le) (
+    rate(queuecumber_postgres_pool_wait_seconds_bucket[5m])
+  )
+)
+```
+
+Which journal operations are slow at p95?
+
+```promql
+1000 * histogram_quantile(0.95,
+  sum by (journal, operation, le) (
+    rate(queuecumber_postgres_sql_seconds_bucket[5m])
+  )
+)
+```
+
+Use `0.50`, `0.95` or `0.99` for the median, p95 or p99. Keep `instance` in the grouping to investigate a single worker. Histograms are cumulative for the process lifetime. Apply `rate` before summing buckets across workers.
+
+Pool wait ends when a slot is granted. Opening a connection takes place afterwards. An operation timer starts after checkout and measures the Rust client's round trip, including PostgreSQL execution, lock waits and network time. Each retry counts separately. Retry backoff is excluded. The `log_batch` operation covers a whole transaction. Operation labels are fixed names such as `scan`, `claim_batch`, `finish` and `renew`. A cancelled or failed query may discard its session.
+
+When SQL latency grows while pool wait stays small, inspect [PostgreSQL and the queue](../guides/queues.md) before increasing the pool size. See the [order benchmark](../guides/order-load.md) for a comparison of worker layouts.

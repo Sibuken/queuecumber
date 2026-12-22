@@ -2,6 +2,7 @@
 
 """Linux process ownership checks, run only in the disposable test container."""
 
+import json
 import os
 import subprocess
 import time
@@ -66,3 +67,54 @@ def test_ac206_parent_death_and_reaping() -> None:
             (sid,),
         )
         assert not apply(db, "claim", session=sid, pool="workflow")
+
+
+def test_ac202_auto_plan_and_start() -> None:
+    """Preview uses the registered catalog and never opens a worker session."""
+    env = dict(
+        os.environ,
+        QUEUECUMBER_POOLS="auto",
+        QUEUECUMBER_CPU_LIMIT="1.5",
+        QUEUECUMBER_MEMORY_LIMIT="1GiB",
+        QUEUECUMBER_BUILD="probe",
+        QUEUECUMBER_HTTP="127.0.0.1:0",
+        NODE="sizing",
+    )
+    with connect() as db:
+        plan = json.loads(
+            subprocess.check_output(
+                ["queuecumber", "worker", "plan", "--json"],
+                env=env,
+                timeout=10,
+            ),
+        )
+        assert plan["resources"]["cpu"] <= 1.5
+        assert plan["resources"]["memory_mib"] <= 1024
+        slots = plan["capacity"]
+        assert set(slots) == {"workflow", "isolated", "blocking_io", "async_io"}
+        assert slots["async_io"] <= 3
+        assert not db.execute(
+            "select 1 from worker_sessions where node='sizing'",
+        ).fetchone()
+        bad = dict(env, QUEUECUMBER_MEMORY_LIMIT="128MiB")
+        rejected = subprocess.run(
+            ["queuecumber", "worker", "plan", "--json"],
+            env=bad,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        assert rejected.returncode
+        assert b"insufficient memory" in rejected.stderr
+        with subprocess.Popen(["queuecumber", "worker", "start"], env=env) as worker:
+            try:
+                actual = wait(
+                    lambda: db.execute(
+                        "select slots from worker_sessions "
+                        "where node='sizing' and ready",
+                    ).fetchone(),
+                )
+                assert actual[0] == slots
+            finally:
+                worker.terminate()
+                assert worker.wait(timeout=12) == 0

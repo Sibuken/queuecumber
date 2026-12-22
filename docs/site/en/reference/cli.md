@@ -15,6 +15,7 @@ The Docker image and platform wheels from 0.4.1 include the `queuecumber` execut
 | `queuecumber watch PROJECT --file FILE` | Observe demand and start the [Compose worker](../deployment/compose.md) on the Docker host |
 | `queuecumber watch PROJECT --file FILE --once` | Wait for demand, ensure the worker is running and print the database detection time as JSON |
 | `queuecumber watch PROJECT --check-minimum 0` | Check for a live observer with the same project and `QC_BUILD` before scaling to zero |
+| `queuecumber worker plan [--json]` | Preview [pool sizing](../deployment/scaling.md) against the current journal without starting a worker |
 | `queuecumber worker start` | Start the supervisor and executors |
 | `queuecumber ui` | Start the management API and optionally serve an installed panel |
 | `queuecumber --version` | Show the binary version |
