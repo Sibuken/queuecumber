@@ -5,15 +5,19 @@
 import os
 from collections import Counter
 from itertools import combinations
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from examples.benchmark.memory import (
     parse_mem_bytes,
     process_tree_rss_bytes,
+    sample_engine,
     summarize_memory,
 )
 from examples.benchmark.orders.stats import summarize as summarize_orders
+from examples.benchmark.run import _render_report
 from examples.benchmark.stats import summarize
 from examples.hello.basic import label
 from examples.workloads.cpu_bound import best_fit, optimize
@@ -145,7 +149,6 @@ def test_memory_helpers() -> None:
     assert parse_mem_bytes("256MiB / 8GiB") == 256 * 1024 * 1024
     assert parse_mem_bytes("614.4kB / 1GB") == 614_400
     assert parse_mem_bytes("512B / 1GiB") == 512
-    assert process_tree_rss_bytes(os.getpid()) > 0
     summary = summarize_memory(
         [
             {"api": 100 * 1024 * 1024, "worker": 200 * 1024 * 1024},
@@ -165,3 +168,95 @@ def test_memory_helpers() -> None:
         "journal": 50.0,
         "worker": 200.0,
     }
+
+
+def test_process_tree_without_proc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("examples.benchmark.memory._PROC", Path("/nonexistent-proc"))
+    ps = Mock(return_value="1 0 10\n2 1 20\n3 2 30\n4 0 40\n")
+    monkeypatch.setattr("subprocess.check_output", ps)
+    assert process_tree_rss_bytes(1) == 60 * 1024
+    assert process_tree_rss_bytes(5) is None
+    ps.side_effect = FileNotFoundError
+    assert process_tree_rss_bytes(1) is None
+
+
+def test_memory_unavailable() -> None:
+    summary = summarize_memory([{"api": 0, "worker": None, "journal": 1024**2}])
+    assert summary["engine_peak_mib"] is None
+    assert summary["total_peak_mib"] is None
+    assert summary["api_peak_mib"] == 0
+    assert summary["components_peak_mib"] == {"api": 0, "worker": None, "journal": 1}
+    assert summarize_memory([{}])["api_peak_mib"] is None
+    assert summarize_memory([]) == {
+        "samples": 0,
+        "engine_peak_mib": None,
+        "total_peak_mib": None,
+        "api_peak_mib": None,
+        "components_peak_mib": {},
+    }
+
+
+def test_benchmark_report_wait_modes() -> None:
+    config = dict.fromkeys(
+        ["count", "repeats", "concurrency", "delay_ms", "sustained_seconds"],
+        1,
+    )
+    report = _render_report(
+        {},
+        {},
+        {},
+        {**config, "queuecumber_wait_modes": ["LISTEN", "polling"]},
+        0,
+    )
+    assert "LISTEN, polling" in report
+    assert "unavailable" in report
+    config["sustained_seconds"] = 0
+    assert "sustained load was disabled" in _render_report({}, {}, {}, config, 0)
+
+
+def test_live_process_tree() -> None:
+    rss = process_tree_rss_bytes(os.getpid())
+    if rss is None:
+        pytest.skip("Host process statistics unavailable")
+    assert rss > 0
+
+
+def test_proc_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for pid in (1, 2, 3):
+        entry = tmp_path / str(pid)
+        entry.mkdir()
+        (entry / "stat").write_text(f"{pid} (test) R {pid - 1}")
+        (entry / "status").write_text("VmRSS: 3 kB\nVmSwap: 1 kB\n")
+    monkeypatch.setattr("examples.benchmark.memory._PROC", tmp_path)
+    assert process_tree_rss_bytes(2) == 8 * 1024
+    (tmp_path / "3" / "status").write_text("VmRSS: 3 kB\n")
+    assert process_tree_rss_bytes(2) is None
+
+
+def test_missing_memory_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "examples.benchmark.memory.container_mem_bytes",
+        Mock(return_value={"journal": 0}),
+    )
+    sample = sample_engine("queuecumber", containers={"journal": "db"}, pids={})
+    assert sample == {"api": None, "journal": 0, "worker": None}
+    assert summarize_memory([sample])["engine_peak_mib"] is None
+
+
+def test_container_swap_availability(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    swap = tmp_path / "memory.swap.current"
+    monkeypatch.setattr("examples.benchmark.memory._SWAP_PATHS", {"a": swap, "b": None})
+    monkeypatch.setattr(
+        "subprocess.check_output",
+        Mock(return_value="a\t1MiB\nb\t2MiB\n"),
+    )
+    containers = {"worker": "a", "journal": "b"}
+    sample = sample_engine("queuecumber", containers=containers, pids={})
+    assert sample == {"worker": None, "journal": None, "api": None}
+    swap.write_text("0")
+    sample = sample_engine("queuecumber", containers=containers, pids={})
+    assert sample["worker"] == 1024**2
+    assert summarize_memory([sample])["engine_peak_mib"] is None

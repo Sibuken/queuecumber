@@ -33,6 +33,7 @@ class CpuResult:
     repeats: int
     pid: int
     exec_ms: float
+    cpu_ms: float
 
 
 @dataclass(frozen=True)
@@ -50,9 +51,11 @@ def run_cpu_job(job: CpuJob) -> CpuResult:
         msg = "repeats must be positive"
         raise ValueError(msg)
     start = time.perf_counter()
+    cpu_start = time.process_time_ns()
     cuts: list[int] = []
     for _ in range(job.repeats):
         cuts = best_fit(job.lengths, job.capacity)
+    cpu_ms = (time.process_time_ns() - cpu_start) / 1_000_000
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     return CpuResult(
         cuts=cuts,
@@ -60,6 +63,7 @@ def run_cpu_job(job: CpuJob) -> CpuResult:
         repeats=job.repeats,
         pid=os.getpid(),
         exec_ms=float(elapsed_ms),
+        cpu_ms=cpu_ms,
     )
 
 

@@ -13,13 +13,14 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING, Any, Unpack
 from uuid import uuid4
 
-from bench.capacity import STATEMENTS, cpu, cpu_costs, peak_slots
+from bench.capacity import STATEMENTS, cgroup_cpu_usec, cpu, cpu_costs, peak_slots
 from bench.load import quantiles, record
 from examples.lab.scaling import (
     CALIBRATION_LENGTHS,
@@ -31,7 +32,7 @@ from examples.workloads.cpu_bound import BAR_MM
 from tests.release.lab import POSTGRES_IMAGE, Lab, _CommandOptions, wait
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Generator, Iterable
 
 TEMPORAL_IMAGE = "docker.io/temporalio/auto-setup:1.29.7"
 TEMPORAL_SDK_SPEC = "temporalio==1.38.0"
@@ -79,58 +80,62 @@ class ScenarioContext:
     out_dir: Path
 
 
-def parse_proc_status_memory(text: str) -> dict[str, int]:
+def parse_proc_status_memory(text: str) -> dict[str, int | None]:
     """Extract VmRSS and VmSwap (KiB) from a Linux /proc/<pid>/status snapshot."""
-    rss_kib = 0
-    swap_kib = 0
+    rss_kib = None
+    swap_kib = None
     for line in text.splitlines():
         if line.startswith("VmRSS:"):
             rss_kib = int(line.split()[1])
         elif line.startswith("VmSwap:"):
             swap_kib = int(line.split()[1])
-    return {"rss_kib": rss_kib, "swap_kib": swap_kib, "total_kib": rss_kib + swap_kib}
+    return {
+        "rss_kib": rss_kib,
+        "swap_kib": swap_kib,
+        "total_kib": complete_sum([rss_kib, swap_kib]),
+    }
 
 
 def parse_cgroup_memory(
     current_text: str | None,
     swap_text: str | None = None,
-) -> dict[str, int]:
-    """Parse cgroup v2 memory.current and memory.swap.current values (bytes)."""
-
-    def parse_val(raw: str | None) -> int:
-        if raw is None:
-            return 0
-        stripped = raw.strip()
-        if not stripped or stripped == "max":
-            return 0
-        return int(stripped)
-
-    current_bytes = parse_val(current_text)
-    swap_bytes = parse_val(swap_text)
+) -> dict[str, int | None]:
+    """Keep unavailable cgroup counters distinct from a measured zero."""
+    current = (
+        int(current_text) if current_text and current_text.strip().isdigit() else None
+    )
+    swap = int(swap_text) if swap_text and swap_text.strip().isdigit() else None
     return {
-        "current_bytes": current_bytes,
-        "swap_bytes": swap_bytes,
-        "total_bytes": current_bytes + swap_bytes,
+        "current_bytes": current,
+        "swap_bytes": swap,
+        "total_bytes": complete_sum([current, swap]),
     }
+
+
+def complete_sum(values: Iterable[int | None]) -> int | None:
+    """Only report totals when every component was measured."""
+    total = None
+    for value in values:
+        if value is None:
+            return None
+        total = (total or 0) + value
+    return total
 
 
 def aggregate_memory(
     proc_statuses: Iterable[str],
     cgroup_current: str | None = None,
     cgroup_swap: str | None = None,
-) -> dict[str, int]:
+) -> dict[str, int | None]:
     """Sum swap-inclusive process memory and attach optional cgroup v2 totals."""
-    rss_kib = 0
-    swap_kib = 0
-    for text in proc_statuses:
-        row = parse_proc_status_memory(text)
-        rss_kib += row["rss_kib"]
-        swap_kib += row["swap_kib"]
+    rows = [parse_proc_status_memory(text) for text in proc_statuses]
+    rss = complete_sum(row["rss_kib"] for row in rows)
+    swap = complete_sum(row["swap_kib"] for row in rows)
     cg = parse_cgroup_memory(cgroup_current, cgroup_swap)
     return {
-        "rss_kib": rss_kib,
-        "swap_kib": swap_kib,
-        "total_kib": rss_kib + swap_kib,
+        "rss_kib": rss,
+        "swap_kib": swap,
+        "total_kib": complete_sum([rss, swap]),
         "cgroup_current_bytes": cg["current_bytes"],
         "cgroup_swap_bytes": cg["swap_bytes"],
         "cgroup_total_bytes": cg["total_bytes"],
@@ -313,6 +318,7 @@ def verify_cpu_outputs(
     seen: set[str] = set()
     pid_counts: dict[str, int] = {}
     exec_ms: list[float] = []
+    cpu_ms: list[float] = []
     for run_id, status, succeeded_events, result in rows:
         if run_id in seen:
             msg = f"Duplicate run_id {run_id}"
@@ -330,29 +336,50 @@ def verify_cpu_outputs(
         pid = str(int(result["pid"]))
         pid_counts[pid] = pid_counts.get(pid, 0) + 1
         exec_ms.append(float(result["exec_ms"]))
+        if result.get("cpu_ms") is not None:
+            cpu_ms.append(float(result["cpu_ms"]))
     return {
         "pid_counts": dict(sorted(pid_counts.items())),
         "pid_balance": pid_balance(pid_counts),
         "exec_ms": latency_summary(exec_ms),
         "sum_exec_ms": round(sum(exec_ms), 2),
+        "sum_cpu_ms": sum(cpu_ms) if len(cpu_ms) == expected_count else None,
     }
 
 
-def verify_parallelism(
+def cpu_delta_ms(before: int | None, after: int | None) -> float | None:
+    """Convert a complete, monotonic cgroup window to milliseconds."""
+    return (
+        (after - before) / 1000
+        if before is not None and after is not None and after >= before
+        else None
+    )
+
+
+def parallel_ratio(wall_ms: float, sum_cpu_ms: float | None) -> float | None:
+    """Compare burst wall time with measured CPU work across all jobs."""
+    if sum_cpu_ms is None or sum_cpu_ms <= 0 or wall_ms <= 0:
+        return None
+    return round(wall_ms / sum_cpu_ms, 4)
+
+
+def verify_parallelism(  # noqa: PLR0913 - keep elapsed time for existing callers
     wall_ms: float,
     sum_exec_ms: float,
     distinct_pids: int,
     *,
     min_pids: int,
+    sum_cpu_ms: float | None = None,
     max_ratio: float = 0.45,
-) -> dict[str, float | int | bool]:
+) -> dict[str, float | int | bool | None]:
     """Check multi-core speedup against total CPU execution work."""
-    ratio = wall_ms / max(sum_exec_ms, 0.001)
-    ok = ratio < max_ratio and distinct_pids >= min_pids
+    ratio = parallel_ratio(wall_ms, sum_cpu_ms)
+    ok = ratio is not None and ratio < max_ratio and distinct_pids >= min_pids
     return {
         "wall_ms": round(wall_ms, 3),
         "sum_exec_ms": round(sum_exec_ms, 3),
-        "ratio": round(ratio, 4),
+        "sum_cpu_ms": sum_cpu_ms,
+        "ratio": ratio,
         "max_ratio": max_ratio,
         "distinct_pids": distinct_pids,
         "min_pids": min_pids,
@@ -380,6 +407,15 @@ def remove_image(tag: str) -> None:
     )
 
 
+def format_peak_memory(peak: dict[str, Any]) -> str:
+    """Label RSS separately when the swap-inclusive total is unavailable."""
+    if peak.get("total_kib") is not None:
+        return f"ram={peak['total_kib']}KiB"
+    if peak.get("rss_kib") is not None:
+        return f"rss={peak['rss_kib']}KiB"
+    return "ram=unavailable"
+
+
 def _format_summary(report: dict[str, Any]) -> str:
     """Render a compact text summary of collected scaling measurements."""
     lines = [f"report: {report['output_dir']}"]
@@ -387,10 +423,11 @@ def _format_summary(report: dict[str, Any]) -> str:
         lines.append("vertical:")
         lines.extend(
             f"  iso={row['isolated_slots']} wf={row['workflow_slots']} "
-            f"runs/s={row['runs_s']} S={row['speedup']} E={row['efficiency']} "
+            f"runs/s={row['runs_s']} spread={row['runs_s_spread']} "
+            f"S={row['speedup']} E={row['efficiency']} "
             f"p95={row['latency_ms'].get('p95')}ms "
             f"pids={row['pid_balance']['distinct_pids']} "
-            f"ram={row['peak_memory']['total_kib']}KiB "
+            f"{format_peak_memory(row['peak_memory'])} "
             f"cpu={row['cpu_ms_per_run']}"
             for row in vertical
         )
@@ -400,7 +437,7 @@ def _format_summary(report: dict[str, Any]) -> str:
             f"  topo={row['topology']} runs/s={row['runs_s']} "
             f"jain={row['replica_fairness']['jain']} "
             f"ratio={row['replica_fairness']['min_max_ratio']} "
-            f"ram={row['peak_memory']['total_kib']}KiB "
+            f"{format_peak_memory(row['peak_memory'])} "
             f"cpu={row['cpu_ms_per_run']}"
             for row in horizontal
         )
@@ -639,51 +676,38 @@ class ScalingLab(Lab):
 
     def memory_sample(self, workers: list[str]) -> dict[str, Any]:
         """Measure swap-inclusive memory across all worker containers."""
-        per_worker: dict[str, dict[str, int]] = {}
 
-        def read_one(worker: str) -> tuple[str, dict[str, int]]:
-            statuses_raw = self.cmd(
+        def read_one(worker: str) -> tuple[str, dict[str, int | None]]:
+            raw = self.cmd(
                 "docker",
                 "exec",
                 worker,
                 "sh",
                 "-c",
-                "grep -H -E '^(VmRSS|VmSwap):' /proc/[0-9]*/status 2>/dev/null",
+                "grep -H -E '^(VmRSS|VmSwap):' /proc/[0-9]*/status 2>/dev/null; "
+                "grep -H . /sys/fs/cgroup/memory.current "
+                "/sys/fs/cgroup/memory.swap.current 2>/dev/null",
                 check=False,
             )
             by_pid: dict[str, list[str]] = {}
-            for line in statuses_raw.splitlines():
-                path_part, sep, content = line.partition(":")
-                if sep and path_part.startswith("/proc/"):
-                    by_pid.setdefault(path_part, []).append(content)
-            statuses = ["\n".join(lines) for lines in by_pid.values()]
-            cg_cur = self.cmd(
-                "docker",
-                "exec",
-                worker,
-                "cat",
-                "/sys/fs/cgroup/memory.current",
-                check=False,
-            )
-            cg_swap = self.cmd(
-                "docker",
-                "exec",
-                worker,
-                "cat",
-                "/sys/fs/cgroup/memory.swap.current",
-                check=False,
-            )
+            counters = {}
+            for line in raw.splitlines():
+                path, sep, content = line.partition(":")
+                if sep and path.startswith("/proc/"):
+                    by_pid.setdefault(path, []).append(content)
+                elif sep and path.startswith("/sys/fs/cgroup/"):
+                    counters[Path(path).name] = content
             return worker, aggregate_memory(
-                statuses,
-                cg_cur if cg_cur.isdigit() else None,
-                cg_swap if cg_swap.isdigit() else None,
+                ("\n".join(lines) for lines in by_pid.values()),
+                counters.get("memory.current"),
+                counters.get("memory.swap.current"),
             )
 
         with ThreadPoolExecutor(max_workers=max(1, len(workers))) as pool:
             per_worker = dict(pool.map(read_one, workers))
 
         total = {
-            key: sum(m[key] for m in per_worker.values())
+            key: complete_sum(m[key] for m in per_worker.values())
             for key in (
                 "rss_kib",
                 "swap_kib",
@@ -694,6 +718,43 @@ class ScalingLab(Lab):
             )
         }
         return total | {"workers": per_worker}
+
+    def worker_cpu_usec(self, workers: list[str]) -> int | None:
+        """Read cgroup v2 cumulative worker CPU including supervisor overhead."""
+
+        def usage(worker: str) -> int | None:
+            return cgroup_cpu_usec(self, worker)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return complete_sum(pool.map(usage, workers))
+
+    @contextmanager
+    def track_memory(self, workers: list[str]) -> Generator[dict[str, Any]]:
+        """Retain the largest simultaneous RSS + swap snapshot during a burst."""
+        stop = Event()
+        peak: dict[str, Any] = {"samples": 0, "total_kib": None}
+
+        def sample() -> None:
+            while not stop.is_set():
+                snapshot = self.memory_sample(workers)
+                key = "total_kib"
+                if snapshot[key] is None and peak[key] is None:
+                    key = "rss_kib"
+                value = snapshot[key]
+                if not peak["samples"] or (
+                    value is not None and (peak.get(key) is None or value > peak[key])
+                ):
+                    peak.update(snapshot)
+                peak["samples"] += 1
+                stop.wait(0.05)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(sample)
+            try:
+                yield peak
+            finally:
+                stop.set()
+                task.result()
 
     def check_heartbeats(self, expected_replicas: int) -> dict[str, Any]:
         """Verify all expected worker sessions remain active, ready, and unexpired."""
@@ -830,23 +891,25 @@ class ScalingLab(Lab):
         self.one("select public.pg_stat_statements_reset()")
         sent = 0
         group = min(DEFAULT_GROUP, spec.window, spec.count)
-        start = time.monotonic()
-        while sent < spec.count:
-            active = self.one(
-                "select count(*) from runs where tenant=%s and closed_at is null",
-                spec.tenant,
-            )
-            if active + group <= spec.window:
-                batch = min(group, spec.count - sent)
-                self.submit_batch(spec.tenant, "cloud.cpu_scale.v1", payload, batch)
-                sent += batch
-            else:
-                time.sleep(0.005)
-        self.wait_drained(spec.tenant)
-        elapsed_s = time.monotonic() - start
+        before_usec = self.worker_cpu_usec(spec.workers)
+        with self.track_memory(spec.workers) as mem:
+            start = time.monotonic()
+            while sent < spec.count:
+                active = self.one(
+                    "select count(*) from runs where tenant=%s and closed_at is null",
+                    spec.tenant,
+                )
+                if active + group <= spec.window:
+                    batch = min(group, spec.count - sent)
+                    self.submit_batch(spec.tenant, "cloud.cpu_scale.v1", payload, batch)
+                    sent += batch
+                else:
+                    time.sleep(0.005)
+            self.wait_drained(spec.tenant)
+            elapsed_s = time.monotonic() - start
+        after_usec = self.worker_cpu_usec(spec.workers)
         statements = self.db.execute(STATEMENTS).fetchall()
         after_cpu = cpu(self, spec.workers)
-        mem = self.memory_sample(spec.workers)
         collected = self.collect_cpu_run(
             spec.tenant,
             spec.count,
@@ -859,10 +922,8 @@ class ScalingLab(Lab):
             "window": spec.window,
             "wall_seconds": round(elapsed_s, 4),
             "runs_s": round(spec.count / elapsed_s, 3),
-            "parallel_ratio": round(
-                (elapsed_s * 1000.0) / max(collected["sum_exec_ms"], 0.001),
-                4,
-            ),
+            "parallel_ratio": parallel_ratio(elapsed_s * 1000, collected["sum_cpu_ms"]),
+            "worker_cpu_ms": cpu_delta_ms(before_usec, after_usec),
             "cpu_ms_per_run": cpu_costs(before_cpu, after_cpu, spec.count),
             "peak_memory": mem,
             "top_statements": statements[:10],
@@ -907,6 +968,26 @@ class VerticalSpec:
     use_cpu_limit: bool
 
 
+def summarize_vertical(rows: list[dict[str, Any]]) -> None:
+    """Use the median one-slot rate within a workflow mode as the baseline."""
+    rates: dict[int, list[float]] = {}
+    for row in rows:
+        rates.setdefault(row["isolated_slots"], []).append(row["runs_s"])
+    baseline = statistics.median(rates[1]) if 1 in rates else None
+    for row in rows:
+        slots = row["isolated_slots"]
+        samples = rates[slots]
+        row["runs_s_spread"] = {
+            "min": min(samples),
+            "median": statistics.median(samples),
+            "max": max(samples),
+        }
+        if baseline:
+            row.update(scaling_metrics(baseline, row["runs_s"], slots))
+        else:
+            row.update(speedup=None, efficiency=None)
+
+
 def run_vertical_scenario(
     ctx: ScenarioContext,
     spec: VerticalSpec,
@@ -914,47 +995,52 @@ def run_vertical_scenario(
     """Run vertical scaling inside one worker container across isolated slot counts."""
     results: list[dict[str, Any]] = []
     host_cpus = os.cpu_count() or 1
-    baselines: dict[str, float] = {}
     for wf_mode in spec.workflow_modes:
-        for iso_slots in spec.slots_list:
-            wf_slots = 1 if wf_mode == "1" else min(iso_slots, 4)
-            pools = {
-                "workflow": wf_slots,
-                "async_io": 1,
-                "isolated": iso_slots,
-            }
-            cpus = float(min(iso_slots, host_cpus)) if spec.use_cpu_limit else None
-            count = max(spec.min_count, spec.count_per_slot * iso_slots)
-            window = max(iso_slots * 2, wf_slots)
-            trial_dir = ctx.out_dir / f"vertical-wf{wf_mode}-iso{iso_slots}"
-            with ScalingLab(image=ctx.image, report_dir=trial_dir) as lab:
-                host = lab.host_info()
-                workers = lab.start_workers(replicas=1, pools=pools, cpus=cpus)
-                row = lab.run_cpu_burst(
-                    BurstSpec(
-                        tenant=f"v-{wf_mode}-{iso_slots}",
-                        workers=workers,
-                        pools=pools,
-                        workload=ctx.workload,
-                        count=count,
-                        window=window,
-                        warmup=max(1, iso_slots),
-                    ),
-                )
-                row.update(
-                    {
-                        "scenario": "vertical",
-                        "workflow_mode": wf_mode,
-                        "workflow_slots": wf_slots,
-                        "isolated_slots": iso_slots,
-                        "cpu_limit": cpus,
-                        "host": host,
-                    },
-                )
-                if iso_slots == spec.slots_list[0]:
-                    baselines[wf_mode] = row["runs_s"]
-                base = baselines.get(wf_mode, row["runs_s"])
-                row.update(scaling_metrics(base, row["runs_s"], iso_slots))
+        trials = []
+        try:
+            for index, iso_slots in enumerate(spec.slots_list):
+                wf_slots = 1 if wf_mode == "1" else min(iso_slots, 4)
+                pools = {
+                    "workflow": wf_slots,
+                    "async_io": 1,
+                    "isolated": iso_slots,
+                }
+                cpus = float(min(iso_slots, host_cpus)) if spec.use_cpu_limit else None
+                count = max(spec.min_count, spec.count_per_slot * iso_slots)
+                window = max(iso_slots * 2, wf_slots)
+                trial_dir = ctx.out_dir / f"vertical-wf{wf_mode}-iso{iso_slots}"
+                if iso_slots in spec.slots_list[:index]:
+                    trial_dir = trial_dir.with_name(
+                        f"{trial_dir.name}-trial{index + 1}",
+                    )
+                with ScalingLab(image=ctx.image, report_dir=trial_dir) as lab:
+                    host = lab.host_info()
+                    workers = lab.start_workers(replicas=1, pools=pools, cpus=cpus)
+                    row = lab.run_cpu_burst(
+                        BurstSpec(
+                            tenant=f"v-{wf_mode}-{iso_slots}",
+                            workers=workers,
+                            pools=pools,
+                            workload=ctx.workload,
+                            count=count,
+                            window=window,
+                            warmup=max(1, iso_slots),
+                        ),
+                    )
+                    row.update(
+                        {
+                            "scenario": "vertical",
+                            "workflow_mode": wf_mode,
+                            "workflow_slots": wf_slots,
+                            "isolated_slots": iso_slots,
+                            "cpu_limit": cpus,
+                            "host": host,
+                        },
+                    )
+                    trials.append((lab, row))
+        finally:
+            summarize_vertical([row for _, row in trials])
+            for lab, row in trials:
                 record(lab, "scaling.jsonl", row)
                 results.append(row)
     return results
@@ -1028,24 +1114,28 @@ def run_mixed_scenario(
         lab.wait_drained("mix-warm-io")
 
         hb_samples: list[dict[str, Any]] = []
-        start = time.monotonic()
-        lab.submit_batch("mix-cpu", "cloud.cpu_scale.v1", payload, cpu_count)
-        io_sent = 0
-        io_group = 2
-        while io_sent < io_count:
-            io_active = lab.one(
-                "select count(*) from runs where tenant='mix-io' and closed_at is null",
-            )
-            if io_active + io_group <= MIXED_IO_WINDOW:
-                batch = min(io_group, io_count - io_sent)
-                lab.submit_batch("mix-io", "cloud.io_scale.v1", io_delay_ms, batch)
-                io_sent += batch
-            hb_samples.append(lab.check_heartbeats(1))
-            time.sleep(0.02)
-        lab.wait_drained("mix-io")
-        io_elapsed = time.monotonic() - start
-        lab.wait_drained("mix-cpu")
-        total_elapsed = time.monotonic() - start
+        before_usec = lab.worker_cpu_usec(workers)
+        with lab.track_memory(workers) as mem:
+            start = time.monotonic()
+            lab.submit_batch("mix-cpu", "cloud.cpu_scale.v1", payload, cpu_count)
+            io_sent = 0
+            io_group = 2
+            while io_sent < io_count:
+                io_active = lab.one(
+                    "select count(*) from runs where tenant='mix-io' "
+                    "and closed_at is null",
+                )
+                if io_active + io_group <= MIXED_IO_WINDOW:
+                    batch = min(io_group, io_count - io_sent)
+                    lab.submit_batch("mix-io", "cloud.io_scale.v1", io_delay_ms, batch)
+                    io_sent += batch
+                hb_samples.append(lab.check_heartbeats(1))
+                time.sleep(0.02)
+            lab.wait_drained("mix-io")
+            io_elapsed = time.monotonic() - start
+            lab.wait_drained("mix-cpu")
+            total_elapsed = time.monotonic() - start
+        after_usec = lab.worker_cpu_usec(workers)
         hb_samples.append(lab.check_heartbeats(1))
 
         io_lat_rows = lab.db.execute(
@@ -1080,7 +1170,9 @@ def run_mixed_scenario(
                 default=0.0,
             ),
             "min_lease_ttl_s": min((s["min_ttl_s"] for s in hb_samples), default=0.0),
-            "peak_memory": lab.memory_sample(workers),
+            "peak_memory": mem,
+            "worker_cpu_ms": cpu_delta_ms(before_usec, after_usec),
+            "sum_cpu_ms": cpu_verified["sum_cpu_ms"],
         }
         record(lab, "scaling.jsonl", result)
         return result
@@ -1263,7 +1355,7 @@ def _run_temporal_suite(
             raise FileNotFoundError(msg)
         env = os.environ | {"PYTHONPATH": f"{Path.cwd() / 'python'}:{Path.cwd()}"}
 
-        def container_mem(name: str) -> dict[str, int]:
+        def container_mem(name: str) -> dict[str, int | None]:
             cg_cur = _docker_cmd(
                 "exec",
                 name,
@@ -1278,12 +1370,10 @@ def _run_temporal_suite(
                 "/sys/fs/cgroup/memory.swap.current",
                 check=False,
             )
-            cur = int(cg_cur) if cg_cur.isdigit() else 0
-            swp = int(cg_swap) if cg_swap.isdigit() else 0
-            return {
-                "current_bytes": cur,
-                "swap_bytes": swp,
-                "total_kib": (cur + swp) // 1024,
+            counters = parse_cgroup_memory(cg_cur, cg_swap)
+            total = counters.pop("total_bytes")
+            return counters | {
+                "total_kib": total // 1024 if total is not None else None,
             }
 
         results: list[dict[str, Any]] = []
@@ -1331,17 +1421,19 @@ def _run_temporal_suite(
                 server_mem = container_mem(server_name)
                 db_mem = container_mem(db_name)
                 for row in json.loads(out_file.read_text()):
-                    worker_kib = int(row["worker_memory"]["total_kib"])
+                    worker_kib = row["worker_memory"]["total_kib"]
                     results.append(
                         row
                         | {
                             "scenario": "cross-engine",
                             "server_memory": server_mem,
                             "db_memory": db_mem,
-                            "total_stack_kib": (
-                                worker_kib
-                                + server_mem["total_kib"]
-                                + db_mem["total_kib"]
+                            "total_stack_kib": complete_sum(
+                                [
+                                    worker_kib,
+                                    server_mem["total_kib"],
+                                    db_mem["total_kib"],
+                                ],
                             ),
                         },
                     )
@@ -1359,7 +1451,12 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--target-ms", type=float, default=25.0)
     parser.add_argument("--repeats", type=int)
-    parser.add_argument("--isolated-slots", type=int, nargs="+")
+    parser.add_argument(
+        "--isolated-slots",
+        type=int,
+        nargs="+",
+        help="Repeat slots for rate spread. Include 1 for speedup and efficiency.",
+    )
     parser.add_argument(
         "--workflow-modes",
         choices=("1", "auto"),

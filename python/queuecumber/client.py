@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
 from typing import TYPE_CHECKING, Any, Protocol, Unpack, runtime_checkable
 
 from ._submission import Submission
@@ -55,6 +54,7 @@ class RunHandle[T]:
         self.client = client
         self.run_id = run_id
         self.output = output
+        self._wait_modes: set[str] | None = None
 
     async def _read(self) -> tuple[str, Any]:
         self.client.check("read", self.run_id)
@@ -91,6 +91,8 @@ class RunHandle[T]:
             self._raise_if_failed(state, value)
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 return False, None
+            if self._wait_modes is not None:
+                self._wait_modes.add("polling")
             await asyncio.sleep(interval)
 
     # Public deadline enforced by asyncio.timeout.
@@ -110,13 +112,21 @@ class RunHandle[T]:
                                 return typed(self.output, value, decode=True)
                             self._raise_if_failed(state, value)
                             # Poll through connection setup and reconnect gaps.
+                            connected = getattr(backend, "_listen_connected", True)
                             interval = (
                                 _LISTEN_FALLBACK_SECONDS
-                                if getattr(backend, "_listen_connected", True)
+                                if connected
                                 else _SLOW_POLL_SECONDS
                             )
-                            with suppress(TimeoutError):
+                            if self._wait_modes is not None:
+                                self._wait_modes.add(
+                                    "LISTEN" if connected else "polling",
+                                )
+                            try:
                                 await asyncio.wait_for(event.wait(), timeout=interval)
+                            except TimeoutError:
+                                if self._wait_modes is not None:
+                                    self._wait_modes.add("polling")
                             self.client.check("read", self.run_id)
                 return await self._poll(key, already_checked=True)
             return await self._poll(key)

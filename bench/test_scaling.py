@@ -2,12 +2,16 @@
 
 """Unit and opt-in integration tests for the multi-core scaling harness."""
 
+import json
 import os
+from threading import Event
 from typing import TYPE_CHECKING
+from unittest.mock import MagicMock, Mock
 from uuid import uuid4
 
 import pytest
 
+from bench import scaling
 from bench.scaling import (
     BurstSpec,
     ScalingLab,
@@ -41,9 +45,9 @@ def test_parse_proc_status_memory_sums_rss_and_swap() -> None:
         "total_kib": 49152,
     }
     assert parse_proc_status_memory("Name:\tzombie\n") == {
-        "rss_kib": 0,
-        "swap_kib": 0,
-        "total_kib": 0,
+        "rss_kib": None,
+        "swap_kib": None,
+        "total_kib": None,
     }
 
 
@@ -55,19 +59,19 @@ def test_parse_cgroup_memory_handles_missing_and_max() -> None:
     }
     assert parse_cgroup_memory("1024", "max") == {
         "current_bytes": 1024,
-        "swap_bytes": 0,
-        "total_bytes": 1024,
+        "swap_bytes": None,
+        "total_bytes": None,
     }
     assert parse_cgroup_memory(None, None) == {
-        "current_bytes": 0,
-        "swap_bytes": 0,
-        "total_bytes": 0,
+        "current_bytes": None,
+        "swap_bytes": None,
+        "total_bytes": None,
     }
 
 
 def test_aggregate_memory_combines_processes_and_cgroup() -> None:
     p1 = "VmRSS:\t1000 kB\nVmSwap:\t200 kB\n"
-    p2 = "VmRSS:\t3000 kB\n"
+    p2 = "VmRSS:\t3000 kB\nVmSwap:\t0 kB\n"
     result = aggregate_memory([p1, p2], "5000000", "500000")
     assert result["rss_kib"] == 4000
     assert result["swap_kib"] == 200
@@ -161,6 +165,7 @@ def test_cpu_workload_determinism_and_verification() -> None:
     job = CpuJob(lengths=CALIBRATION_LENGTHS, capacity=BAR_MM, repeats=1)
     first = run_cpu_job(job)
     second = run_cpu_job(job)
+    assert first.cpu_ms > 0
     assert first.cuts == second.cuts
     assert first.total == sum(first.cuts) == second.total
 
@@ -186,6 +191,7 @@ def test_cpu_workload_determinism_and_verification() -> None:
         "total": 8,
         "min_max_ratio": 1.0,
     }
+    assert checked["sum_cpu_ms"] is None
     assert checked["sum_exec_ms"] == 200.0
 
     with pytest.raises(ValueError, match="Duplicate"):
@@ -220,26 +226,138 @@ def test_cpu_workload_determinism_and_verification() -> None:
         )
 
 
-def test_verify_parallelism() -> None:
-    good = verify_parallelism(400.0, 1600.0, 4, min_pids=4, max_ratio=0.45)
-    assert good["ok"] is True
-    assert good["ratio"] == 0.25
-    slow = verify_parallelism(900.0, 1600.0, 4, min_pids=4, max_ratio=0.45)
-    assert slow["ok"] is False
-    serial = verify_parallelism(400.0, 1600.0, 1, min_pids=4, max_ratio=0.45)
-    assert serial["ok"] is False
+@pytest.mark.parametrize(("cpu_ms", "expected"), [(100, False), (400, True)])
+def test_verify_parallelism(cpu_ms: int, *, expected: bool) -> None:
+    rows = [
+        (
+            str(i),
+            "SUCCEEDED",
+            1,
+            {"cuts": [], "total": 0, "pid": i, "exec_ms": 400, "cpu_ms": cpu_ms},
+        )
+        for i in range(4)
+    ]
+    result = verify_cpu_outputs(rows, 4, [], 0)
+    assert result["sum_exec_ms"] == 1600
+    check = verify_parallelism(
+        400,
+        1600,
+        4,
+        min_pids=4,
+        sum_cpu_ms=result["sum_cpu_ms"],
+    )
+    assert check["ok"] is expected
+    assert check["ratio"] == 100 / cpu_ms
+    assert not verify_parallelism(400, 1600, 1, min_pids=4, sum_cpu_ms=1600)["ok"]
+    assert not verify_parallelism(400, 1600, 4, min_pids=4)["ok"]
+
+
+@pytest.mark.parametrize("swap", [0, None])
+def test_peak_memory_tracks_transient_spike(
+    monkeypatch: pytest.MonkeyPatch,
+    swap: int | None,
+) -> None:
+    lab = object.__new__(ScalingLab)
+    done = Event()
+    values = iter([100, 500, 150])
+
+    def sample(_workers: list[str]) -> dict[str, int | None]:
+        value = next(values, 150)
+        if value == 150:
+            done.set()
+        return {
+            "rss_kib": value,
+            "swap_kib": swap,
+            "total_kib": value if swap is not None else None,
+        }
+
+    monkeypatch.setattr(lab, "memory_sample", sample)
+    with lab.track_memory(["worker"]) as peak:
+        assert done.wait(timeout=2)
+    assert peak["rss_kib"] == 500
+    assert peak["total_kib"] == (500 if swap is not None else None)
+    assert peak["samples"] >= 3
+
+
+def test_peak_memory_labels() -> None:
+    assert scaling.format_peak_memory({"total_kib": 42}) == "ram=42KiB"
+    peak = {"total_kib": None, "rss_kib": 0}
+    assert scaling.format_peak_memory(peak) == "rss=0KiB"
+    assert scaling.format_peak_memory({"total_kib": None}) == "ram=unavailable"
+
+
+def test_worker_measurements(monkeypatch: pytest.MonkeyPatch) -> None:
+    lab = object.__new__(ScalingLab)
+    snapshot = (
+        "/proc/2/status:VmRSS: 100 kB\n"
+        "/proc/2/status:VmSwap: 0 kB\n"
+        "/sys/fs/cgroup/memory.current:123456\n"
+        "/sys/fs/cgroup/memory.swap.current:0"
+    )
+    monkeypatch.setattr(lab, "cmd", Mock(return_value=snapshot))
+    memory = lab.memory_sample(["worker1", "worker2"])
+    assert memory["total_kib"] == 200
+    assert memory["cgroup_total_bytes"] == 246912
+    monkeypatch.setattr(lab, "cmd", Mock(return_value="usage_usec 5000\nuser_usec 100"))
+    assert lab.worker_cpu_usec(["worker1", "worker2"]) == 10000
+    assert scaling.cpu_delta_ms(5000, 10000) == 5
+    assert scaling.cpu_delta_ms(5000, 1000) is None
+
+
+def test_missing_worker_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    lab = object.__new__(ScalingLab)
+    monkeypatch.setattr(lab, "cmd", Mock(return_value="unavailable"))
+    assert lab.memory_sample(["worker"])["total_kib"] is None
+    assert lab.worker_cpu_usec(["worker"]) is None
+
+
+def test_vertical_baseline_and_spread() -> None:
+    rows = [
+        {"isolated_slots": n, "runs_s": rate} for n, rate in [(4, 30), (1, 8), (1, 12)]
+    ]
+    scaling.summarize_vertical(rows)
+    assert rows[0]["speedup"] == 3
+    assert rows[1]["runs_s_spread"] == {"min": 8, "median": 10, "max": 12}
+    missing = [{"isolated_slots": 4, "runs_s": 30}]
+    scaling.summarize_vertical(missing)
+    assert missing[0]["speedup"] is None
+
+
+@pytest.mark.parametrize("first_slots", [1, 4])
+def test_vertical_keeps_completed_trial_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first_slots: int,
+) -> None:
+    factory = MagicMock()
+    lab = factory.return_value.__enter__.return_value
+    lab.path = tmp_path
+    lab.host_info.return_value = {}
+    lab.run_cpu_burst.side_effect = [
+        {"runs_s": 20},
+        RuntimeError("second trial failed"),
+    ]
+    monkeypatch.setattr(scaling, "ScalingLab", factory)
+    ctx = scaling.ScenarioContext("test", Mock(), tmp_path)
+    spec = scaling.VerticalSpec([first_slots, 2], ["auto"], 1, 1, use_cpu_limit=False)
+    with pytest.raises(RuntimeError, match="second trial failed"):
+        scaling.run_vertical_scenario(ctx, spec)
+    saved = json.loads((tmp_path / "scaling.jsonl").read_text())
+    assert saved["isolated_slots"] == first_slots
+    assert saved["speedup"] == (1 if first_slots == 1 else None)
 
 
 @pytest.mark.skipif(
     os.environ.get("QC_SCALING_INTEGRATION") != "1",
     reason="Set QC_SCALING_INTEGRATION=1 to run live 4-core container scaling test",
 )
-def test_live_four_core_parallel_scaling(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cpus", [1, 4])
+def test_live_four_core_parallel_scaling(tmp_path: Path, cpus: int) -> None:
     job, expected_cuts, expected_total = build_cpu_job(target_ms=100.0)
     pools = {"workflow": 4, "async_io": 1, "isolated": 4}
     report_dir = tmp_path / f"qc-scale-int-{uuid4().hex[:8]}"
     with ScalingLab(report_dir=report_dir) as lab:
-        workers = lab.start_workers(replicas=1, pools=pools)
+        workers = lab.start_workers(replicas=1, pools=pools, cpus=cpus)
         row = lab.run_cpu_burst(
             BurstSpec(
                 tenant="int-4core",
@@ -256,9 +374,13 @@ def test_live_four_core_parallel_scaling(tmp_path: Path) -> None:
             row["sum_exec_ms"],
             row["pid_balance"]["distinct_pids"],
             min_pids=4,
+            sum_cpu_ms=row["sum_cpu_ms"],
             max_ratio=0.45,
         )
-        assert check["ok"], check
+        assert row["pid_balance"]["distinct_pids"] == 4
+        assert row["worker_cpu_ms"] > 0
+        assert row["peak_memory"]["total_kib"] > 0
+        assert check["ok"] is (cpus == 4), check
         assert lab.one("select count(*) from attempts where state <> 'DONE'") == 0
         assert lab.one("select count(*) from runs where closed_at is null") == 0
         # Graceful drain before ScalingLab exits.

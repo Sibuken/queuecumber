@@ -25,12 +25,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-import httpx
 import psycopg
 
 from examples.benchmark.memory import (
     monitor_engine,
-    sample_engine,
     summarize_memory,
 )
 from examples.benchmark.stats import summarize
@@ -286,8 +284,11 @@ def _render_report(
             for mem in memory.values()
             if isinstance(val := mem.get("api_peak_mib"), float | int)
         ),
-        default=0.0,
+        default=None,
     )
+    api_memory = f"~{api_mib:.1f} MiB" if api_mib is not None else "unavailable"
+    modes = config.get("queuecumber_wait_modes")
+    observed = ", ".join(modes) if isinstance(modes, list) and modes else "unavailable"
     for engine, stats in result.items():
         cells = [
             " / ".join(map(str, stats[key].values()))
@@ -295,7 +296,8 @@ def _render_report(
         ]
         cells.append(str(stats["throughput"]))
         cells.append(str(sustained.get(engine, {}).get("requests_per_second", "-")))
-        cells.append(str(memory.get(engine, {}).get("engine_peak_mib", "-")))
+        peak = memory.get(engine, {}).get("engine_peak_mib")
+        cells.append(str(peak) if peak is not None else "unavailable")
         lines.append(f"| {engine} | " + " | ".join(cells) + " |")
     lines += [
         "",
@@ -303,12 +305,13 @@ def _render_report(
             "prefect_warm runs the Prefect flow/task in the API process "
             "(engine overhead without subprocess cold start). prefect uses a "
             "deployment, a Process worker and a local server. Queuecumber uses "
-            "a separate pre-warmed worker and adaptive result polling (5 ms "
-            "fast / 50 ms slow). temporal uses a PostgreSQL-backed Temporal "
+            "a separate pre-warmed worker. "
+            f"Observed Queuecumber result waits: {observed}. "
+            "temporal uses a PostgreSQL-backed Temporal "
             "server and a separate worker process."
         ),
         (
-            f"Peak RAM excludes the shared FastAPI process (~{api_mib:.1f} MiB); "
+            f"Peak RAM excludes the shared FastAPI process ({api_memory}); "
             "full per-component breakdown is in benchmark.json."
         ),
         (
@@ -316,6 +319,8 @@ def _render_report(
             "See benchmark.json for versions."
         ),
     ]
+    if not config["sustained_seconds"]:
+        lines.append("Peak memory was unavailable because sustained load was disabled.")
     return "\n".join(lines) + "\n"
 
 
@@ -411,6 +416,8 @@ async def measure(  # noqa: PLR0913, PLR0917 - Explicit CLI parameters.
     sustained_seconds: float = 0.0,
 ) -> None:
     """Collect latency and optional sustained-load measurements."""
+    import httpx  # noqa: PLC0415 - Optional benchmark dependency.
+
     settings = BenchmarkSettings()
     engines = _select_engines()
     guard = load_guard(folder, settings)
@@ -450,8 +457,9 @@ async def measure(  # noqa: PLR0913, PLR0917 - Explicit CLI parameters.
         trust_env=False,
         limits=httpx.Limits(max_connections=max(concurrency, len(engines))),
     ) as http:
+        wait_modes: set[str] = set()
 
-        async def request(engine: str, run_idx: int = 0) -> dict:
+        async def request(engine: str, run_idx: int = -1) -> dict:
             key = uuid4().hex
             payload = {"order_id": key, "delay_ms": delay_ms}
             started = time.time_ns()
@@ -459,6 +467,11 @@ async def measure(  # noqa: PLR0913, PLR0917 - Explicit CLI parameters.
             response = await http.post("/run/" + engine, json=payload)
             duration = (time.perf_counter_ns() - begin) / 1e6
             receipt = response.raise_for_status().json()
+            if engine == "queuecumber" and run_idx >= 0:
+                wait_modes.update(
+                    response.headers.get_list("X-Queuecumber-Wait", split_commas=True)
+                    or ["unavailable"],
+                )
             if receipt["label"] != "GROUND / " + key.upper():
                 msg = f"Incorrect result for {key}"
                 raise ValueError(msg)
@@ -512,14 +525,12 @@ async def measure(  # noqa: PLR0913, PLR0917 - Explicit CLI parameters.
                     await asyncio.sleep(2)
         else:
             for engine in engines:
-                snap = await asyncio.to_thread(
-                    sample_engine,
-                    engine,
-                    containers=containers,
-                    pids=pids,
-                )
-                memory[engine] = summarize_memory([snap])
+                memory[engine] = {
+                    **summarize_memory([]),
+                    "reason": "Sustained load disabled",
+                }
 
+    config["queuecumber_wait_modes"] = sorted(wait_modes)
     config["host_end"] = host_info()
     config["fsync_canary_ms_end"] = fsync_canary(folder, settings.canary_dir)
     result = {k: summarize(samples, elapsed[k]) for k, samples in rows.items()}

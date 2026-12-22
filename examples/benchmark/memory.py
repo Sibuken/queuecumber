@@ -30,6 +30,7 @@ _UNITS = {
 }
 _MIB = 1024 * 1024
 _POLL_SECONDS = 0.5
+_PROC = Path("/proc")
 _SWAP_PATHS: dict[str, Path | None] = {}
 
 
@@ -48,47 +49,56 @@ def parse_mem_bytes(text: str) -> int:
     return round(amount * _UNITS[unit])
 
 
-def _read_rss_bytes(pid: int) -> int:
-    rss_kb = 0
-    swap_kb = 0
+def _read_rss_bytes(pid: int) -> int | None:
+    rss_kb = None
+    swap_kb = None
     try:
-        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        for line in (_PROC / str(pid) / "status").read_text().splitlines():
             if line.startswith("VmRSS:"):
                 rss_kb = int(line.split()[1])
             elif line.startswith("VmSwap:"):
                 swap_kb = int(line.split()[1])
-    except (
-        FileNotFoundError,
-        ProcessLookupError,
-        PermissionError,
-        IndexError,
-        ValueError,
-    ):
-        return 0
+    except OSError, IndexError, ValueError:
+        return None
+    if rss_kb is None or swap_kb is None:
+        return None
     return (rss_kb + swap_kb) * 1024
 
 
-def process_tree_rss_bytes(root_pid: int) -> int:
-    """Sum VmRSS + VmSwap across `root_pid` and all running descendants."""
+def _proc_children() -> dict[int, list[int]]:
     children: dict[int, list[int]] = {}
-    for entry in Path("/proc").iterdir():
+    for entry in _PROC.iterdir():
         if not entry.name.isdigit():
             continue
         try:
             stat = (entry / "stat").read_text()
-            _, _, rest = stat.rpartition(")")
-            fields = rest.split()
-            pid = int(entry.name)
-            ppid = int(fields[1])
-        except (
-            FileNotFoundError,
-            ProcessLookupError,
-            PermissionError,
-            IndexError,
-            ValueError,
-        ):
+            ppid = int(stat.rpartition(")")[2].split()[1])
+        except OSError, IndexError, ValueError:
             continue
-        children.setdefault(ppid, []).append(pid)
+        children.setdefault(ppid, []).append(int(entry.name))
+    return children
+
+
+def process_tree_rss_bytes(root_pid: int) -> int | None:
+    """Sum process-tree RSS plus swap on Linux, or RSS via ps without procfs."""
+    snapshot: dict[int, int] | None = None
+    try:
+        children = _proc_children()
+    except OSError:
+        children = {}
+        snapshot = {}
+        try:
+            output = subprocess.check_output(
+                ["/bin/ps", "-axo", "pid=,ppid=,rss="],
+                text=True,
+                timeout=5,
+            )
+            for line in output.splitlines():
+                pid, ppid, rss = map(int, line.split())
+                children.setdefault(ppid, []).append(pid)
+                snapshot[pid] = rss * 1024
+        except OSError, subprocess.SubprocessError, ValueError:
+            return None
     total = 0
     visited: set[int] = set()
     queue = deque([root_pid])
@@ -97,12 +107,15 @@ def process_tree_rss_bytes(root_pid: int) -> int:
         if pid in visited:
             continue
         visited.add(pid)
-        total += _read_rss_bytes(pid)
+        value = snapshot.get(pid) if snapshot is not None else _read_rss_bytes(pid)
+        if value is None:
+            return None
+        total += value
         queue.extend(children.get(pid, ()))
     return total
 
 
-def _container_swap_bytes(docker_bin: str, cid: str) -> int:
+def _container_swap_bytes(docker_bin: str, cid: str) -> int | None:
     if cid not in _SWAP_PATHS:
         swap_path: Path | None = None
         try:
@@ -125,11 +138,11 @@ def _container_swap_bytes(docker_bin: str, cid: str) -> int:
         _SWAP_PATHS[cid] = swap_path
     path = _SWAP_PATHS[cid]
     if path is None:
-        return 0
+        return None
     try:
         return int(path.read_text().strip())
     except OSError, ValueError:
-        return 0
+        return None
 
 
 def container_mem_bytes(containers: dict[str, str]) -> dict[str, int]:
@@ -160,42 +173,19 @@ def container_mem_bytes(containers: dict[str, str]) -> dict[str, int]:
     for name, full_id in containers.items():
         for short_id, used in by_id.items():
             if full_id.startswith(short_id) or short_id.startswith(full_id):
-                result[name] = used + _container_swap_bytes(docker_bin, full_id)
+                swap = _container_swap_bytes(docker_bin, full_id)
+                if swap is not None:
+                    result[name] = used + swap
                 break
     return result
 
 
-def _engine_targets(
-    engine: str,
-    containers: dict[str, str],
-    pids: dict[str, int | None],
-) -> tuple[dict[str, str], dict[str, int]]:
-    selected_containers: dict[str, str] = {}
-    selected_pids: dict[str, int] = {}
-
-    def add_container(name: str) -> None:
-        if cid := containers.get(name):
-            selected_containers[name] = cid
-
-    def add_pid(name: str) -> None:
-        if (pid := pids.get(name)) is not None:
-            selected_pids[name] = pid
-
-    if engine == "prefect_warm":
-        add_pid("prefect_server")
-        add_container("prefect_db")
-    elif engine == "prefect":
-        add_pid("prefect_server")
-        add_pid("prefect_worker")
-        add_container("prefect_db")
-    elif engine == "queuecumber":
-        add_container("worker")
-        add_container("journal")
-    elif engine == "temporal":
-        add_pid("temporal_worker")
-        add_container("temporal")
-        add_container("temporal_db")
-    return selected_containers, selected_pids
+_TARGETS = {
+    "prefect_warm": (("prefect_db",), ("prefect_server",)),
+    "prefect": (("prefect_db",), ("prefect_server", "prefect_worker")),
+    "queuecumber": (("worker", "journal"), ()),
+    "temporal": (("temporal", "temporal_db"), ("temporal_worker",)),
+}
 
 
 def sample_engine(
@@ -203,36 +193,39 @@ def sample_engine(
     *,
     containers: dict[str, str],
     pids: dict[str, int | None],
-) -> dict[str, int]:
+) -> dict[str, int | None]:
     """Capture one memory snapshot (bytes) for an engine and the shared API."""
-    c_targets, p_targets = _engine_targets(engine, containers, pids)
-    sample = container_mem_bytes(c_targets)
-    for name, pid in p_targets.items():
-        sample[name] = process_tree_rss_bytes(pid)
-    api_pid = pids.get("api")
-    if api_pid is not None:
-        sample["api"] = process_tree_rss_bytes(api_pid)
+    services, processes = _TARGETS[engine]
+    targets = {name: cid for name in services if (cid := containers.get(name))}
+    try:
+        usage = container_mem_bytes(targets)
+    except OSError, subprocess.SubprocessError, ValueError:
+        usage = {}
+    sample = {name: usage.get(name) for name in services}
+    for name in (*processes, "api"):
+        pid = pids.get(name)
+        sample[name] = process_tree_rss_bytes(pid) if pid is not None else None
     return sample
 
 
-def summarize_memory(samples: list[dict[str, int]]) -> dict[str, object]:
+def summarize_memory(samples: list[dict[str, int | None]]) -> dict[str, object]:
     """Convert raw byte snapshots into peak MiB totals and component peaks."""
-    if not samples:
-        msg = "At least one memory sample is required"
-        raise ValueError(msg)
-    engine_peak = max(sum(v for k, v in s.items() if k != "api") for s in samples)
-    total_peak = max(sum(s.values()) for s in samples)
-    api_peak = max(s.get("api", 0) for s in samples)
-    keys = {k for s in samples for k in s}
-    components = {
-        k: round(max(s.get(k, 0) for s in samples) / _MIB, 2) for k in sorted(keys)
-    }
+
+    def peak(keys: set[str]) -> float | None:
+        totals = []
+        for sample in samples:
+            values = [v for key in keys if (v := sample.get(key)) is not None]
+            if values and len(values) == len(keys):
+                totals.append(sum(values))
+        return round(max(totals) / _MIB, 2) if totals else None
+
+    keys = {key for sample in samples for key in sample}
     return {
         "samples": len(samples),
-        "engine_peak_mib": round(engine_peak / _MIB, 2),
-        "total_peak_mib": round(total_peak / _MIB, 2),
-        "api_peak_mib": round(api_peak / _MIB, 2),
-        "components_peak_mib": components,
+        "engine_peak_mib": peak(keys - {"api"}),
+        "total_peak_mib": peak(keys | {"api"}),
+        "api_peak_mib": peak({"api"}),
+        "components_peak_mib": {key: peak({key}) for key in sorted(keys)},
     }
 
 
@@ -242,9 +235,9 @@ async def monitor_engine(
     *,
     containers: dict[str, str],
     pids: dict[str, int | None],
-) -> AsyncGenerator[list[dict[str, int]]]:
+) -> AsyncGenerator[list[dict[str, int | None]]]:
     """Sample memory immediately, every 0.5 s during the window, and on exit."""
-    samples: list[dict[str, int]] = []
+    samples: list[dict[str, int | None]] = []
     stop = asyncio.Event()
 
     async def capture() -> None:
