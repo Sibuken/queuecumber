@@ -26,6 +26,6 @@ base64 = "0.22"
 subtle = "2"
 ring = "0.17"
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
-jsonschema = { version = "0.37", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 time = { version = "0.3", features = ["parsing","formatting"] }
 uuid = { version = "1", features = ["v4"] }
