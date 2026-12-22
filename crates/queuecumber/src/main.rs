@@ -27,6 +27,9 @@ async fn main() -> std::io::Result<()> {
         "db migrate" => backend::migrate(false).await,
         "db migrate --schema-only" => backend::migrate(true).await,
         "ui" => control::serve().await,
+        "worker plan" | "worker plan --json" => {
+            runtime::plan(backend::configured()?.worker()?, args.len() == 3).await
+        }
         "worker start" => {
             if std::env::var("QUEUECUMBER_EMBED_UI").as_deref() == Ok("1") {
                 tokio::spawn(async {

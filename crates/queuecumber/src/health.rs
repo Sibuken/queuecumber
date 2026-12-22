@@ -13,6 +13,7 @@ pub struct Health {
     pub restarts: u64,
     pub available: usize,
     pub busy: usize,
+    pub paused: usize,
 }
 type Receiver = watch::Receiver<Health>;
 fn status(ok: bool) -> StatusCode {
@@ -33,6 +34,7 @@ pub async fn start() -> Result<(watch::Sender<Health>, watch::Sender<String>)> {
         restarts: 0,
         available: 0,
         busy: 0,
+        paused: 0,
     });
     let app = Router::new()
         .route("/startupz", get(startup))
@@ -63,10 +65,11 @@ async fn ready(State(rx): State<Receiver>) -> StatusCode {
 async fn metrics(State(rx): State<Receiver>) -> String {
     let h = *rx.borrow();
     format!(
-        "queuecumber_restarts_total {}\nqueuecumber_available_slots {}\nqueuecumber_busy_slots {}\nqueuecumber_loop_blocks {}\n{}",
+        "queuecumber_restarts_total {}\nqueuecumber_available_slots {}\nqueuecumber_busy_slots {}\nqueuecumber_paused_slots {}\nqueuecumber_loop_blocks {}\n{}",
         h.restarts,
         h.available,
         h.busy,
+        h.paused,
         BLOCKS.load(Ordering::Relaxed),
         SNAPSHOT.get().unwrap().borrow().clone()
     )

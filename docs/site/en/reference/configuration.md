@@ -20,7 +20,9 @@ For connection URL formats and per-process credentials see [PostgreSQL client se
 | `QUEUECUMBER_OUTBOX_DSN` | Application database for outbox commands. The relay uses QUEUECUMBER_DSN for delivery. See [two databases](../backend/outbox.md) |
 | `QUEUECUMBER_BUILD` | Immutable build ID. The initial local deployment uses `001` |
 | `QUEUECUMBER_QUEUE` | Worker queue. Default `default` |
-| `QUEUECUMBER_POOLS` | Process counts, for example `{"workflow":1,"async_io":2}` |
+| `QUEUECUMBER_POOLS` | [Automatic sizing](../deployment/scaling.md) with `auto` or JSON such as `{"workflow":1,"async_io":"auto"}` |
+| `QUEUECUMBER_CPU_LIMIT` | Per-worker CPU budget for planning in cores, for example `1.5` |
+| `QUEUECUMBER_MEMORY_LIMIT` | Per-worker memory budget for planning, for example `768MiB` or `2GiB`. Bare integers are MiB |
 | `QUEUECUMBER_HTTP` | Internal probe address. Default `127.0.0.1:8080` |
 | `QUEUECUMBER_DRAIN_WARN_MS` | [Slow drain warning](../deployment/shutdown.md). Default 300000 ms |
 | `QUEUECUMBER_TERMINATION_MS` | Shutdown budget after SIGTERM. Default 50000 ms |

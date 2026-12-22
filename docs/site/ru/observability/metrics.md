@@ -48,6 +48,7 @@ scrape_configs:
 | --- | --- |
 | Сколько координаторов активно | `sum by (journal) (queuecumber_coordinator{job="queuecumber"})` |
 | Сколько слотов готовы принять работу | `sum by (journal) (queuecumber_available_slots{job="queuecumber"})` |
+| Сколько слотов временно отключено автонастройкой | `sum by (journal) (queuecumber_paused_slots{job="queuecumber"})` |
 | На каких воркерах перезапускались исполнители | `increase(queuecumber_restarts_total{job="queuecumber"}[5m])` |
 | Сколько команд уже пора выдать | `max by (journal) (queuecumber_queue_depth{job="queuecumber"})` |
 | Сколько ждёт самая старая команда с наступившим сроком | `max by (journal) (queuecumber_queue_age_seconds{job="queuecumber"})` |
