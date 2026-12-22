@@ -152,6 +152,18 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
                 lock.execute("lock table log_buffers in access exclusive mode")
                 a, b = start(c, "cloud.noisy.v1"), start(c, "cloud.noisy.v1")
                 wait(lambda: complete(a) and complete(b))
+            # The log writer must recover for both runs after a blocked flush.
+            wait(
+                lambda: (
+                    c.execute(
+                        "select count(distinct run_id) from log_buffers "
+                        "join attempts using (attempt_id) where run_id in (%s,%s) "
+                        "and jsonb_array_length(entries)>0",
+                        (a, b),
+                    ).fetchone()
+                    == (2,)
+                ),
+            )
             metrics = (
                 urlopen("http://127.0.0.1:8080/metrics", timeout=3).read().decode()
             )

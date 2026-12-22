@@ -22,23 +22,37 @@ impl LogSink for Postgres {
         tx.batch_execute("set local statement_timeout=500; set local synchronous_commit=off")
             .await
             .map_err(Error::other)?;
+        // Send one set of snapshots per flush. Entries stay borrowed until the
+        // driver encodes the arrays. If an attempt repeats, its last snapshot wins.
+        let mut ids = Vec::with_capacity(batches.len());
+        let mut gaps = Vec::with_capacity(batches.len());
+        let mut entries = Vec::with_capacity(batches.len());
         for batch in batches {
-            tx.query_typed(
-                "insert into queuecumber.log_buffers(attempt_id,last_batch_at,incomplete,entries)
-                select attempt_id,clock_timestamp(),$1,$2 from
-                    queuecumber.attempts cross join queuecumber.retention
-                where attempt_id=$3::text::uuid and (ended_at is null or ended_at>now()-logs)
-                on conflict(attempt_id) do update set entries=excluded.entries,
-                    last_batch_at=excluded.last_batch_at,incomplete=excluded.incomplete",
-                &[
-                    (&batch.incomplete, Type::BOOL),
-                    (&Json(&batch.entries), Type::JSONB),
-                    (&batch.attempt_id, Type::TEXT),
-                ],
-            )
-            .await
-            .map_err(Error::other)?;
+            ids.push(batch.attempt_id.as_str());
+            gaps.push(batch.incomplete);
+            entries.push(Json(&batch.entries));
         }
+        tx.query_typed(
+            "insert into queuecumber.log_buffers(attempt_id,last_batch_at,incomplete,entries)
+             select a.attempt_id,clock_timestamp(),b.gap,b.entries
+             from (
+                 select distinct on (id::uuid) id::uuid as attempt_id,gap,entries
+                 from unnest($1,$2,$3) with ordinality as data(id,gap,entries,pos)
+                 order by id::uuid,pos desc
+             ) b
+             join queuecumber.attempts a using (attempt_id)
+             cross join queuecumber.retention
+             where a.ended_at is null or a.ended_at>now()-logs
+             on conflict(attempt_id) do update set entries=excluded.entries,
+                last_batch_at=excluded.last_batch_at,incomplete=excluded.incomplete",
+            &[
+                (&ids, Type::TEXT_ARRAY),
+                (&gaps, Type::BOOL_ARRAY),
+                (&entries, Type::JSONB_ARRAY),
+            ],
+        )
+        .await
+        .map_err(Error::other)?;
         tx.commit().await.map_err(Error::other)?;
         c.recycle();
         Ok(())

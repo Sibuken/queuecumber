@@ -216,3 +216,100 @@ one available slot per pool. We submitted 160 workflows, each awaiting a
 all 160 workflows in 45 seconds with 480 completed attempts. The blocking
 pool stayed at one process. This single trial checks the transition and
 does not establish a wake-up deadline.
+
+## Worker and PostgreSQL CPU at fixed capacity
+
+Use `--paired` to compare builds that select the same automatic pools. Both
+images must advertise two workflow slots, eight async slots and four blocking
+slots across four Python processes. Each container has four CPUs and 3 GiB of
+memory. The trial order alternates between rounds. Each trial uses a new
+PostgreSQL 15 instance and the same application imports.
+
+```bash
+mkdir -p reports
+baseline=$(mktemp -d reports/paired-baseline.XXXXXX)
+git archive 9826c1d | tar -x -C "$baseline"
+docker build --target runtime -t qc:baseline "$baseline"
+docker build --target runtime -t qc:candidate .
+.venv/bin/python -m bench.memory_compare --paired \
+    --baseline qc:baseline --candidate qc:candidate \
+    --rounds 4 --output reports/paired.jsonl
+```
+
+The driver checks every run for success, completed attempts and the expected
+step IDs, including repeated workflow activations. It rejects process restarts
+and gaps in memory sampling. It reports missed targets per case using unrounded
+medians. Targets are at least 10% lower worker CPU, 5% lower PostgreSQL CPU
+and 10% lower peak worker PSS, with no throughput loss or increase in p95 or p99.
+
+The last case, `payload`, holds up to 32 workflows in flight. Each calls
+one async activity with 512 KiB of repeated ASCII text and waits 350 ms.
+It submits 64 workflows per trial in groups of eight. This case exposes
+the memory cost of waiting for large inputs and results. The repeated text
+compresses well in PostgreSQL.
+
+The [40 measurements](memory-paired.csv) cover 29,184 workflows and 87,552
+attempts, excluding warmup. The baseline uses `9826c1d`. The candidate caches
+schema metadata, reduces copying during replay and IPC, decodes typed JSONB
+responses directly and writes log snapshots in batches. The table shows
+medians of four trials per case on Linux ARM64 with CPython 3.15. CPU columns
+are milliseconds per completed workflow. Worker totals include Rust. Each
+PSS column reports its own sampled peak in MiB.
+
+| Case | Layout | Workflows/s | p95 ms | Peak PSS MiB | Worker CPU ms | PG CPU ms | p99 ms | Rust CPU ms | Rust PSS MiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| mixed | baseline | 106.52 | 644.27 | 205.79 | 3.37 | 8.39 | 668.24 | 0.87 | 8.11 |
+| mixed | candidate | 109.47 | 642.09 | 205.71 | 2.60 | 7.47 | 666.59 | 0.71 | 8.00 |
+| empty | baseline | 459.08 | 137.67 | 205.79 | 0.42 | 1.56 | 157.43 | 0.14 | 8.09 |
+| empty | candidate | 471.17 | 132.86 | 205.70 | 0.40 | 1.48 | 143.77 | 0.12 | 7.99 |
+| cpu | baseline | 155.53 | 397.36 | 206.80 | 11.99 | 8.31 | 442.79 | 0.56 | 8.11 |
+| cpu | candidate | 164.40 | 371.42 | 206.54 | 11.57 | 7.40 | 403.45 | 0.49 | 7.99 |
+| large | baseline | 81.30 | 804.40 | 207.51 | 4.45 | 14.66 | 819.15 | 1.36 | 8.77 |
+| large | candidate | 81.94 | 790.03 | 207.28 | 3.69 | 12.49 | 806.14 | 1.21 | 8.69 |
+| payload | baseline | 19.58 | 1487.89 | 247.58 | 19.30 | 47.37 | 1499.16 | 6.72 | 27.20 |
+| payload | candidate | 20.00 | 1429.61 | 240.51 | 15.31 | 46.39 | 1437.59 | 6.02 | 21.00 |
+
+Across the measured workflows, mean worker CPU fell from 3.83 to 3.37 ms
+per workflow (12.2%) and PostgreSQL CPU from 7.01 to 6.38 ms (9.1%).
+These means divide total CPU time by total completed workflows. They give
+more weight to the cases with more runs. The per-case medians above show
+where the savings occurred.
+
+- Median throughput rose 0.8–5.7% and median p95 and p99 fell in all five
+  cases. Individual rounds varied. For example, the candidate completed
+  more CPU-bound workflows per second in two of four paired rounds.
+- Worker CPU met the 10% reduction target for mixed, large and payload.
+  PostgreSQL CPU met its 5% reduction target for mixed, CPU and large.
+- No case met the 10% worker memory reduction target. Median idle PSS with the
+  application loaded was 201.33 MiB on the baseline and 201.08 MiB on the
+  candidate. For 512 KiB inputs, peak Rust PSS fell 22.8% but total peak
+  worker PSS fell only 2.9%. With smaller inputs the change was below 0.2%.
+
+Across all timed windows, log writes fell from 41,665 to 2,607 SQL statements.
+The number of rows affected rose from 41,665 to 46,375. After the grace period
+the baseline had logs for 40,286 of 43,776 attempts. The candidate had logs for
+all 43,776 attempts, with 87,552 entries.
+
+### How to read the log counters
+
+The worker sends snapshots for several attempts in one PostgreSQL statement.
+An executor can retain 32 recent attempts. It schedules a flush when 24 distinct
+attempts have pending changes, and also flushes on the 150 ms timer and on exit.
+This leaves room for arrivals while PostgreSQL is busy. Logs remain best effort.
+A slow or unavailable database can still cause eviction.
+
+The CSV includes two views of log traffic.
+
+- `log_calls` and `log_rows` count SQL statements and rows affected during the
+  timed window, from `pg_stat_statements`. A later write can update the same
+  attempt. Execution time is separate from the CPU counters.
+- `logged_attempts`, `log_entries` and `incomplete_logs` describe persisted
+  snapshots for the measured tenant after a 350 ms grace period outside the
+  timed window. Compare `logged_attempts` with `attempts`. A completely missing
+  snapshot cannot carry an incomplete flag. The benchmark handlers emit two
+  log entries per attempt.
+
+The driver only resets statement statistics inside a fresh, disposable database
+container. Raw JSONL also includes SQL counts, statement times, worker samples,
+capacity and image names. Container CPU limits do not reserve CPU time. Small
+changes can vary between runs on the same host.

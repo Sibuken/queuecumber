@@ -684,7 +684,10 @@ async def test_ac305_barrier(
 
 async def test_ac306_cancel_and_watchdog(
     lab: tuple[psycopg.Connection, Client],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A single-slot executor exits when its only handler stops reporting progress.
+    monkeypatch.setenv("QUEUECUMBER_POOLS", '{"workflow":1,"async_io":1}')
     db, c = lab
     with worker():
         h = await c.start(sync, "cancel")
@@ -713,6 +716,27 @@ async def test_ac306_cancel_and_watchdog(
                 )
                 == "LOST"
             )
+
+
+async def test_ac306_shared_heartbeat_timeout(
+    lab: tuple[psycopg.Connection, Client],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A shared executor reports an unknown effect without killing other slots.
+    monkeypatch.setenv(
+        "QUEUECUMBER_POOLS",
+        '{"shared":{"processes":1,"pools":{"workflow":1,"async_io":2}}}',
+    )
+    db, c = lab
+    client = Client(app, "cloud", "shared-timeout", c.engine)
+    with worker():
+        h = await client.start(sync, "silent")
+        await until(lambda: status(db, h.run_id) == "NEEDS_REVIEW")
+        assert db.execute(
+            "select state, message->'out'->>'unknown' from attempts "
+            "where run_id=%s and step_id='s2'",
+            (h.run_id,),
+        ).fetchall() == [("DONE", "UNKNOWN")]
 
 
 async def test_ac306_cancel_during_uncertain_retry(

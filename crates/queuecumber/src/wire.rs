@@ -37,11 +37,11 @@ impl Envelope {
     }
     pub fn frame(&self) -> Result<Vec<u8>> {
         self.validate()?;
-        let mut b = vec![0; 4];
-        self.encode(&mut b).map_err(Error::other)?;
-        let n = b.len() - 4;
+        let n = self.encoded_len();
         check(n <= MAX)?;
-        b[..4].copy_from_slice(&(n as u32).to_be_bytes());
+        let mut b = Vec::with_capacity(n + 4);
+        b.extend_from_slice(&(n as u32).to_be_bytes());
+        self.encode(&mut b).map_err(Error::other)?;
         Ok(b)
     }
 }

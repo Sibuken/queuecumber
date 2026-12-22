@@ -117,11 +117,30 @@ fn decision(row: &Value, cat: &Value) -> Result<Value> {
     Ok(cmd)
 }
 
+/// Only these facts from the projected journal are needed to check the reply.
+pub struct Recorded {
+    count: usize,
+    children: Vec<String>,
+}
+
+pub struct Projection {
+    pub json: Vec<u8>,
+    pub recorded: Recorded,
+}
+
+#[derive(serde::Serialize)]
+struct Answer<'a> {
+    event: &'a str,
+    // Preserve explicit JSON null, but omit the field for timers and timeouts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<&'a Value>,
+}
+
 /// Validate the whole batch before passing any command to the journal.
 pub fn decisions(
     bytes: Option<&[u8]>,
     waiting: bool,
-    history: &[Value],
+    history: &Recorded,
     cat: &Value,
     workflow: &Value,
 ) -> Result<(Vec<Value>, Option<Value>)> {
@@ -131,21 +150,14 @@ pub fn decisions(
     };
     let mut batch: Vec<Value> = serde_json::from_slice(bytes)?;
     check(!batch.is_empty())?;
-    let recorded = history
-        .iter()
-        .filter(|row| row["event"] == "CommandRecorded")
-        .count();
     let last = batch.len() - 1;
     for (index, row) in batch.iter_mut().enumerate() {
-        check(row["step_id"] == format!("s{}", recorded + index + 1))?;
+        check(row["step_id"] == format!("s{}", history.count + index + 1))?;
         let deferred = !waiting || index < last;
         check((row["kind"] == "defer_compensation") == deferred)?;
         if row["kind"] == "wait_child" {
-            check(history.iter().any(|entry| {
-                entry["event"] == "CommandRecorded"
-                    && entry["kind"] == "start_child"
-                    && entry["step_id"] == row["start"]
-            }))?;
+            let start = field(row, "start")?;
+            check(history.children.iter().any(|id| id == start))?;
         }
         if row["kind"] == "wait_signal" {
             check(
@@ -160,11 +172,12 @@ pub fn decisions(
     Ok((batch, next))
 }
 
-pub fn project(base: u64, events: &[Value], cat: &Value) -> Result<Vec<u8>> {
+pub fn project(base: u64, events: &[Value], cat: &Value) -> Result<Projection> {
     check(!events.is_empty() && base == events.len() as u64)?;
     let mut commands = Vec::new();
     let mut expected = BTreeMap::new();
-    let mut answers = BTreeMap::<&str, Value>::new();
+    let mut answers = BTreeMap::<&str, Answer>::new();
+    let mut children = Vec::new();
     for (index, row) in events.iter().enumerate() {
         let seq = index + 1;
         check(row["seq"].as_u64() == Some(seq as u64))?;
@@ -180,6 +193,9 @@ pub fn project(base: u64, events: &[Value], cat: &Value) -> Result<Vec<u8>> {
                         .insert(step, row["kind"].as_str().unwrap_or("activity"))
                         .is_none(),
                 )?;
+                if row["kind"] == "start_child" {
+                    children.push(step.to_owned());
+                }
                 commands.push((seq, cmd));
             }
             "WorkflowStarted"
@@ -196,7 +212,7 @@ pub fn project(base: u64, events: &[Value], cat: &Value) -> Result<Vec<u8>> {
                 check(
                     answers
                         .remove(step)
-                        .is_some_and(|a| a["event"] == "ActivityFailed"),
+                        .is_some_and(|a| a.event == "ActivityFailed"),
                 )?;
                 expected.insert(step, "defer_compensation");
             }
@@ -218,17 +234,18 @@ pub fn project(base: u64, events: &[Value], cat: &Value) -> Result<Vec<u8>> {
                         | ("gather", "GatherCompleted")
                         | ("compensate", "Compensated")
                 ))?;
-                let mut answer = json!({"event":event});
-                if !matches!(event, "TimerFired" | "SignalTimedOut") {
+                let value = if matches!(event, "TimerFired" | "SignalTimedOut") {
+                    None
+                } else {
                     if matches!(event, "ActivityFailed" | "ChildStarted") {
                         field(row, "value")?;
                     }
-                    answer["value"] = row
-                        .get("value")
-                        .ok_or_else(|| Error::other("missing answer"))?
-                        .clone();
-                }
-                answers.insert(step, answer);
+                    Some(
+                        row.get("value")
+                            .ok_or_else(|| Error::other("missing answer"))?,
+                    )
+                };
+                answers.insert(step, Answer { event, value });
             }
         }
     }
@@ -236,13 +253,18 @@ pub fn project(base: u64, events: &[Value], cat: &Value) -> Result<Vec<u8>> {
     struct Replay<'a> {
         revision: usize,
         commands: Vec<(usize, Value)>,
-        answers: BTreeMap<&'a str, Value>,
+        answers: BTreeMap<&'a str, Answer<'a>>,
     }
-    Ok(serde_json::to_vec(&Replay {
+    let recorded = Recorded {
+        count: commands.len(),
+        children,
+    };
+    let json = serde_json::to_vec(&Replay {
         revision: events.len(),
         commands,
         answers,
-    })?)
+    })?;
+    Ok(Projection { json, recorded })
 }
 
 #[cfg(test)]
@@ -254,6 +276,7 @@ mod tests {
             job["history"].as_array().unwrap(),
             cat,
         )
+        .map(|projection| projection.json)
     }
     fn job() -> Value {
         json!({"base":3,"history":[{"seq":1,"event":"WorkflowStarted"},
@@ -270,6 +293,28 @@ mod tests {
             v,
             json!({"revision":3,"commands":[[2,{"event":"CommandRecorded","step_id":"s1","handler":"a","input":42,"registration":"old"}]],
             "answers":{"s1":{"event":"ActivitySucceeded","value":null}}})
+        );
+    }
+    #[test]
+    fn ac106_timer_omits_value_and_cannot_be_waited_as_a_child() {
+        let events = [
+            json!({"seq":1,"event":"WorkflowStarted"}),
+            json!({"seq":2,"event":"CommandRecorded","step_id":"s1","kind":"sleep","duration_ms":42}),
+            json!({"seq":3,"event":"TimerFired","step_id":"s1","value":null}),
+        ];
+        let projection = super::project(3, &events, &catalog()).unwrap();
+        let data: Value = serde_json::from_slice(&projection.json).unwrap();
+        assert_eq!(data["answers"]["s1"], json!({"event":"TimerFired"}));
+        let wait = br#"[{"step_id":"s2","kind":"wait_child","start":"s1"}]"#;
+        assert!(
+            decisions(
+                Some(wait),
+                true,
+                &projection.recorded,
+                &catalog(),
+                &Value::Null
+            )
+            .is_err()
         );
     }
     #[test]
@@ -321,7 +366,11 @@ mod decision_tests {
     fn ac106_batches_preserve_order_and_validate_wait_targets() {
         let catalog =
             json!({"a":{"kind":"activity","registration":"pin","input":"a.v1","output":"b.v1"}});
-        let history = [json!({"event":"CommandRecorded","kind":"start_child","step_id":"s1"})];
+        let history = project(3, &[
+            json!({"seq":1,"event":"WorkflowStarted"}),
+            json!({"seq":2,"event":"CommandRecorded","kind":"start_child","step_id":"s1","handler":"child","input":42}),
+            json!({"seq":3,"event":"ChildStarted","step_id":"s1","value":"run"}),
+        ], &json!({"child":{"kind":"workflow","input":"a","output":"b","registration":"pin"}})).unwrap().recorded;
         let workflow = json!({"signals":["approved"]});
         let parse = |rows: Value, waiting| {
             decisions(

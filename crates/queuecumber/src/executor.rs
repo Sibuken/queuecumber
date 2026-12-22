@@ -1,4 +1,5 @@
 mod permits;
+use crate::replay::Recorded;
 use crate::runtime::{Event, Job, fault, renew_lease};
 use crate::wire::*;
 use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
@@ -83,18 +84,35 @@ const LEASE_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
 pub struct Executor {
     child: Child,
     socket: Option<UnixStream>,
-    session: String,
+    init: Arc<Session>,
     id: String,
-    catalog: Value,
     pools: Vec<String>,
     slots: usize,
 }
+/// Keep only the dispatch metadata needed for cancellation and commit.
+struct PendingJob {
+    owner: queuecumber_core::journal::Owner,
+    base: u64,
+    handler: String,
+    deadline: Option<i64>,
+}
+
+impl From<Claim> for PendingJob {
+    fn from(job: Claim) -> Self {
+        Self {
+            owner: job.owner,
+            base: job.base,
+            handler: job.handler,
+            deadline: job.deadline,
+        }
+    }
+}
+
 struct InFlight {
     slot_idx: usize,
-    job: Claim,
+    job: PendingJob,
     token: Token,
-    wf: bool,
-    schema: Value,
+    recorded: Option<Recorded>,
     cancelled: bool,
     checking_cancel: bool,
     check_cancel: tokio::time::Instant,
@@ -138,7 +156,7 @@ impl Executor {
     pub async fn start(
         pool: &str,
         slots: usize,
-        init: &Session,
+        init: &Arc<Session>,
         db: Option<Arc<dyn LogSink>>,
         probe: bool,
     ) -> Result<Self> {
@@ -213,8 +231,7 @@ impl Executor {
             child: process,
             socket: Some(UnixStream::from_std(parent)?),
             id,
-            session,
-            catalog: init.catalog.clone(),
+            init: Arc::clone(init),
             pools,
             slots,
         };
@@ -227,7 +244,7 @@ impl Executor {
                 && reg.slots == Some(slots as u32)
                 && reg.capabilities.is_empty(),
         )?;
-        let mut expected: std::collections::HashSet<_> = required(ex.catalog.as_object())?
+        let mut expected: std::collections::HashSet<_> = required(ex.init.catalog.as_object())?
             .iter()
             .filter(|(_, d)| ex.pools.iter().any(|p| d["pool"] == p.as_str()))
             .map(|(k, _)| k.clone())
@@ -235,7 +252,7 @@ impl Executor {
         check(!expected.is_empty())?;
         for h in reg.handlers {
             let name = required(h.name)?;
-            let def = &ex.catalog[&name];
+            let def = &ex.init.catalog[&name];
             let kind = match def["kind"].as_str() {
                 Some("workflow") => 1,
                 Some("activity") => 2,
@@ -281,7 +298,7 @@ impl Executor {
     fn envelope(&self, corr: &str) -> Envelope {
         Envelope {
             protocol_major: Some(MAJOR),
-            worker_session_id: Some(self.session.clone()),
+            worker_session_id: Some(self.init.session.clone()),
             executor_id: Some(self.id.clone()),
             correlation_id: Some(corr.into()),
             ..Default::default()
@@ -296,7 +313,7 @@ impl Executor {
         self.socket_mut()?.write_all(&env.frame()?).await
     }
     async fn read(&mut self) -> Result<Envelope> {
-        let session = self.session.clone();
+        let session = self.init.session.clone();
         let id = self.id.clone();
         let env = receive(self.socket_mut()?).await?;
         check(
@@ -305,13 +322,12 @@ impl Executor {
         )?;
         Ok(env)
     }
-    fn task_envelope(&self, j: &Claim) -> Result<(String, Token, Value, bool, Envelope)> {
+    fn task_envelope(&self, j: &Claim) -> Result<(String, Token, Option<Recorded>, Envelope)> {
         let token = Token::from(&j.owner.token);
         let name = j.handler.clone();
-        let def = &self.catalog[&name];
-        let pool_name = string(&def["pool"])?;
-        check(self.pools.iter().any(|p| p == &pool_name))?;
-        let schema = def["output"].clone();
+        let def = &self.init.catalog[&name];
+        let pool_name = required(def["pool"].as_str())?;
+        check(self.pools.iter().any(|p| p == pool_name))?;
         let corr = required(token.attempt_id.clone())?;
         let task = Task {
             token: Some(token.clone()),
@@ -325,18 +341,19 @@ impl Executor {
                 .and_then(|id| Some(format!("00-{id}-{}-01", id.get(16..32)?))),
         };
         let mut env = self.envelope(&corr);
-        let wf = pool_name == "workflow";
-        if wf {
+        let recorded = if pool_name == "workflow" {
+            let projection = crate::replay::project(
+                j.base,
+                required(j.history.as_deref())?,
+                &self.init.catalog,
+            )?;
             env.workflow_activation = Some(WorkflowActivation {
                 task: Some(task),
                 base_revision: Some(j.base),
-                replay_json: Some(crate::replay::project(
-                    j.base,
-                    required(j.history.as_deref())?,
-                    &self.catalog,
-                )?),
+                replay_json: Some(projection.json),
                 more_pages: None,
             });
+            Some(projection.recorded)
         } else {
             env.activity_task = Some(ActivityTask {
                 task: Some(task),
@@ -346,32 +363,34 @@ impl Executor {
                 reconcile: Some(j.reconcile),
                 cancel_policy: Some("WAIT".into()),
             });
-        }
-        Ok((corr, token, schema, wf, env))
+            None
+        };
+        Ok((corr, token, recorded, env))
     }
     fn decode_completion(
         &self,
-        j: &Claim,
+        handler: &str,
+        base: u64,
         token: &Token,
-        schema: &Value,
-        wf: bool,
+        recorded: Option<&Recorded>,
         result: Envelope,
     ) -> Result<Value> {
+        let def = &self.init.catalog[handler];
         let mut deferred = vec![];
-        let (mut returned, success, failure, other) = if wf {
+        let (mut returned, success, failure, other) = if let Some(recorded) = recorded {
             let c = required(result.workflow_completion)?;
-            check(c.base_revision == Some(j.base))?;
+            check(c.base_revision == Some(base))?;
             check(c.non_deterministic.is_none() || c.commands_json.is_none())?;
             let (batch, next) = crate::replay::decisions(
                 c.commands_json.as_deref(),
                 c.waiting.is_some(),
-                required(j.history.as_deref())?,
-                &self.catalog,
-                &self.catalog[&j.handler],
+                recorded,
+                &self.init.catalog,
+                def,
             )?;
             deferred = batch;
             let other = if let Some(cmd) = next {
-                json!({"command":cmd})
+                Value::from_iter([("command".to_owned(), cmd)])
             } else if let Some(diff) = c.non_deterministic {
                 json!({"divergence":diff})
             } else {
@@ -390,7 +409,7 @@ impl Executor {
         returned.step_id.get_or_insert_default();
         check(&returned == token)?;
         let mut out = if let Some(p) = success {
-            json!({"success":unpack(p,schema)?})
+            Value::from_iter([("success".to_owned(), unpack(p, &def["output"])?)])
         } else if let Some(f) = failure {
             json!({"failure":required(f.code)?,"retryable":f.retryable.unwrap_or_default()})
         } else {
@@ -398,12 +417,13 @@ impl Executor {
             other
         };
         if !deferred.is_empty() {
-            out["deferred"] = json!(deferred);
+            out["deferred"] = Value::Array(deferred);
         }
         Ok(out)
     }
     pub async fn run(&mut self, j: &Claim, db: Option<&dyn Journal>) -> Result<Value> {
-        let (corr, token, schema, wf, env) = self.task_envelope(j)?;
+        let (corr, token, recorded, env) = self.task_envelope(j)?;
+        let wf = recorded.is_some();
         self.send(env).await?;
         let mut sequence = 0;
         let mut check_cancel = tokio::time::Instant::now();
@@ -460,7 +480,7 @@ impl Executor {
             }
         };
         check(result.correlation_id.as_ref() == Some(&corr))?;
-        self.decode_completion(j, &token, &schema, wf, result)
+        self.decode_completion(&j.handler, j.base, &token, recorded.as_ref(), result)
     }
     pub async fn ack(&mut self, j: &Claim, answer: &Ack) -> Result<()> {
         let mut reply = self.envelope(&j.owner.token.attempt_id);
@@ -516,12 +536,15 @@ impl Executor {
             println!("not sent {}", json!(token));
             return Ok(false);
         }
-        let (corr, wire_token, schema, wf, env) = self.task_envelope(&j)?;
+        let (corr, wire_token, recorded, env) = self.task_envelope(&j)?;
+        let job = PendingJob::from(j);
         check(!state.in_flight.contains_key(&corr) && !state.committing.contains_key(&corr))?;
-        writer.write_all(&env.frame()?).await?;
+        let frame = env.frame()?;
+        drop(env);
+        writer.write_all(&frame).await?;
         let (done_tx, done_rx) = watch::channel(false);
         let renew_db = db.clone();
-        let renew_owner = owner.clone();
+        let renew_owner = job.owner.clone();
         let renew_corr = corr.clone();
         spawn_with_cancel(
             &mut state.tasks,
@@ -540,10 +563,9 @@ impl Executor {
             corr,
             InFlight {
                 slot_idx,
-                job: j,
+                job,
                 token: wire_token,
-                wf,
-                schema,
+                recorded,
                 cancelled: false,
                 checking_cancel: false,
                 check_cancel: tokio::time::Instant::now(),
@@ -566,7 +588,7 @@ impl Executor {
             .ok_or_else(|| Error::other("executor socket closed"))?;
         let (mut reader, mut writer) = socket.into_split();
         let (rx_tx, mut rx) = mpsc::channel(32);
-        let session = self.session.clone();
+        let session = self.init.session.clone();
         let id = self.id.clone();
         let reader_task = tokio::spawn(async move {
             loop {
@@ -735,7 +757,7 @@ impl Executor {
                 Some((slot_idx, job)) = offers.next(), if !offers.is_empty() => {
                     let job = job?;
                     if stopping {
-                        if self.catalog[&job.request.handler]["pool"] != "workflow" {
+                        if self.init.catalog[&job.request.handler]["pool"] != "workflow" {
                             db.finish(&job.request.owner, job.request.base, &json!({"not_sent":true}))
                                 .await?;
                         }
@@ -878,7 +900,7 @@ impl Executor {
                             .in_flight
                             .get(attempt_id)
                             .ok_or_else(|| Error::other("unknown permit task"))?;
-                        check(!entry.wf && req.token.as_ref() == Some(&entry.token))?;
+                        check(entry.recorded.is_none() && req.token.as_ref() == Some(&entry.token))?;
                         permits.request(
                             db.clone(),
                             entry.job.owner.clone(),
@@ -902,7 +924,7 @@ impl Executor {
                         sequence = seq;
                         last_rx = tokio::time::Instant::now();
                         for (corr, entry) in &mut state.in_flight {
-                            if !entry.wf
+                            if entry.recorded.is_none()
                                 && !entry.cancelled
                                 && !entry.checking_cancel
                                 && entry.check_cancel.elapsed() >= Duration::from_millis(400)
@@ -939,10 +961,10 @@ impl Executor {
                         };
                         permits.cancel_for(&corr);
                         let out = self.decode_completion(
-                            &entry.job,
+                            &entry.job.handler,
+                            entry.job.base,
                             &entry.token,
-                            &entry.schema,
-                            entry.wf,
+                            entry.recorded.as_ref(),
                             reply,
                         )?;
                         let job = entry.job;
@@ -1024,10 +1046,10 @@ impl LogSink for ProbeSink {
 
 pub async fn probe() -> Result<()> {
     let cat: Value = serde_json::from_reader(std::io::stdin())?;
-    let init = Session {
+    let init = Arc::new(Session {
         session: "00000000-0000-4000-8000-000000000001".into(),
         catalog: cat,
-    };
+    });
     let attempt = "00000000-0000-4000-8000-000000000003";
     let j: Claim = serde_json::from_value(
         json!({"session":init.session,"budget_ms":30000,"token":{"namespace":"cloud","tenant_id":"project-1","run_id":init.session,"command_id":"00000000-0000-4000-8000-000000000002","attempt_id":attempt,"step_id":"","epoch":1},"handler":"cloud.prepare_snapshot.v1","input":{"volume_id":"vol-17"},"base":1,"history":[{"seq":1,"event":"WorkflowStarted"}]}),
@@ -1177,9 +1199,11 @@ mod tests {
         let ex = Executor {
             child,
             socket: Some(parent),
-            session: session.clone(),
+            init: Arc::new(Session {
+                session: session.clone(),
+                catalog,
+            }),
             id: id.clone(),
-            catalog,
             pools: vec!["async_io".into()],
             slots,
         };

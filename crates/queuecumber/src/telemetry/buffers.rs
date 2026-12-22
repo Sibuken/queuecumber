@@ -4,6 +4,8 @@ use std::{collections::VecDeque, sync::Mutex, time::Duration};
 use tokio::time::timeout;
 
 const ATTEMPTS: usize = 32;
+// Leave room for arrivals while the database writes the previous batch.
+const FLUSH_AT: usize = ATTEMPTS * 3 / 4;
 const ENTRIES: usize = 500;
 const BYTES: usize = 256 * 1024;
 
@@ -20,7 +22,7 @@ struct Attempt {
 pub(super) struct Buffers(VecDeque<Attempt>);
 
 impl Buffers {
-    pub(super) fn record(&mut self, id: &str, row: Option<Value>, gap: bool) {
+    pub(super) fn record(&mut self, id: &str, row: Option<Value>, gap: bool) -> bool {
         let index = self.0.iter().position(|a| a.id == id);
         let mut a = index
             .and_then(|i| self.0.remove(i))
@@ -28,6 +30,7 @@ impl Buffers {
                 id: id.into(),
                 ..Default::default()
             });
+        let newly_dirty = !a.dirty;
         a.dirty = true;
         a.incomplete |= gap;
         if let Some(row) = row {
@@ -45,6 +48,9 @@ impl Buffers {
         if self.0.len() > ATTEMPTS {
             self.0.pop_front();
         }
+        newly_dirty
+            && self.0.len() >= FLUSH_AT
+            && self.0.iter().filter(|a| a.dirty).count() == FLUSH_AT
     }
 
     fn pending(&mut self) -> Vec<LogBatch> {
@@ -109,6 +115,25 @@ mod tests {
             buffers.record(&id.to_string(), None, true);
         }
         assert_eq!(buffers.pending().len(), ATTEMPTS);
+    }
+
+    #[test]
+    fn ac601_flush_on_distinct_dirty_attempts_before_eviction() {
+        let mut buffers = Buffers::default();
+        for round in 0..3 {
+            for i in 1..=FLUSH_AT {
+                let id = format!("{round}-{i}");
+                assert_eq!(
+                    buffers.record(&id, Some(json!({"n":1})), false),
+                    i == FLUSH_AT
+                );
+                assert!(!buffers.record(&id, Some(json!({"n":2})), false));
+            }
+            let batch = buffers.pending();
+            assert_eq!(batch.len(), FLUSH_AT);
+            assert!(batch.iter().all(|b| b.entries.len() == 2));
+            assert!(buffers.0.len() <= ATTEMPTS);
+        }
     }
 
     struct Busy;

@@ -94,7 +94,7 @@ def _skip_field(buf: memoryview, pos: int, wire: int) -> int:
 def _encode_field(tag: bytes, ftype: int, value: _Any, out: bytearray) -> None:
     out.extend(tag)
     if ftype == _TYPE_MESSAGE:
-        data = value.SerializeToString()
+        data = value._serialize()
     elif ftype == _TYPE_STRING:
         data = value.encode("utf-8")
     elif ftype == _TYPE_BYTES:
@@ -288,6 +288,9 @@ class _Message:
             object.__setattr__(self, name, value)
 
     def SerializeToString(self) -> bytes:
+        return bytes(self._serialize())
+
+    def _serialize(self) -> bytearray:
         out = bytearray()
         for name, tag, ftype, repeated, presence in self._ENCODERS:
             value = self._values.get(name)
@@ -297,7 +300,7 @@ class _Message:
                         _encode_field(tag, ftype, item, out)
             elif (name in self._present if presence else value):
                 _encode_field(tag, ftype, value, out)
-        return bytes(out)
+        return out
 
     def _merge_from(self, buf: memoryview, remaining: int, depth: int) -> int:
         if depth > _MAX_DEPTH:

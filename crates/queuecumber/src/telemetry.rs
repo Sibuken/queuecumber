@@ -12,7 +12,12 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, net::UnixStream, process::Command, sync::mpsc};
+use tokio::{
+    io::AsyncReadExt,
+    net::UnixStream,
+    process::Command,
+    sync::{Notify, mpsc},
+};
 
 const EVENTS: &str = "QUEUECUMBER_TELEMETRY_FD";
 const MAX_FRAME: usize = 64 * 1024;
@@ -71,15 +76,17 @@ pub fn attach(
         });
     tokio::spawn(async move {
         let buffers = Mutex::new(Buffers::default());
+        let full = Notify::new();
         let (done, mut closed) = tokio::sync::oneshot::channel();
         let receive = async {
-            let _ = read(input, &buffers, traces, print).await;
+            let _ = read(input, &buffers, &full, traces, print).await;
             let _ = done.send(());
         };
         let persist = async {
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(150)) => {},
+                    _ = full.notified() => {},
                     _ = &mut closed => break,
                 }
                 buffers::flush(&buffers, db.as_ref()).await;
@@ -94,6 +101,7 @@ pub fn attach(
 async fn read(
     mut input: UnixStream,
     buffers: &Mutex<Buffers>,
+    full: &Notify,
     traces: Option<mpsc::Sender<Value>>,
     print: bool,
 ) -> Result<()> {
@@ -105,12 +113,13 @@ async fn read(
         let mut bytes = vec![0; n];
         input.read_exact(&mut bytes).await?;
         let mut event: Value = serde_json::from_slice(&bytes)?;
-        if let Some(id) = event["gap"].as_str() {
-            buffers.lock().unwrap().record(id, None, true);
+        let flush = if let Some(id) = event["gap"].as_str() {
+            buffers.lock().unwrap().record(id, None, true)
         } else if event.get("start_ns").is_some() {
             if let Some(tx) = &traces {
                 let _ = tx.try_send(event);
             }
+            continue;
         } else {
             let id = event["attempt_id"]
                 .as_str()
@@ -119,7 +128,12 @@ async fn read(
             event["entry_id"] = json!(uuid::Uuid::new_v4().simple().to_string());
             let row = json!({"entry_id":event["entry_id"],"timestamp":event["timestamp"],"level":event["level"],"message":event["message"]});
             let gap = print && !stdout(event);
-            buffers.lock().unwrap().record(&id, Some(row), gap);
+            buffers.lock().unwrap().record(&id, Some(row), gap)
+        };
+        if flush {
+            full.notify_one();
+            // Give the writer a turn even when the input socket stays readable.
+            tokio::task::yield_now().await;
         }
     }
 }

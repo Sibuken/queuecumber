@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, fields, is_dataclass
+from functools import lru_cache
 from typing import (
     cast,
     get_args,
@@ -26,26 +27,76 @@ def encode(value: object) -> bytes:
     ).encode()
 
 
-# Keep existing positional calls valid.
-def typed[T](schema: type[T], value: object, decode: bool = False) -> T:  # noqa: FBT001, FBT002
-    """Validate a typed value and optionally reconstruct nested dataclasses."""
-    if get_origin(schema) is list:
-        if not isinstance(value, list):
+_FAST_INT_BITS = 64
+
+
+def _plain_scalar(value: object) -> bool:
+    # Larger integers and non-ASCII strings take the normal JSON validation path.
+    return (
+        value is None
+        or type(value) is bool
+        or (type(value) is int and value.bit_length() <= _FAST_INT_BITS)
+        or (type(value) is str and value.isascii())
+    )
+
+
+def snapshot(value: object) -> object:
+    """Freeze a command input with the same shape and ordering as a JSON round trip."""
+    if _plain_scalar(value):
+        return value
+    if is_dataclass(value) and not isinstance(value, type):
+        value = asdict(value)
+        if all(_plain_scalar(item) for item in value.values()):
+            return dict(sorted(value.items()))
+    return json.loads(encode(value))
+
+
+@lru_cache(maxsize=256)
+def _layout(schema: type) -> tuple[dict[str, type], tuple[tuple[str, type], ...]]:
+    hints = get_type_hints(schema)
+    return hints, tuple((f.name, hints[f.name]) for f in fields(schema))
+
+
+def _typed_list(schema: type, value: object, *, decode: bool, check_only: bool) -> list:
+    if not isinstance(value, list):
+        raise TypeError(schema)
+    item = get_args(schema)[0]
+    if check_only:
+        for element in value:
+            _typed(item, element, decode=False, check_only=True)
+        return value
+    return [_typed(item, v, decode=decode, check_only=False) for v in value]
+
+
+def _typed(schema: type, value: object, *, decode: bool, check_only: bool) -> object:
+    if schema is str or schema is int or schema is bool or schema is float:
+        if type(value) is not schema:
             raise TypeError(schema)
-        return cast("T", [typed(get_args(schema)[0], v, decode) for v in value])
+        return value
+    if get_origin(schema) is list:
+        return _typed_list(schema, value, decode=decode, check_only=check_only)
     if is_dataclass(schema):
+        hints, attributes = _layout(schema)
         if decode and isinstance(value, dict):
-            hints = get_type_hints(schema)
             value = schema(
-                **{k: typed(hints[k], v, decode=True) for k, v in value.items()},
+                **{
+                    k: _typed(hints[k], v, decode=True, check_only=False)
+                    for k, v in value.items()
+                },
             )
         if type(value) is not schema:
             raise TypeError(schema)
-        for f in fields(schema):
-            typed(get_type_hints(schema)[f.name], getattr(value, f.name))
+        # Defaults and __post_init__ can change fields after decoding.
+        for name, annotation in attributes:
+            _typed(annotation, getattr(value, name), decode=False, check_only=True)
     elif type(value) is not schema:
         raise TypeError(schema)
-    return cast("T", value)
+    return value
+
+
+def typed[T](schema: type[T], value: object, decode: bool = False) -> T:  # noqa: FBT001, FBT002
+    """Validate a typed value and optionally reconstruct nested dataclasses."""
+    return cast("T", _typed(schema, value, decode=decode, check_only=False))
 
 
 def schema_id(t: type) -> str:

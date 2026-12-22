@@ -1,6 +1,7 @@
 use crate::{metrics::Histogram, pool::Pool, tls::Tls};
 use async_trait::async_trait;
 use queuecumber_core::journal::*;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use serde_json::json;
 use std::{
@@ -11,7 +12,10 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::watch, time::sleep};
-use tokio_postgres::{AsyncMessage, types::Type};
+use tokio_postgres::{
+    AsyncMessage,
+    types::{Json, ToSql, Type},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -27,6 +31,14 @@ enum Control {
     Scan,
     Drain,
     Drained,
+}
+
+#[derive(Debug, Serialize)]
+struct Finish<'a> {
+    session: &'a str,
+    token: &'a Token,
+    base: u64,
+    out: &'a Value,
 }
 
 pub struct Postgres {
@@ -113,7 +125,11 @@ impl Postgres {
         c.recycle();
         Ok(rows[0].get(0))
     }
-    async fn apply(&self, op: Command, request: &Value) -> Result<Value> {
+    async fn apply<T: DeserializeOwned>(
+        &self,
+        op: Command,
+        request: &(dyn ToSql + Sync),
+    ) -> Result<T> {
         let (pool, name) = self.route(op);
         // Keep unnamed statements compatible with PgBouncer transaction mode.
         for attempt in 0..4 {
@@ -129,7 +145,9 @@ impl Postgres {
             match response {
                 Ok(rows) => {
                     c.recycle();
-                    return Ok(rows[0].get::<_, Option<Value>>(0).unwrap_or_default());
+                    // Decode JSONB directly into the response type, including large histories.
+                    let Json(value) = rows[0].try_get(0).map_err(Error::other)?;
+                    return Ok(value);
                 }
                 Err(e) if attempt < 3 && retry(op, e.is_closed(), e.code().map(|c| c.code())) => {
                     drop(c);
@@ -236,29 +254,26 @@ impl Journal for Postgres {
         )?)
     }
     async fn claim(&self, session: &str, pool: &str, capacity: usize) -> Result<Vec<Claim>> {
-        let row = self
-            .apply(
-                Command::Claim,
-                &json!({"session":session,"pool":pool,"capacity":capacity}),
-            )
-            .await?;
-        Ok(serde_json::from_value(row)?)
+        self.apply(
+            Command::Claim,
+            &json!({"session":session,"pool":pool,"capacity":capacity}),
+        )
+        .await
     }
     async fn finish(&self, owner: &Owner, base: u64, outcome: &Value) -> Result<Ack> {
-        let msg = json!({"session":owner.session,"token":owner.token,"base":base,"out":outcome});
-        Ok(serde_json::from_value(
-            self.apply(Command::Finish, &msg).await?,
-        )?)
+        let msg = Finish {
+            session: &owner.session,
+            token: &owner.token,
+            base,
+            out: outcome,
+        };
+        self.apply(Command::Finish, &Json(msg)).await
     }
     async fn renew(&self, owner: &Owner) -> Result<bool> {
-        Ok(serde_json::from_value(
-            self.apply(Command::Renew, &json!(owner)).await?,
-        )?)
+        self.apply(Command::Renew, &Json(owner)).await
     }
     async fn cancel_requested(&self, owner: &Owner) -> Result<bool> {
-        Ok(serde_json::from_value(
-            self.apply(Command::CancelRequested, &json!(owner)).await?,
-        )?)
+        self.apply(Command::CancelRequested, &Json(owner)).await
     }
     async fn permit(
         &self,
@@ -268,7 +283,7 @@ impl Journal for Postgres {
         key: &str,
     ) -> Result<Permit> {
         let msg = json!({"session":owner.session,"token":owner.token,"correlation":correlation,"policy":policy,"key":key});
-        let delay: i64 = serde_json::from_value(self.apply(Command::Permit, &msg).await?)?;
+        let delay: i64 = self.apply(Command::Permit, &msg).await?;
         Ok(match u64::try_from(delay) {
             Err(_) => Permit::Denied,
             Ok(0) => Permit::Granted,

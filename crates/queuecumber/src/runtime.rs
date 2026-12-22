@@ -162,7 +162,7 @@ struct Process {
     control: ProcessControl,
 }
 impl Process {
-    async fn supervise(mut self, init: Session, lazy: bool) -> Result<()> {
+    async fn supervise(mut self, init: Arc<Session>, lazy: bool) -> Result<()> {
         if lazy {
             let queue = env::var("QUEUECUMBER_QUEUE").unwrap_or_else(|_| "default".into());
             let build = env::var("QUEUECUMBER_BUILD").unwrap_or_else(|_| "001".into());
@@ -390,7 +390,7 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
         tokio::select! {
         _=shutdown.recv()=>return Ok(()),
         result=timeout(Duration::from_secs(3),db.init())=>match result {
-        Ok(Ok(init))=>break init,
+        Ok(Ok(init))=>break Arc::new(init),
         Ok(Err(e)) if e.kind()==std::io::ErrorKind::InvalidData=>return Err(e),
         _=>{}
         }

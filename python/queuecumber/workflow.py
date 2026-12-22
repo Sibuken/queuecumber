@@ -26,7 +26,7 @@ from typing import (
 )
 
 from .activity import ActivityError, InputT, T, WorkflowFailed
-from .codec import encode, schema_id, typed
+from .codec import encode, schema_id, snapshot, typed
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator, Iterator
@@ -77,7 +77,7 @@ class ChildCall[T]:
         return {
             "handler": self.handler.name,
             "registration": self.handler.registration,
-            "input": json.loads(encode(self.value)),
+            "input": snapshot(self.value),
         }
 
     async def invoke(self) -> T:
@@ -467,7 +467,7 @@ class WorkflowContext:
             "step_id": f"s{self.pos + 1}",
             "handler": handler.name,
             "registration": handler.registration,
-            "input": json.loads(encode(typed(handler.input, value))),
+            "input": snapshot(typed(handler.input, value)),
             "on_failure": OnFailure(on_failure).value,
         }
         if self.pos < len(self.commands):
@@ -560,7 +560,7 @@ class Handler[InputT, T]:
         async def invoke(ctx: WorkflowContext) -> T:
             return typed(
                 self.output,
-                await ctx.command(handler=self.name, input=json.loads(encode(value))),
+                await ctx.command(handler=self.name, input=snapshot(value)),
                 decode=True,
             )
 

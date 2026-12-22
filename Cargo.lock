@@ -1167,6 +1167,7 @@ dependencies = [
  "queuecumber-core",
  "refinery",
  "refinery-core",
+ "serde",
  "serde_json",
  "time",
  "tokio",
