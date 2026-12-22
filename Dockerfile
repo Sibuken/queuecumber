@@ -6,7 +6,7 @@ COPY contracts/executor.proto contracts/openapi.yaml contracts/
 RUN cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked
 FROM build AS release-build
 RUN cargo build --locked --release
-FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS base
+FROM python:3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS base
 WORKDIR /app
 FROM base AS test
 COPY requirements.lock .

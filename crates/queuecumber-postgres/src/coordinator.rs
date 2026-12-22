@@ -1,7 +1,7 @@
 //! Only a direct session holding the journal lock may run global maintenance.
-//! A separate, leader-only connection keeps slow metrics off the timer path.
+//! Leader-only connections isolate retention and metrics from the timer path.
 use crate::{pool::Pool, tls::Tls};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     future::poll_fn,
     io::{Error, Result},
@@ -109,17 +109,82 @@ async fn coordinate(
             }
         }
     };
+    let (cleanup_tx, cleanup_rx) = watch::channel(json!({}));
     tokio::select! {
         result = schedule => result,
-        _ = collect(dsn, session, snapshot) => Err(Error::other("metrics stopped")),
+        _ = cleanup(dsn, cleanup_tx) => Err(Error::other("cleanup stopped")),
+        _ = collect(dsn, session, snapshot, cleanup_rx) => Err(Error::other("metrics stopped")),
     }
 }
 
-async fn collect(dsn: &str, session: &str, snapshot: &watch::Sender<String>) {
+async fn clean_category(pool: &Pool, category: &str) -> Result<(i32, Option<f64>)> {
+    let db = pool.get().await?;
+    db.batch_execute("SET statement_timeout=1500")
+        .await
+        .map_err(Error::other)?;
+    // Each statement commits before the next category can block or time out.
+    let result = db
+        .query_one(
+            "select processed,lag_seconds from queuecumber.cleanup_category(now(),$1,$2)",
+            &[&CLEANUP_BATCH, &category],
+        )
+        .await;
+    db.recycle();
+    let row = result.map_err(Error::other)?;
+    Ok((row.get(0), row.get(1)))
+}
+
+async fn cleanup(dsn: &str, metrics: watch::Sender<Value>) {
+    let pool = Pool::new(dsn.into(), 1).named("qc-cleanup");
+    let mut timer = interval(2 * SECOND);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut categories = ["history", "logs", "keys", "receipts", "audit"].map(|name| (name, 0));
+    let mut gauges = json!({"cleanup_failed": 0});
+    loop {
+        timer.tick().await;
+        let mut ran = false;
+        let mut failed = false;
+        let mut full = false;
+        for (category, skip) in &mut categories {
+            if *skip > 0 {
+                *skip -= 1;
+                continue;
+            }
+            ran = true;
+            match timeout(3 * SECOND, clean_category(&pool, category)).await {
+                Ok(Ok((count, lag))) => {
+                    if *category != "history" {
+                        gauges[format!("cleanup_{category}_lag_seconds")] = json!(lag);
+                    }
+                    if count == CLEANUP_BATCH {
+                        full = true;
+                    } else {
+                        // Only saturated or failed categories run again on the next tick.
+                        *skip = 29;
+                    }
+                }
+                _ => {
+                    failed = true;
+                    metrics.send_replace(json!({"cleanup_failed": 1}));
+                }
+            }
+        }
+        if ran && !failed {
+            gauges["cleanup_batch_full"] = json!(u8::from(full));
+            metrics.send_replace(gauges.clone());
+        }
+    }
+}
+
+async fn collect(
+    dsn: &str,
+    session: &str,
+    snapshot: &watch::Sender<String>,
+    cleanup: watch::Receiver<Value>,
+) {
     let pool = Pool::new(dsn.into(), 1).named("qc-metrics");
     let mut timer = interval(2 * SECOND);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut cycles = 0;
     loop {
         timer.tick().await;
         let sample = async {
@@ -127,8 +192,12 @@ async fn collect(dsn: &str, session: &str, snapshot: &watch::Sender<String>) {
             db.batch_execute("SET statement_timeout=1500")
                 .await
                 .map_err(Error::other)?;
+            let cleanup_metrics = cleanup.borrow().clone();
             let row = db
-                .query_one("select queuecumber.monitoring()", &[])
+                .query_one(
+                    "select queuecumber.monitoring() || $1::jsonb",
+                    &[&cleanup_metrics],
+                )
                 .await
                 .map_err(Error::other)?;
             let data: Value = row.get(0);
@@ -138,26 +207,11 @@ async fn collect(dsn: &str, session: &str, snapshot: &watch::Sender<String>) {
                 &[&session, &data],
             ).await.map_err(Error::other)?;
             publish(snapshot, Some(data), true);
-            if cycles == 0 {
-                let row = db
-                    .query_one("select queuecumber.cleanup(now(),$1)", &[&CLEANUP_BATCH])
-                    .await
-                    .map_err(Error::other)?;
-                let purged: i32 = row.get(0);
-                // Keep draining every tick while a backlog fills the batch.
-                cycles = if purged >= CLEANUP_BATCH {
-                    0
-                } else {
-                    (cycles + 1) % 30
-                };
-            } else {
-                cycles = (cycles + 1) % 30;
-            }
             db.recycle();
             Ok::<_, Error>(())
         };
         if !matches!(timeout(4 * SECOND, sample).await, Ok(Ok(()))) {
-            publish(snapshot, None, true);
+            publish(snapshot, Some(cleanup.borrow().clone()), true);
         }
     }
 }

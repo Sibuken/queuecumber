@@ -8,6 +8,7 @@ import json
 import logging
 import shutil
 import subprocess
+import tarfile
 import time
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -18,6 +19,9 @@ import httpx
 import psycopg
 from psycopg.rows import dict_row
 
+from examples.benchmark.orders import pool_study
+from examples.benchmark.orders.check import review
+from examples.benchmark.orders.report import compare
 from examples.benchmark.orders.resources import monitor, output
 from examples.benchmark.orders.stats import summarize
 
@@ -27,6 +31,8 @@ MAX_ASYNC_SLOTS = 16
 MAX_BATCH = 20
 MAX_CONCURRENCY = 50
 MAX_DELAY_MS = 5000
+MAX_ORDER_CONNECTIONS = 64
+TARGETS = json.loads(Path(__file__).with_name("targets.json").read_text())
 SCHEMA = """
     create table load_orders(
     id text primary key, units int not null,
@@ -47,7 +53,11 @@ def dsn(compose: list[str], name: str) -> str:
     return "postgresql://qc:local-demo@" + endpoint(compose, name, 5432) + "/qc"
 
 
-async def wait_for_runs(db: psycopg.Connection, engine: str, ids: list[str]) -> None:
+async def wait_for_runs(
+    db: psycopg.Connection,
+    engine: str,
+    ids: list[str],
+) -> list[dict]:
     """Poll until all submitted runs have completed."""
     if engine == "prefect":
         sql = (
@@ -55,17 +65,33 @@ async def wait_for_runs(db: psycopg.Connection, engine: str, ids: list[str]) -> 
             "id=any(%s::uuid[]) group by 1"
         )
         success = "COMPLETED"
+        detail = """
+          select id::text as run_id, state_type::text as state,
+                 extract(epoch from created)::float8 as submitted,
+                 extract(epoch from start_time)::float8 as started,
+                 extract(epoch from end_time)::float8 as finished
+          from flow_run where id=any(%s::uuid[]) order by id
+        """
     else:
         sql = (
             "select status, count(*) from queuecumber.runs where "
             "run_id=any(%s::uuid[]) group by 1"
         )
         success = "SUCCEEDED"
+        detail = """
+          select run_id::text, status as state,
+                 extract(epoch from eligible_at)::float8 as submitted,
+                 extract(epoch from started_at)::float8 as started,
+                 extract(epoch from closed_at)::float8 as finished
+          from queuecumber.runs where run_id=any(%s::uuid[]) order by run_id
+        """
     async with asyncio.timeout(90 + 5 * len(ids)):
         while True:
             states = dict(db.execute(sql, (ids,)).fetchall())
             if states == {success: len(ids)}:
-                return
+                return (
+                    db.cursor(row_factory=dict_row).execute(detail, (ids,)).fetchall()
+                )
             if set(states) & {
                 "CRASHED",
                 "FAILED",
@@ -126,7 +152,12 @@ async def burst(
         psycopg.connect(business, autocommit=True) as db,
         psycopg.connect(orchestrator, autocommit=True) as backend,
     ):
-        async with monitor(compose, engine) as samples:
+        async with monitor(
+            compose,
+            engine,
+            {"orders": db, "backend": backend},
+            args.workers,
+        ) as samples:
             clock = db.execute(
                 "select extract(epoch from clock_timestamp())::float8 as t",
             ).fetchone()
@@ -135,7 +166,7 @@ async def burst(
                 raise RuntimeError(msg)
             start = clock[0]
             requests = await asyncio.gather(*(accept(g) for g in groups))
-            await wait_for_runs(backend, engine, [r["run_id"] for r in requests])
+            runs = await wait_for_runs(backend, engine, [r["run_id"] for r in requests])
             # Capture the end of the last Process worker child.
             await asyncio.sleep(1)
         keys = [item["id"] for group in groups for item in group]
@@ -161,6 +192,7 @@ async def burst(
         "delay_ms": args.delay_ms,
         "start": start,
         "requests": requests,
+        "runs": runs,
         "orders": orders,
         "samples": samples,
     }
@@ -175,9 +207,7 @@ async def burst(
     return result
 
 
-async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> None:
-    """Run the selected scenario and collect its results."""
-    config = vars(args).copy()
+def _worker_config(compose: list[str], args: argparse.Namespace, config: dict) -> None:
     config["worker"] = output(
         *compose,
         "exec",
@@ -186,16 +216,35 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
         "queuecumber",
         "--version",
     )
-    if args.queuecumber_only:
-        with psycopg.connect(dsn(compose, "journal")) as journal:
-            slots = journal.execute(
-                "select slots from queuecumber.worker_sessions where active and ready",
-            ).fetchall()
-            expected = (args.processes or 2) * args.slots_per_process
-            if len(slots) != 1 or slots[0][0].get("async_io") != expected:
-                msg = f"Unexpected registered pools: {slots}"
-                raise RuntimeError(msg)
-            config["slots"] = slots[0][0]
+    config["worker_python"] = output(
+        *compose,
+        "exec",
+        "-T",
+        "worker",
+        "python",
+        "--version",
+    )
+    with psycopg.connect(dsn(compose, "journal")) as journal:
+        slots = journal.execute(
+            "select slots from queuecumber.worker_sessions where active and ready",
+        ).fetchall()
+        expected = (args.processes or 2) * args.slots_per_process
+        if len(slots) != (args.workers or 1) or any(
+            row[0].get("async_io") != expected for row in slots
+        ):
+            msg = f"Unexpected registered pools: {slots}"
+            raise RuntimeError(msg)
+        config["slots"] = slots[0][0]
+
+
+async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> None:
+    """Run the selected scenario and collect its results."""
+    config = vars(args).copy()
+    config["targets"] = TARGETS
+    if args.workers:
+        config["pool_targets"] = pool_study.TARGETS
+    if not args.prefect_only:
+        _worker_config(compose, args, config)
     config["docker"] = output(
         "docker",
         "info",
@@ -220,9 +269,11 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
     results = []
     url = "http://" + endpoint(compose, "intake", 8000)
     async with httpx.AsyncClient(base_url=url, timeout=60, trust_env=False) as http:
-        active = (
-            ["queuecumber"] if args.queuecumber_only else ["queuecumber", "prefect"]
-        )
+        active = ["queuecumber", "prefect"]
+        if args.queuecumber_only:
+            active = ["queuecumber"]
+        elif args.prefect_only:
+            active = ["prefect"]
         for engine in active:
             warmup = Scenario(
                 engine,
@@ -258,8 +309,68 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
     )
 
 
+def _validate_workers(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+) -> None:
+    if args.pool_study and (
+        args.compare_to
+        or args.workers
+        or args.processes
+        or args.queuecumber_only
+        or args.prefect_only
+        or any(
+            vars(args)[key] != value
+            for key, value in pool_study.TARGETS["profile"].items()
+        )
+    ):
+        parser.error("--pool-study uses its own worker layouts and fixed profile")
+    if args.order_pool_size is not None and not args.workers:
+        parser.error("--order-pool-size requires --workers")
+    if args.workers:
+        if args.order_pool_size is None:
+            args.order_pool_size = pool_study.SIZE
+        if (
+            args.workers * (args.processes or 2) * max(1, args.order_pool_size)
+            > MAX_ORDER_CONNECTIONS
+        ):
+            parser.error(
+                "Configure at most 64 pooled order connections across all executors",
+            )
+
+
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--pool-study",
+        action="store_true",
+        help="Compare the order pool and scale workers and executor processes",
+    )
+    parser.add_argument(
+        "--compare-to",
+        help="Run the fixed profile against this release, the candidate and Prefect",
+    )
+    parser.add_argument(
+        "--revision",
+        help="Build services from this trusted local Git revision",
+    )
+    parser.add_argument(
+        "--prefect-only",
+        action="store_true",
+        help="Run the Process deployment alone",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        choices=(1, 2, 4, 8),
+        help="Scale Rust workers and sample each worker's local PostgreSQL metrics",
+    )
+    parser.add_argument(
+        "--order-pool-size",
+        type=int,
+        choices=range(9),
+        help="With --workers, set order connections per executor (0 disables reuse)",
+    )
     parser.add_argument(
         "--processes",
         type=int,
@@ -278,15 +389,21 @@ def _arguments() -> argparse.Namespace:
         action="store_true",
         help="Repeat the Queuecumber side with the original two-order warmup",
     )
-    parser.add_argument("--count", type=int, default=400)
-    parser.add_argument("--batch", type=int, default=10)
-    parser.add_argument("--delay-ms", type=int, default=100)
-    parser.add_argument("--concurrency", type=int, default=12)
-    parser.add_argument("--repeats", type=int, default=3)
+    for name, value in TARGETS["profile"].items():
+        parser.add_argument("--" + name.replace("_", "-"), type=int, default=value)
     args = parser.parse_args()
     if args.slots_per_process > 1 and args.processes is None:
         args.processes = 2
-    args.queuecumber_only |= args.processes is not None
+    _validate_workers(args, parser)
+    args.queuecumber_only |= args.processes is not None or args.workers is not None
+    if args.queuecumber_only and args.prefect_only:
+        parser.error("Choose one backend or omit both filters")
+    if args.compare_to and (
+        args.queuecumber_only
+        or args.prefect_only
+        or any(vars(args)[key] != value for key, value in TARGETS["profile"].items())
+    ):
+        parser.error("--compare-to requires the default profile and all backends")
     if (args.processes or 2) * args.slots_per_process > MAX_ASYNC_SLOTS:
         parser.error("Use at most 16 async slots per worker")
     if not (
@@ -304,11 +421,11 @@ def _arguments() -> argparse.Namespace:
     return args
 
 
-def main() -> None:
-    """Run the example with its configured dependencies."""
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    args = _arguments()
+def _commit(ref: str) -> str:
+    return output("git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+
+
+def _launch(args: argparse.Namespace) -> Path:
     project = "qcorders" + uuid4().hex[:12]
     folder = Path("reports") / project
     folder.mkdir(parents=True)
@@ -317,21 +434,39 @@ def main() -> None:
     if not docker:
         msg = "Docker is required to start the benchmark"
         raise FileNotFoundError(msg)
+    root = Path.cwd()
+    if args.revision:
+        root = folder.resolve() / "source"
+        archive = folder / "source.tar"
+        output("git", "archive", "-o", str(archive), args.revision)
+        with tarfile.open(archive) as source:
+            source.extractall(root, filter="data")
+        archive.unlink()
     compose = [
         docker,
         "compose",
         "-p",
         project,
         "-f",
-        "examples/compose.yaml",
+        str(root / "examples/compose.yaml"),
         "-f",
-        "examples/benchmark/orders/compose.yaml",
+        str(root / "examples/benchmark/orders/compose.yaml"),
         "--profile",
         "benchmark",
     ]
     if args.queuecumber_only:
-        async_io = {"processes": args.processes or 2, "slots": args.slots_per_process}
+        async_io = (
+            {"processes": args.processes, "slots": args.slots_per_process}
+            if args.processes
+            else 2
+        )
         pools = {"workflow": 1, "async_io": async_io, "isolated": 1}
+        worker_env = {"QUEUECUMBER_POOLS": json.dumps(pools)}
+        if args.workers:
+            worker_env.update(
+                QUEUECUMBER_HTTP="0.0.0.0:8080",
+                DEMO_ORDER_POOL_SIZE=str(args.order_pool_size),
+            )
         override = folder / "pools.json"
         override.write_text(
             json.dumps(
@@ -339,7 +474,8 @@ def main() -> None:
                     "services": {
                         "intake": {"environment": {"DEMO_QUEUECUMBER_ONLY": "true"}},
                         "worker": {
-                            "environment": {"QUEUECUMBER_POOLS": json.dumps(pools)},
+                            "environment": worker_env,
+                            "ports": ["127.0.0.1::8080"] if args.workers else [],
                         },
                     },
                 },
@@ -362,7 +498,17 @@ def main() -> None:
             dc("build", "worker", "intake")
             up = ("up", "-d", "--wait", "--wait-timeout", "210")
             if args.queuecumber_only:
-                dc(*up, "orders", "worker", "carrier")
+                dc(
+                    *up,
+                    "--scale",
+                    f"worker={args.workers or 1}",
+                    "orders",
+                    "worker",
+                    "carrier",
+                )
+                dc(*up, "--no-deps", "intake")
+            elif args.prefect_only:
+                dc(*up, "orders", "process", "carrier")
                 dc(*up, "--no-deps", "intake")
             else:
                 dc(*up, "intake")
@@ -377,6 +523,62 @@ def main() -> None:
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
+    return folder
+
+
+def _run_study(args: argparse.Namespace) -> None:
+    reports = []
+    args.queuecumber_only = True
+    for workers, processes, size in pool_study.LAYOUTS:
+        args.workers = workers
+        args.processes = processes
+        args.order_pool_size = size
+        reports.append(compare(_launch(args)))
+    result = pool_study.review(reports)
+    path = Path("reports") / reports[0]["run"] / "pool-study.json"
+    path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    logger.info("Pool study in %s", path)
+    if not result["passed"]:
+        logger.error("Failed checks: %s", result["failures"])
+        raise SystemExit(1)
+
+
+def main() -> None:
+    """Run a single experiment or a complete release comparison."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    args = _arguments()
+    if not args.compare_to:
+        if args.revision:
+            args.revision = _commit(args.revision)
+        if args.pool_study:
+            _run_study(args)
+        else:
+            _launch(args)
+        return
+    baseline = _commit(args.compare_to)
+    candidate = _commit(args.revision or "HEAD")
+    if baseline == candidate:
+        msg = "Release and candidate must be distinct commits"
+        raise ValueError(msg)
+    args.queuecumber_only = True
+    args.revision = baseline
+    old = compare(_launch(args))
+    args.revision = candidate
+    folder = _launch(args)
+    new = compare(folder)
+    args.queuecumber_only = False
+    args.prefect_only = True
+    result = review(new, old, compare(_launch(args)))
+    path = folder / "comparison.json"
+    path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    logger.info("Comparison in %s", path)
+    for case in result["cases"]:
+        for check in case["checks"]:
+            if not check["passed"]:
+                logger.error("Batch %d failed: %s", case["batch"], check)
+    if not result["passed"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

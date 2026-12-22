@@ -2,6 +2,7 @@ mod backend;
 mod coordinator;
 pub use backend::PostgreSql;
 mod logs;
+mod metrics;
 mod pool;
 mod tls;
 mod worker;

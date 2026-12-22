@@ -1,0 +1,28 @@
+{
+  "profile": {"count": 400, "batch": 10, "concurrency": 12, "delay_ms": 100, "repeats": 3},
+  "minimum": {
+    "orders_s": [13, 115],
+    "workflows_s": [12, 9]
+  },
+  "maximum": {
+    "http_p95_ms": [150, 150],
+    "commit_p95_ms": [30000, 3500],
+    "cpu_ms_per_order": [65, 12],
+    "avg_cores": [2, 2],
+    "peak_mib": [700, 700],
+    "journal_cpu_ms_per_order": [25, 2.5],
+    "journal_wal_kib_per_workflow": [128, 128],
+    "orders_wal_kib_per_order": [8, 8],
+    "connections_per_db": [50, 50],
+    "lock_waiters_per_db": [5, 5],
+    "deadlocks": [0, 0],
+    "temp_bytes": [0, 0]
+  },
+  "relative_to_release": {
+    "min_orders_s_ratio": 0.9,
+    "max_cpu_ms_per_order_ratio": 1.2,
+    "max_peak_mib_ratio": 1.2,
+    "max_commit_p95_ms_ratio": 1.2,
+    "max_journal_wal_kib_per_workflow_ratio": 1.2
+  }
+}

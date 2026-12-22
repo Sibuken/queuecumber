@@ -2,6 +2,7 @@
 
 """Check the CLI version, import isolation and bundled operator SQL."""
 
+import platform
 import shutil
 import subprocess
 import sys
@@ -9,13 +10,15 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.specifiers import SpecifierSet
 
 
 def test_ac101() -> None:
-    assert sys.version_info[:2] == (3, 14)
-    version = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text())[
+    project = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text())[
         "project"
-    ]["version"]
+    ]
+    assert platform.python_version() in SpecifierSet(project["requires-python"])
+    version = project["version"]
     assert (
         subprocess.check_output(["queuecumber", "--version"]).strip()
         == f"queuecumber {version}".encode()

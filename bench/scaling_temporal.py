@@ -89,14 +89,18 @@ def _quantiles(values: list[float]) -> dict[str, float]:
     return out
 
 
-def _read_rss_swap_kib(pids: set[int]) -> dict[str, int]:
+def _read_rss_swap_kib(pids: set[int]) -> dict[str, int | None]:
     rss = 0
     swap = 0
     for pid in pids:
         status_path = Path(f"/proc/{pid}/status")
-        if not status_path.exists():
-            continue
-        for line in status_path.read_text().splitlines():
+        try:
+            status = status_path.read_text()
+        except OSError:
+            return dict.fromkeys(("rss_kib", "swap_kib", "total_kib"))
+        if "VmRSS:" not in status or "VmSwap:" not in status:
+            return dict.fromkeys(("rss_kib", "swap_kib", "total_kib"))
+        for line in status.splitlines():
             if line.startswith("VmRSS:"):
                 rss += int(line.split()[1])
             elif line.startswith("VmSwap:"):
@@ -122,9 +126,11 @@ def _build_result(
     spec: RunSpec,
     wall_s: float,
     latencies: list[float],
-    exec_ms: list[float],
+    results: list[dict[str, Any]],
     pid_counts: dict[int, int],
 ) -> dict[str, Any]:
+    exec_ms = [float(r["exec_ms"]) for r in results]
+    cpu_ms = sum(float(r["cpu_ms"]) for r in results)
     counts = sorted(pid_counts.values())
     pids = {os.getpid()} | set(pid_counts)
     return {
@@ -136,7 +142,8 @@ def _build_result(
         "wall_seconds": round(wall_s, 4),
         "runs_s": round(spec.count / wall_s, 3),
         "sum_exec_ms": round(sum(exec_ms), 2),
-        "parallel_ratio": round((wall_s * 1000.0) / max(sum(exec_ms), 0.001), 4),
+        "sum_cpu_ms": cpu_ms,
+        "parallel_ratio": round(wall_s * 1000 / cpu_ms, 4) if cpu_ms else None,
         "latency_ms": _quantiles(latencies),
         "exec_ms": _quantiles(exec_ms),
         "pid_counts": {str(k): v for k, v in sorted(pid_counts.items())},
@@ -193,7 +200,7 @@ async def _run_single(client: Client, spec: RunSpec) -> dict[str, Any]:
             )
         sem = asyncio.Semaphore(spec.concurrency)
         latencies: list[float] = []
-        exec_ms: list[float] = []
+        results = []
         pid_counts: dict[int, int] = {}
         seen_ids: set[str] = set()
 
@@ -214,12 +221,12 @@ async def _run_single(client: Client, spec: RunSpec) -> dict[str, Any]:
                 pid = int(result["pid"])
                 pid_counts[pid] = pid_counts.get(pid, 0) + 1
                 latencies.append(elapsed)
-                exec_ms.append(float(result["exec_ms"]))
+                results.append(result)
 
         start = time.perf_counter()
         await asyncio.gather(*(bounded(i) for i in range(spec.count)))
         wall_s = time.perf_counter() - start
-        return _build_result(spec, wall_s, latencies, exec_ms, pid_counts)
+        return _build_result(spec, wall_s, latencies, results, pid_counts)
     finally:
         await worker.shutdown()
         await worker_task

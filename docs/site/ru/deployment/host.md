@@ -20,7 +20,9 @@ python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.4.1'
 
 ## Установка в закрытом контуре
 
-Для x86-64 возьмите артефакт `offline-cp314-manylinux_2_28_x86_64` из [сборки Python package](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) нужного коммита. Распакуйте ZIP в каталог `wheelhouse/`. Для ARM64 выберите артефакт с окончанием `aarch64`.
+Для x86-64 возьмите артефакт `offline-cp314-manylinux_2_28_x86_64` из [сборки Python package](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) для тега нужного опубликованного релиза. Распакуйте ZIP в каталог `wheelhouse/`. GitHub хранит эти артефакты 14 дней. Для ARM64 выберите артефакт с окончанием `aarch64`.
+
+Для релиза с поддержкой Python 3.15 выберите подходящий артефакт `offline-cp315-*` и создайте окружение с помощью `python3.15`. Для версии 0.4.1 нужен Python 3.14.
 
 Также можно подготовить пустой каталог на машине с доступом в интернет, той же версией Python, архитектурой и glibc. Скачайте все wheel, включая зависимости для PostgreSQL.
 

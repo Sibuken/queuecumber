@@ -1,9 +1,10 @@
-use crate::{pool::Pool, tls::Tls};
+use crate::{metrics::Histogram, pool::Pool, tls::Tls};
 use async_trait::async_trait;
 use queuecumber_core::journal::*;
 use serde_json::Value;
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     future::poll_fn,
     io::{Error, ErrorKind, Result},
     sync::Arc,
@@ -29,6 +30,7 @@ enum Control {
 }
 
 pub struct Postgres {
+    pub(crate) sql: BTreeMap<&'static str, Histogram>,
     pub(crate) logs: Pool,
     scheduler: Pool,
     renewals: Pool,
@@ -51,6 +53,22 @@ impl Postgres {
         }
         let dsn: Arc<str> = dsn.into();
         Ok(Self {
+            sql: [
+                "init",
+                "demand",
+                "scan",
+                "drain",
+                "drained",
+                "claim_batch",
+                "renew",
+                "finish",
+                "permit",
+                "cancel_requested",
+                "log_batch",
+            ]
+            .into_iter()
+            .map(|name| (name, Histogram::default()))
+            .collect(),
             scheduler: Pool::new(dsn.clone(), 1),
             renewals: Pool::new(dsn.clone(), 1),
             tasks: Pool::new(dsn, size - 2),
@@ -83,6 +101,7 @@ impl Postgres {
             Control::Drained => "drained",
         };
         let c = self.scheduler.get().await?;
+        let timer = self.sql[op].timer();
         let rows = c
             .query_typed(
                 "select queuecumber.runtime($1,$2)",
@@ -90,6 +109,7 @@ impl Postgres {
             )
             .await
             .map_err(Error::other)?;
+        drop(timer);
         c.recycle();
         Ok(rows[0].get(0))
     }
@@ -98,13 +118,15 @@ impl Postgres {
         // Keep unnamed statements compatible with PgBouncer transaction mode.
         for attempt in 0..4 {
             let c = pool.get().await?;
-            match c
+            let timer = self.sql[name].timer();
+            let response = c
                 .query_typed(
                     "select queuecumber.apply($1,$2)",
                     &[(&name, Type::TEXT), (request, Type::JSONB)],
                 )
-                .await
-            {
+                .await;
+            drop(timer);
+            match response {
                 Ok(rows) => {
                     c.recycle();
                     return Ok(rows[0].get::<_, Option<Value>>(0).unwrap_or_default());
@@ -122,6 +144,22 @@ impl Postgres {
 
 #[async_trait]
 impl Journal for Postgres {
+    fn local_metrics(&self, out: &mut String) {
+        Pool::metrics(
+            out,
+            &[
+                ("scheduler", &self.scheduler),
+                ("renewals", &self.renewals),
+                ("tasks", &self.tasks),
+                ("logs", &self.logs),
+            ],
+        );
+        out.push_str("# TYPE queuecumber_postgres_sql_seconds histogram\n");
+        for (name, histogram) in &self.sql {
+            histogram.render(out, "queuecumber_postgres_sql_seconds", "operation", name);
+        }
+    }
+
     fn lease_policy(&self) -> LeasePolicy {
         // Matches claim() and renew in V1__journal.sql.
         LeasePolicy {
@@ -136,6 +174,7 @@ impl Journal for Postgres {
                     'catalog',(select jsonb_object_agg(name,definition) from queuecumber.catalog))
                    from queuecumber.schema_version where version=1
                    and to_regprocedure('queuecumber.runtime(text,jsonb)') is not null";
+        let timer = self.sql["init"].timer();
         let rows = c.query_typed(sql, &[]).await.map_err(|e| {
             if e.as_db_error().is_some() {
                 Error::new(
@@ -146,6 +185,7 @@ impl Journal for Postgres {
                 Error::other(e)
             }
         })?;
+        drop(timer);
         if rows.len() != 1 {
             return Err(Error::new(ErrorKind::InvalidData, "unsupported schema"));
         }
@@ -154,6 +194,7 @@ impl Journal for Postgres {
     }
     async fn demand(&self, queue: &str, pool: &str, build: &str) -> Result<bool> {
         let c = self.tasks.get().await?;
+        let timer = self.sql["demand"].timer();
         let rows = c
             .query_typed(
                 "select build<>$3 or queuecumber.wake_demand($1,$2)>0 from queuecumber.deployments
@@ -166,6 +207,7 @@ impl Journal for Postgres {
             )
             .await
             .map_err(Error::other)?;
+        drop(timer);
         c.recycle();
         rows.first()
             .map(|r| r.get(0))
@@ -286,6 +328,37 @@ pub async fn subscribe(dsn: &str, topic: Topic, mut notify: impl FnMut(bool)) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ac706_local_metrics_group_histograms_and_exclude_connection_strings() {
+        let db = Postgres::new("secret".into(), "secret".into(), 8, |_| false).unwrap();
+        let mut text = String::new();
+        db.local_metrics(&mut text);
+        assert!(!text.contains("secret"));
+        assert!(text.contains("queuecumber_postgres_pool_capacity{pool=\"tasks\"} 6\n"));
+        let waits = text
+            .split_once("# TYPE queuecumber_postgres_pool_wait_seconds histogram\n")
+            .unwrap()
+            .1
+            .split_once("# TYPE queuecumber_postgres_sql_seconds histogram\n")
+            .unwrap()
+            .0;
+        assert!(
+            waits
+                .lines()
+                .all(|l| l.starts_with("queuecumber_postgres_pool_wait_seconds_"))
+        );
+        assert_eq!(waits.matches("_count{").count(), 4);
+        for op in [
+            Command::Claim,
+            Command::Renew,
+            Command::Finish,
+            Command::Permit,
+            Command::CancelRequested,
+        ] {
+            assert!(db.sql.contains_key(db.route(op).1));
+        }
+    }
+
     #[test]
     fn reservations_and_replay_policy() {
         let db = Postgres::new("".into(), "".into(), 3, |_| false).unwrap();

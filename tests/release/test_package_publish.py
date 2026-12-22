@@ -9,8 +9,19 @@ from zipfile import ZipFile, ZipInfo
 import pytest
 import yaml
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 from tools.check_package import validate_tag, validate_wheel
+
+
+@pytest.mark.parametrize("manifest", ["pyproject.toml", "examples/pyproject.toml"])
+def test_supported_python_versions(manifest: str) -> None:
+    project = tomllib.loads(Path(manifest).read_text())["project"]
+    versions = SpecifierSet(project["requires-python"])
+    assert "3.14.0" in versions
+    assert "3.15.0" in versions
+    assert "3.13.0" not in versions
+    assert "3.16.0" not in versions
 
 
 def test_release_tag() -> None:
@@ -27,6 +38,37 @@ def test_release_tag() -> None:
             validate_tag(value, version)
 
 
+def test_build_only_on_published_release() -> None:
+    data = yaml.safe_load(Path(".github/workflows/pypi.yml").read_text())
+    assert data[True] == {"release": {"types": ["published"]}}
+    steps = data["jobs"]["build"]["steps"]
+    gate = next(step for step in steps if "recovery.yml" in step.get("run", ""))
+    assert "if" not in gate
+    assert "compare/master...$GITHUB_SHA" in gate["run"]
+    assert (
+        '[[ "$compare_status" == behind || "$compare_status" == identical ]] || exit 1'
+        in gate["run"]
+    )
+    assert "supply.yml" in gate["run"]
+    assert "head_sha=$GITHUB_SHA" in gate["run"]
+    wheel = next(step for step in steps if "check_package.py" in step.get("run", ""))
+    assert steps.index(gate) < steps.index(wheel)
+    assert (
+        wheel["env"]["TAG"]
+        == gate["env"]["TAG"]
+        == "${{ github.event.release.tag_name }}"
+    )
+    assert '--release-tag "$TAG"' in wheel["run"]
+
+    recovery = yaml.safe_load(Path(".github/workflows/recovery.yml").read_text())
+    commands = [step.get("run", "") for step in recovery["jobs"]["verify"]["steps"]]
+    assert any("test-supply" in command for command in commands)
+    assert all(
+        "check-package" not in command and "check_package.py" not in command
+        for command in commands
+    )
+
+
 def test_release_permissions() -> None:
     data = yaml.safe_load(Path(".github/workflows/pypi.yml").read_text())
     assert data["permissions"] == {"contents": "read"}
@@ -34,13 +76,17 @@ def test_release_permissions() -> None:
     assert build.get("permissions", {}).get("id-token") is None
     publish = data["jobs"]["publish"]
     assert publish["permissions"] == {"id-token": "write"}
-    assert "github.event_name == 'workflow_dispatch'" in publish["if"]
-    assert "inputs.version != ''" in publish["if"]
-    assert "github.ref == 'refs/heads/master'" in publish["if"]
+    assert "github.event_name == 'release'" in publish["if"]
+    assert "github.event.action == 'published'" in publish["if"]
+    assert "github.ref_type == 'tag'" in publish["if"]
+    assert "github.repository == 'Sibuken/queuecumber'" in publish["if"]
     release = data["jobs"]["release"]
     assert release["needs"] == "publish"
     assert release["permissions"] == {"contents": "write"}
-    assert "gh release create" in release["steps"][-1]["run"]
+    attach = release["steps"][-1]
+    assert attach["env"]["TAG"] == "${{ github.event.release.tag_name }}"
+    assert 'gh release upload "$TAG"' in attach["run"]
+    assert "gh release create" not in attach["run"]
     assert publish["environment"]["name"] == "pypi"
     assert publish["needs"] == "build"
     setup, download, upload = publish["steps"]
@@ -66,12 +112,55 @@ def test_native_wheels() -> None:
         "manylinux_2_28_x86_64",
         "manylinux_2_28_aarch64",
         "macosx_arm64",
-        "macosx_x86_64",
     }
     assert build["steps"][-1]["with"]["path"] == "dist/*.whl"
-    offline = build["steps"][-2]["with"]
-    assert offline["name"].startswith("offline-cp314-")
-    assert offline["path"] == "wheelhouse/"
+    versions = [
+        step["with"]["python-version"]
+        for step in build["steps"]
+        if step.get("uses", "").startswith("actions/setup-python@")
+    ]
+    assert versions == ["3.14", "3.15"]
+    checks = [
+        step["run"]
+        for step in build["steps"]
+        if "check_package.py" in step.get("run", "")
+    ]
+    assert len(checks) == 2
+    assert "--dist-dir dist" in checks[0]
+    assert "--wheel dist/*.whl" in checks[1]
+    offline = {
+        step["with"]["name"]: step["with"]["path"]
+        for step in build["steps"]
+        if step.get("with", {}).get("name", "").startswith("offline-")
+    }
+    assert offline == {
+        "offline-cp314-${{ matrix.platform }}": "wheelhouse/",
+        "offline-cp315-${{ matrix.platform }}": "wheelhouse315/",
+    }
+
+
+def test_dependabot_automerge_workflow() -> None:
+    data = yaml.safe_load(
+        Path(".github/workflows/dependabot-automerge.yml").read_text(),
+    )
+    assert data["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert data[True]["pull_request_target"]["types"] == [
+        "opened",
+        "synchronize",
+        "reopened",
+    ]
+    job = data["jobs"]["automerge"]
+    assert "github.event.pull_request.user.login == 'dependabot[bot]'" in job["if"]
+    steps = job["steps"]
+    assert all(
+        not str(step.get("uses", "")).startswith("actions/checkout") for step in steps
+    )
+    assert steps[0]["uses"].startswith("dependabot/fetch-metadata@v3")
+    run = steps[-1]["run"]
+    assert "version-update:semver-patch" in steps[-1]["if"]
+    assert "version-update:semver-minor" in steps[-1]["if"]
+    assert "gh pr review --approve" in run
+    assert "gh pr merge --auto --squash" in run
 
 
 @pytest.mark.parametrize("tag", ["any", "linux_x86_64", "manylinux_2_28_aarch64"])

@@ -18,7 +18,7 @@ Choose a scenario and open a file tab to read or copy its source. The code comes
 
 ## Run locally
 
-Use Python 3.14 and uv. If you already have the repository, skip the first two commands.
+Use Python 3.14 or 3.15 and uv. If you already have the repository, skip the first two commands.
 
 ```bash
 git clone https://github.com/Sibuken/queuecumber.git

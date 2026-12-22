@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from prefect.client.orchestration import get_client
 from prefect.deployments.flow_runs import arun_deployment
 from prefect.types.entrypoint import EntrypointType
@@ -77,6 +77,7 @@ async def run(
     engine: Literal["prefect_warm", "prefect", "queuecumber", "temporal"],
     payload: Payload,
     request: Request,
+    response: Response,
 ) -> Receipt:
     """Return the same shipment quote through the requested execution engine."""
     job = Shipment(payload.order_id, payload.delay_ms)
@@ -127,4 +128,8 @@ async def run(
         job,
         idempotency_key=payload.order_id,
     )
-    return await handle.result(timeout=60)
+    modes: set[str] = set()
+    handle._wait_modes = modes  # noqa: SLF001
+    receipt = await handle.result(timeout=60)
+    response.headers["X-Queuecumber-Wait"] = ", ".join(sorted(modes)) or "immediate"
+    return receipt

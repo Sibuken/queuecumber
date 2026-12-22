@@ -14,8 +14,9 @@ import types
 import weakref
 from contextlib import suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, is_dataclass
+from dataclasses import dataclass, field, is_dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import (
     TYPE_CHECKING,
@@ -144,15 +145,33 @@ _ALLOWED_METHODS = {
     "append",
     "from_outcomes",
 }
-# Cache validated global and closure bindings per workflow function so replay
-# skips inspect.getclosurevars() and bytecode disassembly unless a binding moves.
-_validated_snapshots: weakref.WeakKeyDictionary[
-    Callable,
-    tuple[
-        tuple[tuple[types.CellType, Any], ...],
-        tuple[tuple[dict[str, Any], str, Any], ...],
-    ],
-] = weakref.WeakKeyDictionary()
+
+
+@dataclass(slots=True)
+class _ValidationSnapshot:
+    codes: list[tuple[weakref.ReferenceType[Callable], types.CodeType]] = field(
+        default_factory=list,
+    )
+    cells: list[tuple[types.CellType, Any]] = field(default_factory=list)
+    bindings: list[tuple[dict[str, Any], str, Any]] = field(default_factory=list)
+
+    def valid(self) -> bool:
+        for ref, code in self.codes:
+            fn = ref()
+            if fn is None or fn.__code__ is not code:
+                return False
+        for cell, value in self.cells:
+            if _cell_value(cell) is not value:
+                return False
+        for namespace, name, value in self.bindings:
+            if namespace.get(name, _MISSING) is not value:
+                return False
+        return True
+
+
+_validated_snapshots: weakref.WeakKeyDictionary[Callable, _ValidationSnapshot] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _cell_value(cell: types.CellType) -> Any:  # noqa: ANN401
@@ -184,36 +203,30 @@ def _analyze_code(code: types.CodeType) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _snapshot_valid(
-    cells: tuple[tuple[types.CellType, Any], ...],
-    bindings: tuple[tuple[dict[str, Any], str, Any], ...],
-) -> bool:
-    return all(_cell_value(cell) is value for cell, value in cells) and all(
-        namespace.get(name, _MISSING) is value for namespace, name, value in bindings
-    )
-
-
 def _validate_deterministic(
     fn: Callable,
     seen: set[Callable],
-    cells: list[tuple[types.CellType, Any]],
-    bindings: list[tuple[dict[str, Any], str, Any]],
+    snapshot: _ValidationSnapshot,
 ) -> None:
     if fn in seen:
         return
     seen.add(fn)
-    names = _analyze_code(fn.__code__)
+    code = fn.__code__
+    snapshot.codes.append((weakref.ref(fn), code))
+    names = _analyze_code(code)
     if fn.__closure__:
-        cells.extend((cell, _cell_value(cell)) for cell in fn.__closure__)
+        snapshot.cells.extend((cell, _cell_value(cell)) for cell in fn.__closure__)
     closure = inspect.getclosurevars(fn)
     scope = {**closure.builtins, **closure.globals, **closure.nonlocals}
     for name in names:
-        bindings.append((fn.__globals__, name, fn.__globals__.get(name, _MISSING)))
+        snapshot.bindings.append(
+            (fn.__globals__, name, fn.__globals__.get(name, _MISSING)),
+        )
         obj = scope.get(name, fn.__globals__.get(name))
         if isinstance(obj, Handler) or (isinstance(obj, type) and is_dataclass(obj)):
             continue
         if inspect.isfunction(obj) and not inspect.iscoroutinefunction(obj):
-            _validate_deterministic(obj, seen, cells, bindings)
+            _validate_deterministic(obj, seen, snapshot)
             continue
         if name in _ALLOWED_GLOBALS and obj is _ALLOWED_GLOBALS[name]:
             continue
@@ -224,14 +237,12 @@ def deterministic(fn: Callable, seen: frozenset = frozenset()) -> None:
     """Reject operations outside the supported replay subset."""
     if not seen:
         cached = _validated_snapshots.get(fn)
-        if cached is not None and _snapshot_valid(*cached):
+        if cached is not None and cached.valid():
             return
-        cells: list[tuple[types.CellType, Any]] = []
-        bindings: list[tuple[dict[str, Any], str, Any]] = []
-        _validate_deterministic(fn, set(), cells, bindings)
-        _validated_snapshots[fn] = (tuple(cells), tuple(bindings))
-        return
-    _validate_deterministic(fn, set(seen), [], [])
+    snapshot = _ValidationSnapshot()
+    _validate_deterministic(fn, set(seen), snapshot)
+    if not seen:
+        _validated_snapshots[fn] = snapshot
 
 
 @dataclass(slots=True)
@@ -277,6 +288,23 @@ class Replay:
         return cls(len(history), commands, answers, terminal)
 
 
+def _journal_value(payload: bytes) -> object:
+    """Decode a journal entry using PostgreSQL's JSONB number representation."""
+
+    def number(token: str) -> tuple[Decimal, bool]:
+        # JSONB drops the sign of zero but retains the scale of 1.0.
+        # Tuples distinguish numbers from booleans and all other JSON values.
+        value = Decimal(token)
+        return value, int(value.as_tuple().exponent) < 0
+
+    return json.loads(payload, parse_int=number, parse_float=number)
+
+
+def _same_journal_value(expected: dict, actual: dict) -> bool:
+    recorded, current = encode(expected), encode(actual)
+    return recorded == current or _journal_value(recorded) == _journal_value(current)
+
+
 class WorkflowContext:
     """Replay recorded commands and collect the next durable decision."""
 
@@ -315,6 +343,19 @@ class WorkflowContext:
         }
         raise Diverged
 
+    def _check_command(self, cmd: dict) -> tuple[int, dict]:
+        seq, old = self.commands[self.pos]
+        previous = {k: v for k, v in old.items() if k != "event"}
+        if (
+            "registration" in previous
+            and "registration" not in cmd
+            and "handler" in cmd
+        ):
+            cmd["registration"] = self.registry.get(cmd["handler"])
+        if not _same_journal_value(previous, cmd):
+            self.mismatch(seq, previous, cmd)
+        return seq, previous
+
     # Each replayed command has its own payload type.
     async def command(self, **params: object) -> Any:  # noqa: ANN401
         """Reuse a recorded result or emit the next command."""
@@ -327,19 +368,7 @@ class WorkflowContext:
                 self.mismatch(*self.terminal, cmd)
             self.decision = {"command": cmd}
             raise Suspend
-        seq, old = self.commands[self.pos]
-        previous = {k: v for k, v in old.items() if k != "event"}
-        if (
-            "registration" in previous
-            and "registration" not in cmd
-            and "handler" in cmd
-        ):
-            cmd["registration"] = params.get(
-                "registration",
-                self.registry.get(cmd["handler"]),
-            )
-        if encode(previous) != encode(cmd):
-            self.mismatch(seq, previous, cmd)
+        seq, previous = self._check_command(cmd)
         self.pos += 1
         if step not in self.answers:
             self.decision = {"waiting": True}
@@ -441,9 +470,7 @@ class WorkflowContext:
             "on_failure": OnFailure(on_failure).value,
         }
         if self.pos < len(self.commands):
-            seq, old = self.commands[self.pos]
-            if old != dict(event="CommandRecorded", **cmd):
-                self.mismatch(seq, old, cmd)
+            self._check_command(cmd)
         else:
             if self.terminal:
                 self.mismatch(*self.terminal, cmd)
@@ -599,7 +626,7 @@ async def activate(
                 if final["event"] == "WorkflowSucceeded"
                 else "failure": final["value"],
             }
-            if encode(old) != encode(outcome):
+            if not _same_journal_value(old, outcome):
                 ctx.mismatch(seq, old, outcome)
         if ctx.pending:
             outcome["deferred"] = ctx.pending

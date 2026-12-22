@@ -12,8 +12,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           version: '0.7.2'
-      - run: uv sync --locked --extra postgres
-      - run: make lint check-locks check-package test-supply
+      - run: uv sync --locked --extra postgres --no-install-project
+      - run: make lint check-locks test-supply
       - run: make test-tutorial
       - run: make test-examples
       - run: make test-restore test-pitr
@@ -29,7 +29,7 @@ jobs:
       - run: npm install --global npm@11.20.0
       - run: cd ui && npm ci && npx playwright install --with-deps chromium firefox
       - run: make verify-006
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: panel-checks

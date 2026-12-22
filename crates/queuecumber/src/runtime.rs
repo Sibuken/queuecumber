@@ -381,7 +381,7 @@ pub async fn plan(db: Arc<dyn Journal>, json: bool) -> Result<()> {
 
 pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
     db.lease_policy().validate()?;
-    let (health, snapshot) = health::start().await?;
+    let (health, snapshot) = health::start(db.clone()).await?;
     let warn = duration("QUEUECUMBER_DRAIN_WARN_MS", 300000)?;
     let budget = duration("QUEUECUMBER_TERMINATION_MS", 50000)?;
     let mut shutdown = signal(SignalKind::terminate())?;

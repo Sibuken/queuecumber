@@ -130,10 +130,26 @@ class LabSettings:
     fail_warm: str = field(default_factory=lambda: _env_str("FAIL_WARM", "no"))
 
 
+def _order_pool_size() -> int | None:
+    raw = os.environ.get("DEMO_ORDER_POOL_SIZE")
+    if raw is None:
+        return None
+    try:
+        size = int(raw)
+    except ValueError as exc:
+        msg = "invalid integer for DEMO_ORDER_POOL_SIZE"
+        raise SettingsError(msg) from exc
+    if not 0 <= size <= 8:
+        msg = "DEMO_ORDER_POOL_SIZE must be between 0 and 8"
+        raise SettingsError(msg)
+    return size
+
+
 @dataclass(frozen=True)
 class OrderBenchmarkSettings:
     """Select the active order orchestrators."""
 
+    order_pool_size: int | None = field(default_factory=_order_pool_size)
     queuecumber_only: bool = field(
         default_factory=lambda: _env_bool("DEMO_QUEUECUMBER_ONLY", default=False),
     )

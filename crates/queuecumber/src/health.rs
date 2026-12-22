@@ -1,6 +1,14 @@
-use axum::{Router, extract::State, http::StatusCode, routing::get};
+use axum::{
+    Router,
+    extract::State,
+    http::{StatusCode, header},
+    response::IntoResponse,
+    routing::get,
+};
+use queuecumber_core::journal::Journal;
 use std::{
     io::Result,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -23,7 +31,7 @@ fn status(ok: bool) -> StatusCode {
         StatusCode::SERVICE_UNAVAILABLE
     }
 }
-pub async fn start() -> Result<(watch::Sender<Health>, watch::Sender<String>)> {
+pub async fn start(db: Arc<dyn Journal>) -> Result<(watch::Sender<Health>, watch::Sender<String>)> {
     let snapshot = SNAPSHOT
         .get_or_init(|| watch::channel(String::new()).0)
         .clone();
@@ -40,7 +48,7 @@ pub async fn start() -> Result<(watch::Sender<Health>, watch::Sender<String>)> {
         .route("/startupz", get(startup))
         .route("/livez", get(live))
         .route("/readyz", get(ready))
-        .route("/metrics", get(metrics))
+        .route("/metrics", get(move |state| metrics(state, db)))
         .with_state(rx);
     let addr = std::env::var("QUEUECUMBER_HTTP").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let socket = tokio::net::TcpListener::bind(addr).await?;
@@ -62,9 +70,9 @@ async fn ready(State(rx): State<Receiver>) -> StatusCode {
     let h = *rx.borrow();
     status(h.ready && h.updated.elapsed() < Duration::from_secs(4))
 }
-async fn metrics(State(rx): State<Receiver>) -> String {
+async fn metrics(State(rx): State<Receiver>, db: Arc<dyn Journal>) -> impl IntoResponse {
     let h = *rx.borrow();
-    format!(
+    let mut out = format!(
         "queuecumber_restarts_total {}\nqueuecumber_available_slots {}\nqueuecumber_busy_slots {}\nqueuecumber_paused_slots {}\nqueuecumber_loop_blocks {}\n{}",
         h.restarts,
         h.available,
@@ -72,6 +80,14 @@ async fn metrics(State(rx): State<Receiver>) -> String {
         h.paused,
         BLOCKS.load(Ordering::Relaxed),
         SNAPSHOT.get().unwrap().borrow().clone()
+    );
+    db.local_metrics(&mut out);
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        out,
     )
 }
 
