@@ -9,11 +9,11 @@ import json
 import os
 import socket
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
+from threading import RLock
 from typing import TYPE_CHECKING, TypedDict, Unpack
 from uuid import uuid4
 
@@ -229,6 +229,49 @@ class _ActiveTask:
     task: asyncio.Task[ExecutorMessage] | None = None
     timed_out: bool = False
     cancel_deadline: float | None = None
+    _progress_lock: RLock = field(default_factory=RLock)
+
+    def heartbeat_expired(self, now: float) -> bool:
+        with self._progress_lock:
+            return (
+                self.heartbeat_timeout_s > 0
+                and now >= self.last_progress + self.heartbeat_timeout_s
+            )
+
+    def record_progress(self, loop: asyncio.AbstractEventLoop) -> None:
+        # The monitor may already be queued. Publish the timestamp before
+        # returning to the handler, including reports from blocking threads.
+        with self._progress_lock:
+            when = loop.time()
+            if self.heartbeat_expired(when):
+                return
+            self.last_progress = when
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is loop:
+            self.progress.set()
+        else:
+            loop.call_soon_threadsafe(self.progress.set)
+
+    async def completion(self) -> ExecutorMessage:
+        """Keep a heartbeat timeout even if the handler catches CancelledError."""
+        assert self.task is not None  # noqa: S101 - Set immediately before launch.
+        try:
+            result = await self.task
+        except asyncio.CancelledError:
+            if not self.timed_out:
+                raise
+        else:
+            if not self.timed_out:
+                return result
+        return {
+            "activity_completion": p.ActivityCompletion(
+                token=self.token,
+                unknown=p.Failure(code="HEARTBEAT_TIMEOUT"),
+            ),
+        }
 
 
 @dataclass
@@ -247,7 +290,7 @@ class _Channel:
     _workers: set[asyncio.Task[None]] = field(default_factory=set)
     _pending_permits: _Permits = field(default_factory=dict)
     _permit_tokens: dict[str, p.Token] = field(default_factory=dict)
-    _has_active: asyncio.Event = field(default_factory=asyncio.Event)
+    _heartbeat_changed: asyncio.Event = field(default_factory=asyncio.Event)
     _all_idle: asyncio.Event = field(default_factory=_set_event)
     _closing: bool = False
     _drain_corr: str | None = None
@@ -297,57 +340,75 @@ class _Channel:
                 if not entry.ack_future.done():
                     entry.ack_future.set_exception(error)
 
-    def _heartbeat_delay(self, interval_s: float) -> float:
-        delay = interval_s
+    def _heartbeat_deadline(self, interval_s: float) -> float:
+        now = asyncio.get_running_loop().time()
+        deadline = now + max(_MIN_HEARTBEAT_S, interval_s)
         for entry in self._active.values():
-            if (
-                entry.task is not None
-                and not entry.task.done()
-                and entry.heartbeat_timeout_s > 0
-            ):
-                delay = min(delay, entry.heartbeat_timeout_s / 3)
-        return max(_MIN_HEARTBEAT_S, delay)
+            if entry.task is None or entry.task.done():
+                continue
+            if entry.cancel_deadline is not None:
+                deadline = min(deadline, entry.cancel_deadline)
+            elif entry.heartbeat_timeout_s > 0:
+                deadline = min(
+                    deadline,
+                    now + max(_MIN_HEARTBEAT_S, entry.heartbeat_timeout_s / 3),
+                    entry.last_progress + entry.heartbeat_timeout_s,
+                )
+        return deadline
+
+    async def _wait_for_heartbeat(self, interval_s: float) -> None:
+        deadline = None
+        while True:
+            self._heartbeat_changed.clear()
+            if self._active:
+                # Keep the next heartbeat on schedule even under steady dispatch.
+                due = self._heartbeat_deadline(interval_s)
+                deadline = due if deadline is None else min(deadline, due)
+            else:
+                deadline = None
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self._heartbeat_changed.wait()
+            except TimeoutError:
+                return
 
     def _cancel_grace(self, timeout_s: float) -> float:
         if self._grace_s is not None:
             return self._grace_s
         return max(_CANCEL_GRACE_MIN_S, min(_CANCEL_GRACE_MAX_S, timeout_s))
 
+    def _mark_timeout(self, entry: _ActiveTask) -> None:
+        # Preserve single-slot crash semantics (attempt marked LOST).
+        if self.slots == 1:
+            os._exit(70)
+        entry.timed_out = True
+        entry.cancel.set()
+
     async def _heartbeat_loop(self, interval_s: float) -> None:
         while True:
-            await self._has_active.wait()
-            delay = self._heartbeat_delay(interval_s)
-            await asyncio.sleep(delay)
+            await self._wait_for_heartbeat(interval_s)
             if not self._active:
                 continue
-            now = time.monotonic()
+            now = asyncio.get_running_loop().time()
             reported: list[p.Token] = []
             active_tokens: list[p.Token] = []
             for entry in list(self._active.values()):
                 active_tokens.append(entry.token)
                 running = entry.task is not None and not entry.task.done()
+                if entry.cancel_deadline is not None:
+                    if running and now >= entry.cancel_deadline:
+                        os._exit(70)
+                    continue
                 if entry.progress.is_set():
                     entry.progress.clear()
-                    entry.last_progress = now
                     reported.append(entry.token)
-                elif (
-                    running
-                    and entry.heartbeat_timeout_s > 0
-                    and now - entry.last_progress >= entry.heartbeat_timeout_s
-                ):
-                    # Preserve single-slot crash semantics (attempt marked LOST).
-                    if self.slots == 1:
-                        os._exit(70)
-                    if entry.cancel_deadline is None:
-                        entry.timed_out = True
-                        entry.cancel.set()
-                        if entry.task is not None:
-                            entry.task.cancel()
-                        entry.cancel_deadline = now + self._cancel_grace(
-                            entry.heartbeat_timeout_s,
-                        )
-                    elif now >= entry.cancel_deadline:
-                        os._exit(70)
+                if running and entry.heartbeat_expired(now):
+                    self._mark_timeout(entry)
+                    if entry.task is not None:
+                        entry.task.cancel()
+                    entry.cancel_deadline = now + self._cancel_grace(
+                        entry.heartbeat_timeout_s,
+                    )
             self.sequence += 1
             corr = next(iter(self._active)) if len(self._active) == 1 else self.executor
             await self.send(
@@ -465,25 +526,28 @@ class _Channel:
             progress=asyncio.Event(),
             cancel=asyncio.Event(),
             heartbeat_timeout_s=budget_s,
-            last_progress=time.monotonic(),
+            last_progress=loop.time(),
             ack_future=loop.create_future(),
         )
         self._active[corr] = entry
         self._all_idle.clear()
-        self._has_active.set()
+        if len(self._active) == 1 or budget_s > 0:
+            self._heartbeat_changed.set()
 
-        def report_progress() -> None:
-            loop.call_soon_threadsafe(entry.progress.set)
-
-        entry.task = asyncio.create_task(
-            execute(
+        async def run() -> ExecutorMessage:
+            result = await execute(
                 msg,
                 resources,
-                report_progress,
+                partial(entry.record_progress, loop),
                 entry.cancel,
                 partial(self.permit, self._pending_permits, entry.token),
-            ),
-        )
+            )
+            # Blocking user code may finish before the monitor gets a turn.
+            if not entry.timed_out and entry.heartbeat_expired(loop.time()):
+                self._mark_timeout(entry)
+            return result
+
+        entry.task = asyncio.create_task(run())
         worker = asyncio.create_task(self._run_task(entry))
         self._workers.add(worker)
         worker.add_done_callback(self._workers.discard)
@@ -520,24 +584,13 @@ class _Channel:
     def _release_active(self, corr: str) -> _ActiveTask | None:
         entry = self._active.pop(corr, None)
         if entry is not None and not self._active:
-            self._has_active.clear()
+            self._heartbeat_changed.set()
             self._all_idle.set()
         return entry
 
     async def _run_task(self, entry: _ActiveTask) -> None:
         try:
-            assert entry.task is not None  # noqa: S101 - Set immediately before launch.
-            try:
-                result = await entry.task
-            except asyncio.CancelledError:
-                if not entry.timed_out:
-                    raise
-                result: ExecutorMessage = {
-                    "activity_completion": p.ActivityCompletion(
-                        token=entry.token,
-                        unknown=p.Failure(code="HEARTBEAT_TIMEOUT"),
-                    ),
-                }
+            result = await entry.completion()
             await self._send_and_ack(entry, result)
         except asyncio.CancelledError:
             raise

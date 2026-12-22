@@ -9,12 +9,14 @@ import os
 import socket
 import subprocess
 import sys
+from threading import Thread
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 
+from queuecumber import ActivityContext, App
 from queuecumber._runtime import executor as executor_mod
 from queuecumber._runtime import executor_pb2 as pb
 from queuecumber._runtime.executor import _ActiveTask, _Channel
@@ -22,16 +24,16 @@ from queuecumber._runtime.executor import _ActiveTask, _Channel
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from queuecumber import App
-
 _APP_SOURCE = """
 import asyncio
 import os
+import time
 
 from queuecumber import ActivityContext, App
 
 app = App("multislot")
 _barrier = asyncio.Barrier(3)
+_short_cancelled = asyncio.Event()
 app.rate_policy("api", rate=10.0, burst=10)
 
 
@@ -54,10 +56,25 @@ async def cancellable(ctx: ActivityContext[None], value: str) -> str:
 
 
 @app.activity(name="io.heartbeat.v1", pool="async_io", heartbeat_timeout=0.15)
-async def stuck_heartbeat(value: str) -> str:
-    if value == "hang":
-        await asyncio.sleep(10)
-    await asyncio.sleep(0.25)
+async def stuck_heartbeat(ctx: ActivityContext[None], value: str) -> str:
+    if value == "block":
+        time.sleep(0.25)
+        return "late success"
+    if value == "ok":
+        for _ in range(5):
+            await asyncio.sleep(0.05)
+            await ctx.heartbeat()
+        return "healthy"
+    if value == "observe":
+        await asyncio.wait_for(_short_cancelled.wait(), 4)
+        return "cancelled"
+    try:
+        await asyncio.sleep(10 if value in ("hang", "catch") else 0.25)
+    except asyncio.CancelledError:
+        if value == "catch":
+            return "ignored timeout"
+        _short_cancelled.set()
+        raise
     return "healthy"
 """
 
@@ -131,6 +148,7 @@ async def _handshake(
     writer: asyncio.StreamWriter,
     peer: tuple[str, str],
     slots: int,
+    heartbeat_interval_ms: int = 40,
 ) -> None:
     session, executor_id = peer
     hello = await _recv(reader)
@@ -144,7 +162,7 @@ async def _handshake(
                 hello.correlation_id,
                 registered=pb.Registered(
                     max_frame_bytes=executor_mod.MAX,
-                    heartbeat_interval_ms=40,
+                    heartbeat_interval_ms=heartbeat_interval_ms,
                 ),
             ),
         ),
@@ -295,8 +313,10 @@ async def test_multislot_concurrent_execution_same_pid_and_drain(
             proc.wait(timeout=5)
 
 
+@pytest.mark.parametrize("stuck", ["hang", "catch", "block"])
 async def test_multislot_per_task_cancellation_and_heartbeat_timeout(
     tmp_path: Path,
+    stuck: str,
 ) -> None:
     app = _load_fixture(tmp_path)
     parent_sock, proc, peer = _spawn_app(tmp_path, slots=2)
@@ -336,21 +356,22 @@ async def test_multislot_per_task_cancellation_and_heartbeat_timeout(
             peer,
             app,
             "io.heartbeat.v1",
-            "hang",
+            stuck,
             heartbeat_timeout_ms=150,
         )
-        a_ok, _, env_ok = _activity_env(
+        a_ok, t_ok, env_ok = _activity_env(
             peer,
             app,
             "io.heartbeat.v1",
             "ok",
-            heartbeat_timeout_ms=0,
+            heartbeat_timeout_ms=1000 if stuck == "block" else 150,
         )
         writer.write(_frame(env_hang) + _frame(env_ok))
         await writer.drain()
-        hb_outcomes, _ = await _collect_completions(reader, writer, peer, 2)
+        hb_outcomes, heartbeats = await _collect_completions(reader, writer, peer, 2)
         assert hb_outcomes[a_hang].HasField("unknown")
         assert hb_outcomes[a_hang].unknown.code == "HEARTBEAT_TIMEOUT"
+        assert any(t_ok in hb.reported_by_handler for hb in heartbeats)
         assert json.loads(hb_outcomes[a_ok].success.inline_data) == "healthy"
         assert proc.poll() is None
 
@@ -359,6 +380,105 @@ async def test_multislot_per_task_cancellation_and_heartbeat_timeout(
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+async def test_late_slot_shortens_heartbeat_wait(tmp_path: Path) -> None:
+    app = _load_fixture(tmp_path)
+    parent_sock, proc, peer = _spawn_app(tmp_path, slots=2)
+    try:
+        reader, writer = await asyncio.open_unix_connection(sock=parent_sock)
+        await _handshake(reader, writer, peer, slots=2, heartbeat_interval_ms=750)
+        sibling, token, waiting = _activity_env(
+            peer,
+            app,
+            "io.heartbeat.v1",
+            "observe",
+        )
+        writer.write(_frame(waiting))
+        await writer.drain()
+        # The monitor has started a long interval for the first slot.
+        first = await asyncio.wait_for(_recv(reader), 5)
+        assert list(first.heartbeat.active) == [token]
+        short, _, activity = _activity_env(
+            peer,
+            app,
+            "io.heartbeat.v1",
+            "short",
+            heartbeat_timeout_ms=80,
+        )
+        writer.write(_frame(activity))
+        await writer.drain()
+        outcomes, _ = await _collect_completions(reader, writer, peer, 2)
+        assert outcomes[short].unknown.code == "HEARTBEAT_TIMEOUT"
+        assert json.loads(outcomes[sibling].success.inline_data) == "cancelled"
+        await _drain_and_wait(reader, writer, peer, proc)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize("report_ms", [125, 150, 160])
+@pytest.mark.parametrize("threaded", [False, True])
+async def test_heartbeat_before_queued_monitor(
+    monkeypatch: pytest.MonkeyPatch,
+    report_ms: int,
+    *,
+    threaded: bool,
+) -> None:
+    loop = asyncio.get_running_loop()
+    start = now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    tick = asyncio.Event()
+    app = App("queued")
+
+    def advance_clock() -> None:
+        nonlocal now
+        now = start + 0.185
+
+    @app.activity(name="io.report.v1", pool="async_io", heartbeat_timeout=0.15)
+    async def report(ctx: ActivityContext[None], value: str) -> str:
+        nonlocal now
+        now = start + report_ms / 1000
+        loop.call_soon(advance_clock)
+        tick.set()  # Queue the monitor before reporting, without yielding to it.
+        if threaded:
+            thread = Thread(target=ctx.heartbeat_sync)
+            thread.start()
+            thread.join()
+            await asyncio.sleep(0)
+        else:
+            await ctx.heartbeat()
+        return value
+
+    async def wait_for_tick(_interval: float) -> None:
+        await tick.wait()
+        tick.clear()
+
+    peer = ("session", "executor")
+    channel = _Channel(
+        *peer,
+        asyncio.StreamReader(),
+        Mock(spec=asyncio.StreamWriter),
+        slots=2,
+    )
+    completion = AsyncMock()
+    monkeypatch.setattr(executor_mod, "get_app", lambda: app)
+    monkeypatch.setattr(channel, "_wait_for_heartbeat", wait_for_tick)
+    monkeypatch.setattr(channel, "_send_and_ack", completion)
+    _, _, env = _activity_env(peer, app, "io.report.v1", "ok", heartbeat_timeout_ms=150)
+    monitor = asyncio.create_task(channel._heartbeat_loop(1))  # noqa: SLF001
+    try:
+        channel._spawn_task("async_io", env, None)  # noqa: SLF001
+        await asyncio.gather(*channel._workers)  # noqa: SLF001
+    finally:
+        await channel._stop_tasks(monitor)  # noqa: SLF001
+    assert completion.await_args is not None
+    result = completion.await_args.args[1]["activity_completion"]
+    if report_ms < 150:
+        assert result.HasField("success")
+    else:
+        assert result.unknown.code == "HEARTBEAT_TIMEOUT"
 
 
 async def test_grace_period_escalation_calls_os_exit(
@@ -389,11 +509,15 @@ async def test_grace_period_escalation_calls_os_exit(
         _grace_s=0.05,
     )
 
+    stop = asyncio.Event()
+
     async def ignore_cancel() -> None:
         try:
-            await asyncio.sleep(10)
+            await stop.wait()
         except asyncio.CancelledError:
-            await asyncio.sleep(10)
+            while not stop.is_set():
+                entry.progress.set()
+                await asyncio.sleep(0.005)
 
     token = pb.Token(attempt_id="stuck")
     task = asyncio.create_task(ignore_cancel())
@@ -408,14 +532,14 @@ async def test_grace_period_escalation_calls_os_exit(
         task=task,
     )
     channel._active["stuck"] = entry  # noqa: SLF001
-    channel._has_active.set()  # noqa: SLF001
-    with pytest.raises(SystemExit) as exc_info:
-        await asyncio.wait_for(channel._heartbeat_loop(0.02), timeout=2)  # noqa: SLF001
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            await asyncio.wait_for(channel._heartbeat_loop(0.02), timeout=2)  # noqa: SLF001
+    finally:
+        stop.set()
+        await task
     assert exc_info.value.code == 70
     assert exited == [70]
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
 
 
 async def test_single_slot_heartbeat_timeout_exits_immediately(
@@ -457,7 +581,6 @@ async def test_single_slot_heartbeat_timeout_exits_immediately(
         task=task,
     )
     channel._active["silent"] = entry  # noqa: SLF001
-    channel._has_active.set()  # noqa: SLF001
     with pytest.raises(SystemExit) as exc_info:
         await asyncio.wait_for(channel._heartbeat_loop(0.02), timeout=1)  # noqa: SLF001
     assert exc_info.value.code == 70
