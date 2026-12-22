@@ -34,9 +34,13 @@ def test_release_permissions() -> None:
     assert build.get("permissions", {}).get("id-token") is None
     publish = data["jobs"]["publish"]
     assert publish["permissions"] == {"id-token": "write"}
-    assert "github.event_name == 'workflow_dispatch'" in publish["if"]
-    assert "inputs.version != ''" in publish["if"]
-    assert "github.ref == 'refs/heads/master'" in publish["if"]
+    assert "github.event_name == 'push'" in publish["if"]
+    assert "github.ref_type == 'tag'" in publish["if"]
+    assert "github.repository == 'Sibuken/queuecumber'" in publish["if"]
+    triggers = data[True]
+    assert triggers["push"]["tags"] == ["v*.*.*"]
+    assert "workflow_dispatch" in triggers
+    assert "inputs" not in (triggers["workflow_dispatch"] or {})
     release = data["jobs"]["release"]
     assert release["needs"] == "publish"
     assert release["permissions"] == {"contents": "write"}
@@ -66,12 +70,36 @@ def test_native_wheels() -> None:
         "manylinux_2_28_x86_64",
         "manylinux_2_28_aarch64",
         "macosx_arm64",
-        "macosx_x86_64",
     }
     assert build["steps"][-1]["with"]["path"] == "dist/*.whl"
     offline = build["steps"][-2]["with"]
     assert offline["name"].startswith("offline-cp314-")
     assert offline["path"] == "wheelhouse/"
+
+
+def test_dependabot_automerge_workflow() -> None:
+    data = yaml.safe_load(
+        Path(".github/workflows/dependabot-automerge.yml").read_text()
+    )
+    assert data["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert data[True]["pull_request_target"]["types"] == [
+        "opened",
+        "synchronize",
+        "reopened",
+    ]
+    job = data["jobs"]["automerge"]
+    assert "github.event.pull_request.user.login == 'dependabot[bot]'" in job["if"]
+    steps = job["steps"]
+    assert all(
+        not str(step.get("uses", "")).startswith("actions/checkout")
+        for step in steps
+    )
+    assert steps[0]["uses"].startswith("dependabot/fetch-metadata@v3")
+    run = steps[-1]["run"]
+    assert "version-update:semver-patch" in steps[-1]["if"]
+    assert "version-update:semver-minor" in steps[-1]["if"]
+    assert "gh pr review --approve" in run
+    assert "gh pr merge --auto --squash" in run
 
 
 @pytest.mark.parametrize("tag", ["any", "linux_x86_64", "manylinux_2_28_aarch64"])
