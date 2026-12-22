@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -466,3 +467,64 @@ async def test_single_slot_heartbeat_timeout_exits_immediately(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.parametrize("sends", [1, 2])
+async def test_completion_ack_crosses_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    sends: int,
+) -> None:
+    writer = Mock(spec=asyncio.StreamWriter)
+    channel = _Channel("session", "executor", asyncio.StreamReader(), writer)
+    token = pb.Token(attempt_id="attempt", epoch=1)
+    entry = _ActiveTask(
+        corr="attempt",
+        token=token,
+        progress=asyncio.Event(),
+        cancel=asyncio.Event(),
+        heartbeat_timeout_s=0,
+        last_progress=0,
+        ack_future=asyncio.get_running_loop().create_future(),
+    )
+    channel._active[entry.corr] = entry  # noqa: SLF001
+    ack = _env(
+        channel.session,
+        channel.executor,
+        entry.corr,
+        completion_ack=pb.CompletionAck(token=token, status=1, revision=2),
+    )
+    handle = channel._handle_completion_ack  # noqa: SLF001
+
+    def respond(_: bytes) -> None:
+        if writer.write.call_count == sends:
+            handle(ack)
+            if sends == 2:
+                handle(pb.Envelope.FromString(ack.SerializeToString()))
+
+    writer.write.side_effect = respond
+    monkeypatch.setattr(executor_mod, "_ACK_TIMEOUT_S", 0)
+    await channel._send_and_ack(  # noqa: SLF001
+        entry,
+        {"activity_completion": pb.ActivityCompletion(token=token)},
+    )
+    assert writer.write.call_count == sends
+    assert entry.ack_future.result() == ack
+    assert not channel._active  # noqa: SLF001
+    if sends == 1:
+        with pytest.raises(ValueError, match="ack"):
+            handle(ack)
+    for field in ("status", "revision"):
+        changed = pb.Envelope.FromString(ack.SerializeToString())
+        setattr(changed.completion_ack, field, 3)
+        with pytest.raises(ValueError, match="ack"):
+            handle(changed)
+    changed = pb.Envelope.FromString(ack.SerializeToString())
+    changed.completion_ack.token.epoch += 1
+    with pytest.raises(ValueError, match="ack"):
+        handle(changed)
+    loop = asyncio.get_running_loop()
+    later = loop.time() + 31
+    with monkeypatch.context() as clock:
+        clock.setattr(loop, "time", lambda: later)
+        with pytest.raises(ValueError, match="ack"):
+            handle(ack)

@@ -3,6 +3,8 @@
 """Run Python handlers over the worker protocol."""
 
 import asyncio
+import collections
+import hashlib
 import json
 import os
 import socket
@@ -40,6 +42,9 @@ _DEFAULT_HEARTBEAT_S = 0.25
 _MIN_HEARTBEAT_S = 0.01
 _CANCEL_GRACE_MIN_S = 0.5
 _CANCEL_GRACE_MAX_S = 2.0
+_ACK_ATTEMPTS = 3
+_ACK_TIMEOUT_S = 10
+_ACK_WINDOW_S = _ACK_ATTEMPTS * _ACK_TIMEOUT_S
 
 
 def _set_event() -> asyncio.Event:
@@ -220,6 +225,7 @@ class _ActiveTask:
     heartbeat_timeout_s: float
     last_progress: float
     ack_future: asyncio.Future[p.Envelope]
+    retried: bool = False
     task: asyncio.Task[ExecutorMessage] | None = None
     timed_out: bool = False
     cancel_deadline: float | None = None
@@ -235,6 +241,9 @@ class _Channel:
     sequence: int = 0
     _write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _active: dict[str, _ActiveTask] = field(default_factory=dict)
+    _retried_acks: collections.deque[tuple[float, bytes]] = field(
+        default_factory=lambda: collections.deque(maxlen=64),
+    )
     _workers: set[asyncio.Task[None]] = field(default_factory=set)
     _pending_permits: _Permits = field(default_factory=dict)
     _permit_tokens: dict[str, p.Token] = field(default_factory=dict)
@@ -484,13 +493,19 @@ class _Channel:
         entry: _ActiveTask,
         result: ExecutorMessage,
     ) -> None:
-        for _ in range(3):
+        for _ in range(_ACK_ATTEMPTS):
             await self.send(entry.corr, **result)
             try:
-                ack = await asyncio.wait_for(asyncio.shield(entry.ack_future), 10)
+                ack = await asyncio.wait_for(
+                    asyncio.shield(entry.ack_future),
+                    _ACK_TIMEOUT_S,
+                )
                 break
             except TimeoutError:
-                continue
+                if entry.ack_future.done():
+                    ack = entry.ack_future.result()
+                    break
+                entry.retried = True
         else:
             error_message = "ack"
             raise TimeoutError(error_message)
@@ -533,6 +548,16 @@ class _Channel:
 
     def _handle_completion_ack(self, msg: p.Envelope) -> None:
         entry = self._active.get(msg.correlation_id)
+        # The original ACK and the reply to a retry can arrive back to back.
+        # Retain only fixed-size fingerprints of validated ACKs for retried sends.
+        if entry is None:
+            now = asyncio.get_running_loop().time()
+            digest = hashlib.sha256(msg.SerializeToString()).digest()
+            if any(
+                expires > now and accepted == digest
+                for expires, accepted in self._retried_acks
+            ):
+                return
         if (
             entry is None
             or not msg.completion_ack.status
@@ -540,6 +565,11 @@ class _Channel:
         ):
             error_message = "ack"
             raise ValueError(error_message)
+        if entry.retried:
+            expires = asyncio.get_running_loop().time() + _ACK_WINDOW_S
+            self._retried_acks.append(
+                (expires, hashlib.sha256(msg.SerializeToString()).digest()),
+            )
         # Release the slot synchronously before reading the next frame
         # so an immediately re-dispatched task never races with cleanup.
         self._release_active(msg.correlation_id)
