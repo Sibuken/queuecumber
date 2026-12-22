@@ -33,6 +33,7 @@ async def test_basic_replay() -> None:
 
 
 def test_worker_catalog_defers_application_drivers() -> None:
+    root = Path(__file__).resolve().parents[2]
     subprocess.run(
         [
             sys.executable,
@@ -43,6 +44,8 @@ def test_worker_catalog_defers_application_drivers() -> None:
                 ".intersection(sys.modules)"
             ),
         ],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root / "python")},
         check=True,
         timeout=10,
     )
