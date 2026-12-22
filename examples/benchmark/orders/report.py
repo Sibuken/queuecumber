@@ -39,7 +39,7 @@ def aggregate(rows: list[dict], workers: int | None = None) -> dict:
     counts = Counter(r["worker_pid"] for r in orders)
     result = {
         "orders_by_process": sorted(counts.values(), reverse=True)
-        if rows[0]["engine"] == "queuecumber"
+        if rows[0]["engine"] != "prefect"
         else [],
         "engine": rows[0]["engine"],
         "batch": rows[0]["batch"],
@@ -94,6 +94,8 @@ def compare(folder: Path) -> dict:
     engines = ["queuecumber"] if only else ["queuecumber", "prefect"]
     if cfg.get("prefect_only"):
         engines = ["prefect"]
+    elif cfg.get("procrastinate_only"):
+        engines = ["procrastinate"]
     for batch in (1, cfg["batch"]):
         for engine in engines:
             rows = []

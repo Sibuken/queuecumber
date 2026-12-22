@@ -19,6 +19,15 @@ services:
     image: ${COMPOSE_PROJECT_NAME}-worker
     command: ["python", "-m", "examples.benchmark.orders.carrier"]
     ports: ["127.0.0.1::8080"]
+  queued:
+    <<: *app
+    init: true
+    environment:
+      <<: *env
+      QUEUECUMBER_DSN: postgresql://qc:local-demo@journal/qc
+    depends_on:
+      journal: {condition: service_healthy}
+    profiles: [procrastinate]
   prefect-server:
     <<: *app
     environment:

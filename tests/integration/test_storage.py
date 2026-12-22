@@ -41,6 +41,7 @@ _JOURNAL_MIGRATIONS = [
     (5, "parent_completion"),
     (6, "retention_backlog"),
     (7, "retention_categories"),
+    (8, "fifo_claim"),
 ]
 
 
@@ -164,6 +165,53 @@ async def test_ac103(db: psycopg.Connection) -> None:
     assert db.execute("select count(*) from business").fetchone() == (1,)
     await engine.dispose()
     call(db, "cancel", run=h.run_id)
+
+
+async def test_ac103_start_many(db: psycopg.Connection) -> None:
+    engine = create_async_engine(
+        os.environ["QUEUECUMBER_LISTEN_DSN"].replace(
+            "postgresql:",
+            "postgresql+psycopg:",
+        ),
+    )
+    client = Client(app, "cloud", "batch-client", engine)
+    requests = [SnapshotRequest("vol-2"), SnapshotRequest("vol-1")]
+    keys = ["two", "one"]
+    try:
+        async with AsyncSession(engine) as tx:
+            await client.start_many(
+                prepare_snapshot,
+                requests,
+                session=tx,
+                idempotency_keys=keys,
+            )
+            assert db.execute(
+                "select count(*) from runs where tenant='batch-client'",
+            ).fetchone() == (0,)
+            await tx.rollback()
+        handles = await client.start_many(
+            prepare_snapshot,
+            requests,
+            idempotency_keys=keys,
+        )
+        assert handles[0].run_id != handles[1].run_id
+        for req, key, handle in zip(requests, keys, handles, strict=True):
+            retry = await client.start(prepare_snapshot, req, idempotency_key=key)
+            assert retry.run_id == handle.run_id
+        with pytest.raises(Exception, match="key conflict"):
+            await client.start_many(
+                prepare_snapshot,
+                requests,
+                idempotency_keys=["new", "two"],
+            )
+        assert db.execute(
+            "select count(*) from commands join runs using(run_id) "
+            "where runs.tenant='batch-client'",
+        ).fetchone() == (2,)
+        for handle in handles:
+            call(db, "cancel", run=handle.run_id)
+    finally:
+        await engine.dispose()
 
 
 def test_ac104(db: psycopg.Connection) -> None:

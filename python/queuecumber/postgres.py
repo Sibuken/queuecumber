@@ -26,6 +26,11 @@ _MAX_BACKOFF_SECONDS = 2.0
 _RECONNECT_COOLDOWN_SECONDS = 5.0
 
 _APPLY = text("select queuecumber.apply(:op, cast(:request as jsonb))")
+_START_MANY = text("""
+    select jsonb_agg(queuecumber.apply('start', item) order by position)
+    from jsonb_array_elements(cast(:request as jsonb)->'items')
+         with ordinality as batch(item,position)
+""")
 _WORKFLOW = text("""
     select workflow from queuecumber.runs
     where run_id=:run and namespace=:ns and tenant=:tenant
@@ -252,14 +257,15 @@ class Postgres:
         session: object | None = None,
     ) -> Any:  # noqa: ANN401 - PostgreSQL returns command-specific JSON.
         """Apply a journal command in the supplied or a new transaction."""
+        statement = _START_MANY if operation == "start_many" else _APPLY
         params = {"op": operation, "request": encode(request).decode()}
         if session is not None:
             if not isinstance(session, AsyncSession):
                 msg = "PostgreSQL requires an AsyncSession"
                 raise TypeError(msg)
-            return (await session.execute(_APPLY, params)).scalar_one()
+            return (await session.execute(statement, params)).scalar_one()
         async with self.engine.begin() as conn:
-            return (await conn.execute(_APPLY, params)).scalar_one()
+            return (await conn.execute(statement, params)).scalar_one()
 
     async def workflow(self, key: RunKey) -> str:
         """Look up the registered workflow for a scoped run."""

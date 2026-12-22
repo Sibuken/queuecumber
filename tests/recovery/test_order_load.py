@@ -241,3 +241,17 @@ async def test_ac706_pool_lifetime(monkeypatch: pytest.MonkeyPatch) -> None:
     async with order_database() as control:
         assert control is not None
         assert isinstance(control.pool, NullPool)
+
+
+def test_procrastinate_reconciles_integer_ids_and_terminal_events() -> None:
+    row = trial()
+    row["engine"] = "procrastinate"
+    row["requests"][0]["run_id"] = "17"
+    row["runs"][0].update(run_id="17", state="succeeded")
+    assert observations([row])["completed"] == 1
+    row["runs"][0]["run_id"] = "18"
+    with pytest.raises(ValueError, match="IDs"):
+        observations([row])
+    row["runs"][0].update(run_id="17", started=None)
+    with pytest.raises(ValueError, match="terminal"):
+        observations([row])

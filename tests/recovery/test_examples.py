@@ -3,6 +3,8 @@
 """Public examples must work with just the SDK and the worker catalog."""
 
 import os
+import subprocess
+import sys
 from collections import Counter
 from itertools import combinations
 from pathlib import Path
@@ -28,6 +30,22 @@ from queuecumber._runtime.registry import load_app
 
 async def test_basic_replay() -> None:
     assert await activate(label, "BOX-17", [], "demo") == {"success": "READY / BOX-17"}
+
+
+def test_worker_catalog_defers_application_drivers() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, examples.catalog; "
+                "assert not {'sqlalchemy', 'psycopg', 'prefect', 'procrastinate'} "
+                ".intersection(sys.modules)"
+            ),
+        ],
+        check=True,
+        timeout=10,
+    )
 
 
 def test_examples_catalog() -> None:

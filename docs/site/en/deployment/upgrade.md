@@ -2,7 +2,9 @@
 
 A release can change the Python SDK, Rust worker and PostgreSQL journal independently. Treat the application build ID as a separate value. A successful package install tells you nothing about replaying open orders.
 
-**Upgrading from 0.4.0 to 0.4.1 requires a fresh journal.** The V1 migration changed after the 0.4.0 tag. Refinery checks its checksum. Drain the previous deployment and keep its journal with its original binary. A fresh journal has no record of previous idempotency keys.
+**From 0.4.1 to 0.5.0**, back up the journal and test the upgrade on a restored copy. Run `queuecumber db migrate` with the new binary and your application registry. Revisions 5 through 8 extend the existing journal. Check the [migration history](../backend/migrations.md) and review [automatic worker sizing](scaling.md) before switching workers.
+
+**Upgrading from 0.4.0 to 0.5.0 requires a fresh journal.** The V1 migration changed after the 0.4.0 tag. Refinery checks its checksum. Drain the previous deployment and keep its journal with its original binary. A fresh journal has no record of previous idempotency keys.
 
 ## Record the running combination
 

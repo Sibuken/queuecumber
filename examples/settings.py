@@ -151,6 +151,9 @@ class OrderBenchmarkSettings:
     """Select the active order orchestrators."""
 
     order_pool_size: int | None = field(default_factory=_order_pool_size)
+    procrastinate_only: bool = field(
+        default_factory=lambda: _env_bool("DEMO_PROCRASTINATE_ONLY", default=False),
+    )
     queuecumber_only: bool = field(
         default_factory=lambda: _env_bool("DEMO_QUEUECUMBER_ONLY", default=False),
     )

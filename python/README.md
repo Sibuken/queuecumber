@@ -9,16 +9,14 @@ The platform wheel includes the Python SDK, executors, the compiled `queuecumber
 Use CPython 3.14 or 3.15 in an activated virtual environment on Linux (glibc 2.28 or newer, x86-64 or ARM64) or macOS (Apple Silicon). Keep the environment's `bin` directory first on `PATH` so the worker can launch its Python executors.
 
 ```sh
-python -m pip install --only-binary=:all: 'queuecumber>=0.4.1'
+python -m pip install --only-binary=:all: 'queuecumber>=0.5.0'
 queuecumber --version
 ```
-
-Python 3.15 requires a release newer than 0.4.1.
 
 For the PostgreSQL client, manual start callbacks and outbox, install the PostgreSQL extra. It supports SQLAlchemy 2.0 from 2.0.44 and the 2.1 series, with asyncio and psycopg.
 
 ```sh
-python -m pip install --only-binary=:all: 'queuecumber[postgres]>=0.4.1'
+python -m pip install --only-binary=:all: 'queuecumber[postgres]>=0.5.0'
 ```
 
 ### Install without internet access
@@ -26,18 +24,18 @@ python -m pip install --only-binary=:all: 'queuecumber[postgres]>=0.4.1'
 On a connected machine with the same OS, architecture, C library and Python version, download the wheels for Queuecumber and all dependencies.
 
 ```sh
-python -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.4.1'
+python -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.5.0'
 ```
 
 Transfer `wheelhouse/` to the target and install from that directory.
 
 ```sh
-python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.4.1'
+python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.5.0'
 python -m pip check
 queuecumber --version
 ```
 
-**Queuecumber is in Alpha.** The 0.4.0 wheel and earlier releases shipped the SDK separately. Review the [upgrade guide](https://sibuken.github.io/queuecumber/en/deployment/upgrade.html) and [journal migrations](https://sibuken.github.io/queuecumber/en/backend/migrations.html) before switching workers.
+**Queuecumber is in Beta.** The 0.4.0 wheel and earlier releases shipped the SDK separately. Review the [upgrade guide](https://sibuken.github.io/queuecumber/en/deployment/upgrade.html) and [journal migrations](https://sibuken.github.io/queuecumber/en/backend/migrations.html) before switching workers.
 
 ## Define a workflow
 

@@ -4,14 +4,12 @@
 
 import asyncio
 import collections
-import ctypes
 import gc
 import hashlib
 import json
 import os
 import socket
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from functools import partial
@@ -57,6 +55,8 @@ class _PoolResources(dict[str, object]):
 def _load_malloc_trim() -> Callable[[int], int] | None:
     if os.environ.get("QUEUECUMBER_MALLOC_TRIM") != "1":
         return None
+    import ctypes  # noqa: PLC0415
+
     try:
         libc = ctypes.CDLL("libc.so.6")
         trim = libc.malloc_trim
@@ -842,6 +842,8 @@ async def main(
         else _DEFAULT_HEARTBEAT_S
     )
     if "blocking_io" in pools or "isolated" in pools:
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
         asyncio.get_running_loop().set_default_executor(
             ThreadPoolExecutor(max_workers=slot_count),
         )

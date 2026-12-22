@@ -1,4 +1,4 @@
-use crate::{metrics::Histogram, pool::Pool, tls::Tls};
+use crate::{metrics::Histogram, owner_batch::Batch, pool::Pool, tls::Tls};
 use async_trait::async_trait;
 use queuecumber_core::journal::*;
 use serde::{Serialize, de::DeserializeOwned};
@@ -47,6 +47,8 @@ pub struct Postgres {
     scheduler: Pool,
     renewals: Pool,
     tasks: Pool,
+    renew_batch: Batch,
+    cancel_batch: Batch,
     listener: String,
     fault: fn(&str) -> bool,
 }
@@ -84,6 +86,8 @@ impl Postgres {
             scheduler: Pool::new(dsn.clone(), 1),
             renewals: Pool::new(dsn.clone(), 1),
             tasks: Pool::new(dsn, size - 2),
+            renew_batch: Batch::default(),
+            cancel_batch: Batch::default(),
             logs: Pool::new(listener.clone().into(), 1),
             listener,
             fault,
@@ -131,15 +135,22 @@ impl Postgres {
         request: &(dyn ToSql + Sync),
     ) -> Result<T> {
         let (pool, name) = self.route(op);
+        // Keep per-attempt fencing and database-time checks in apply. Only
+        // combine the round trips, never infer success from the batch size.
+        let statement = match op {
+            Command::Renew | Command::CancelRequested => {
+                "select jsonb_agg(case when item='null'::jsonb then 'false'::jsonb
+                    else queuecumber.apply($1,item) end order by pos)
+                 from jsonb_array_elements($2) with ordinality as batch(item,pos)"
+            }
+            _ => "select queuecumber.apply($1,$2)",
+        };
         // Keep unnamed statements compatible with PgBouncer transaction mode.
         for attempt in 0..4 {
             let c = pool.get().await?;
             let timer = self.sql[name].timer();
             let response = c
-                .query_typed(
-                    "select queuecumber.apply($1,$2)",
-                    &[(&name, Type::TEXT), (request, Type::JSONB)],
-                )
+                .query_typed(statement, &[(&name, Type::TEXT), (request, Type::JSONB)])
                 .await;
             drop(timer);
             match response {
@@ -270,10 +281,18 @@ impl Journal for Postgres {
         self.apply(Command::Finish, &Json(msg)).await
     }
     async fn renew(&self, owner: &Owner) -> Result<bool> {
-        self.apply(Command::Renew, &Json(owner)).await
+        self.renew_batch
+            .check(owner, Duration::from_millis(10), async |items| {
+                self.apply(Command::Renew, &Json(items)).await
+            })
+            .await
     }
     async fn cancel_requested(&self, owner: &Owner) -> Result<bool> {
-        self.apply(Command::CancelRequested, &Json(owner)).await
+        self.cancel_batch
+            .check(owner, Duration::from_millis(3), async |items| {
+                self.apply(Command::CancelRequested, &Json(items)).await
+            })
+            .await
     }
     async fn permit(
         &self,

@@ -60,13 +60,18 @@ def observations(rows: list[dict]) -> dict:
     duration = []
     for row in rows:
         runs = row["runs"]
-        expected = "COMPLETED" if row["engine"] == "prefect" else "SUCCEEDED"
-        requested = {UUID(req["run_id"]) for req in row["requests"]}
+        expected = {
+            "prefect": "COMPLETED",
+            "queuecumber": "SUCCEEDED",
+            "procrastinate": "succeeded",
+        }[row["engine"]]
+        parse_id = int if row["engine"] == "procrastinate" else UUID
+        requested = {parse_id(req["run_id"]) for req in row["requests"]}
         if (
             not runs
             or len(runs) != len(requested)
             or len(requested) != len(row["requests"])
-            or requested != {UUID(r["run_id"]) for r in runs}
+            or requested != {parse_id(r["run_id"]) for r in runs}
         ):
             msg = "Terminal workflow IDs do not match submissions"
             raise ValueError(msg)

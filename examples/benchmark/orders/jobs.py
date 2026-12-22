@@ -13,13 +13,12 @@ from http.client import HTTPConnection, HTTPSConnection
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
-from sqlalchemy.pool import NullPool
-
 from examples.settings import CarrierSettings, OrderBenchmarkSettings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 
 @dataclass(frozen=True)
@@ -63,6 +62,9 @@ async def order_database() -> AsyncGenerator[AsyncEngine | None]:
         # Other examples import the same catalog without running the carrier.
         yield None
         return
+    from sqlalchemy.ext.asyncio import create_async_engine  # noqa: PLC0415
+    from sqlalchemy.pool import NullPool  # noqa: PLC0415
+
     dsn = CarrierSettings().dsn.get_secret_value()
     url = dsn.replace("postgresql://", "postgresql+psycopg://")
     engine = (

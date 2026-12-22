@@ -127,6 +127,10 @@ bench-orders:
 bench-orders-scale:
 	for processes in 1 2 4 8; do $(MAKE) bench-orders BENCH_ARGS="$(BENCH_ARGS) --processes $$processes" || exit 1; done
 
+.PHONY: bench-claim-burst
+bench-claim-burst:
+	PYTHONPATH=python:. .venv/bin/python -m bench.claim_burst
+
 .PHONY: bench-postgres
 bench-postgres:
 	PYTHONPATH=python:. .venv/bin/python -m bench.postgres

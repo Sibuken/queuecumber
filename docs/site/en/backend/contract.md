@@ -52,11 +52,12 @@ The returned ID and status come from the test double. The workflow body never ru
 | `child_summary(key)` | Count child runs by status. |
 | `failed_children(key)` | Return failed and timed-out child IDs so the client can check rerun permissions. |
 
-The `queuecumber.backend.ClientCommand` type lists every operation accepted by `execute`. Scope all seven commands to the supplied namespace and tenant. Only `start` currently accepts a caller-owned session.
+The `queuecumber.backend.ClientCommand` type lists every operation accepted by `execute`. Scope every command to the supplied namespace and tenant. Both `start` and `start_many` accept a caller-owned session.
 
 | Command | Return value | Required behavior |
 | --- | --- | --- |
 | `start` | Run ID | Preserve the first ID across identical retries. Reject conflicts under an active key. |
+| `start_many` | List of run IDs | Apply all `items` in one transaction. Preserve input order and check each start key. |
 | `signal` | Sequence number | Deduplicate the signal ID and validate its schema. |
 | `cancel` | Boolean | Request cancellation within the run's scope. |
 | `resume` | Boolean | Check the compensation step, decision ID and expected revision. |

@@ -14,7 +14,7 @@ from .codec import schema_id, typed
 from .scheduling import ScheduleOptions, schedule_definition
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
     from contextlib import AbstractAsyncContextManager
 
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -346,3 +346,54 @@ class Client(Submission):
         )
         run = await self.backend.execute("start", j, session=session)
         return RunHandle(self, run, workflow.output)
+
+    async def start_many(
+        self,
+        workflow: Handler[InputT, T],
+        requests: Sequence[InputT],
+        *,
+        idempotency_keys: Sequence[str] | None = None,
+        session: object | None = None,
+    ) -> list[RunHandle[T]]:
+        """Submit independent runs atomically and return handles in input order.
+
+        Supply one stable key per input for safe retries. With a caller-owned
+        transaction the handles remain provisional until the surrounding commit.
+        """
+        if isinstance(requests, (str, bytes, bytearray)) or isinstance(
+            idempotency_keys,
+            (str, bytes, bytearray),
+        ):
+            msg = "Pass a sequence of requests and a sequence of keys"
+            raise TypeError(msg)
+        if idempotency_keys is not None and (
+            len(idempotency_keys) != len(requests)
+            or any(not isinstance(key, str) or not key for key in idempotency_keys)
+        ):
+            msg = "Expected one nonempty idempotency key per request"
+            raise ValueError(msg)
+        if not requests:
+            return []
+        items = [
+            self.start_request(
+                workflow,
+                request,
+                idempotency_key=idempotency_keys[i]
+                if idempotency_keys is not None
+                else None,
+            )
+            for i, request in enumerate(requests)
+        ]
+        runs = await self.backend.execute(
+            "start_many",
+            {"namespace": self.namespace, "tenant": self.tenant, "items": items},
+            session=session,
+        )
+        if (
+            not isinstance(runs, list)
+            or len(runs) != len(items)
+            or not all(isinstance(run, str) and run for run in runs)
+        ):
+            msg = "Incomplete start_many response"
+            raise RuntimeError(msg)
+        return [RunHandle(self, run, workflow.output) for run in runs]

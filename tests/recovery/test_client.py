@@ -48,6 +48,8 @@ class RecordingBackend:
     ) -> object:
         """Record a backend command and its transaction."""
         self.commands.append((operation, request, session))
+        if operation == "start_many":
+            return [item["key"] for item in request["items"]]
         return {"start": "one", "rerun": "two", "signal": 1}.get(operation, True)
 
     async def workflow(self, key: RunKey) -> str:
@@ -87,6 +89,12 @@ async def test_backend_dispatch_and_scope() -> None:
     backend = RecordingBackend()
     client = Client(app, "cloud", "shop", backend=backend)
     handle = await client.start(label, "BOX-17", idempotency_key="order")
+    handles = await client.start_many(
+        label,
+        ["BOX-1", "BOX-2"],
+        idempotency_keys=["b", "a"],
+    )
+    assert [h.run_id for h in handles] == ["b", "a"]
     assert await handle.status() == "SUCCEEDED"
     assert await handle.result() == "BOX-17"
     assert await client.summary(handle.run_id) == {"FAILED": 1}
@@ -106,6 +114,7 @@ async def test_backend_dispatch_and_scope() -> None:
     assert set(backend.reads[:-1]) == {RunKey("cloud", "shop", "one")}
     assert [op for op, _, _ in backend.commands] == [
         "start",
+        "start_many",
         "signal",
         "cancel",
         "resume",
@@ -410,3 +419,19 @@ async def test_wait_mode_uses_actual_wakeup(
     handle._wait_modes = modes  # noqa: SLF001
     assert await handle.result(timeout=1) == "BOX-23"
     assert modes == {expected}
+
+
+async def test_batch_is_validated_before_dispatch() -> None:
+    backend = RecordingBackend()
+    client = Client(app, "cloud", "shop", backend=backend)
+    with pytest.raises(TypeError, match="sequence"):
+        await client.start_many(label, "BOX")
+    with pytest.raises(TypeError, match="sequence"):
+        await client.start_many(label, ["box"], idempotency_keys="x")
+    assert await client.start_many(label, []) == []
+    with pytest.raises(ValueError, match="idempotency key"):
+        await client.start_many(label, ["box"], idempotency_keys=[])
+    denied = Client(app, "cloud", "shop", backend=backend, authorize=lambda *_: False)
+    with pytest.raises(PermissionError):
+        await denied.start_many(label, ["box"])
+    assert backend.commands == []

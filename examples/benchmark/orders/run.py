@@ -59,7 +59,24 @@ async def wait_for_runs(
     ids: list[str],
 ) -> list[dict]:
     """Poll until all submitted runs have completed."""
-    if engine == "prefect":
+    if engine == "procrastinate":
+        sql = (
+            "select status::text, count(*) from procrastinate_jobs "
+            "where id=any(%s::bigint[]) group by 1"
+        )
+        success = "succeeded"
+        detail = """
+          select j.id::text as run_id, j.status::text as state,
+            extract(epoch from min(e.at) filter(where e.type='deferred'))::float8
+              as submitted,
+            extract(epoch from min(e.at) filter(where e.type='started'))::float8
+              as started,
+            extract(epoch from max(e.at) filter(where e.type='succeeded'))::float8
+              as finished
+          from procrastinate_jobs j join procrastinate_events e on e.job_id=j.id
+          where j.id=any(%s::bigint[]) group by j.id order by j.id
+        """
+    elif engine == "prefect":
         sql = (
             "select state_type::text, count(*) from flow_run where "
             "id=any(%s::uuid[]) group by 1"
@@ -93,6 +110,9 @@ async def wait_for_runs(
                     db.cursor(row_factory=dict_row).execute(detail, (ids,)).fetchall()
                 )
             if set(states) & {
+                "failed",
+                "cancelled",
+                "aborted",
                 "CRASHED",
                 "FAILED",
                 "CANCELLED",
@@ -147,7 +167,7 @@ async def burst(
 
     logger.info("%s: %s orders, batch size %s", name, count, batch)
     business = dsn(compose, "orders")
-    orchestrator = dsn(compose, "journal" if engine == "queuecumber" else "prefect-db")
+    orchestrator = dsn(compose, "prefect-db" if engine == "prefect" else "journal")
     with (
         psycopg.connect(business, autocommit=True) as db,
         psycopg.connect(orchestrator, autocommit=True) as backend,
@@ -237,13 +257,30 @@ def _worker_config(compose: list[str], args: argparse.Namespace, config: dict) -
         config["slots"] = slots[0][0]
 
 
-async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> None:
-    """Run the selected scenario and collect its results."""
+def _configuration(compose: list[str], args: argparse.Namespace) -> dict:
     config = vars(args).copy()
     config["targets"] = TARGETS
     if args.workers:
         config["pool_targets"] = pool_study.TARGETS
-    if not args.prefect_only:
+    if args.procrastinate_only:
+        config["worker"] = output(
+            *compose,
+            "exec",
+            "-T",
+            "queued",
+            "python",
+            "-c",
+            "import importlib.metadata as m;print(m.version('procrastinate'))",
+        )
+        config["worker_python"] = output(
+            *compose,
+            "exec",
+            "-T",
+            "queued",
+            "python",
+            "--version",
+        )
+    elif not args.prefect_only:
         _worker_config(compose, args, config)
     config["docker"] = output(
         "docker",
@@ -264,6 +301,12 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
     with psycopg.connect(dsn(compose, "orders")) as db:
         db.execute(SCHEMA)
         config["postgres"] = db.info.parameter_status("server_version")
+    return config
+
+
+async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> None:
+    """Run the selected scenario and collect its results."""
+    config = _configuration(compose, args)
     summary = folder / "summary.json"
     summary.write_text(json.dumps({"status": "incomplete", "config": config}, indent=2))
     results = []
@@ -274,6 +317,8 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
             active = ["queuecumber"]
         elif args.prefect_only:
             active = ["prefect"]
+        elif args.procrastinate_only:
+            active = ["procrastinate"]
         for engine in active:
             warmup = Scenario(
                 engine,
@@ -339,6 +384,21 @@ def _validate_workers(
             )
 
 
+def _validate_engines(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+) -> None:
+    if args.procrastinate_only or args.prefect_only:
+        if args.workers or args.compare_to or args.pool_study or args.queuecumber_only:
+            parser.error("Choose a single backend for a process comparison")
+        if args.procrastinate_only and args.prefect_only:
+            parser.error("Choose one backend")
+        if args.prefect_only and args.slots_per_process != 1:
+            parser.error("A Process flow run uses one process")
+    else:
+        args.queuecumber_only |= args.processes is not None or args.workers is not None
+
+
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -353,6 +413,11 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument(
         "--revision",
         help="Build services from this trusted local Git revision",
+    )
+    parser.add_argument(
+        "--procrastinate-only",
+        action="store_true",
+        help="Run Procrastinate with one or more worker processes",
     )
     parser.add_argument(
         "--prefect-only",
@@ -375,14 +440,14 @@ def _arguments() -> argparse.Namespace:
         "--processes",
         type=int,
         choices=(1, 2, 4, 8),
-        help="Run Queuecumber alone with this many async_io processes in one worker",
+        help="Number of Queuecumber or Procrastinate processes or Prefect flow limit",
     )
     parser.add_argument(
         "--slots-per-process",
         type=int,
         choices=range(1, 17),
         default=1,
-        help="Async slots per Python process for Queuecumber-only measurements",
+        help="Async slots per Queuecumber or Procrastinate process",
     )
     parser.add_argument(
         "--queuecumber-only",
@@ -395,9 +460,7 @@ def _arguments() -> argparse.Namespace:
     if args.slots_per_process > 1 and args.processes is None:
         args.processes = 2
     _validate_workers(args, parser)
-    args.queuecumber_only |= args.processes is not None or args.workers is not None
-    if args.queuecumber_only and args.prefect_only:
-        parser.error("Choose one backend or omit both filters")
+    _validate_engines(args, parser)
     if args.compare_to and (
         args.queuecumber_only
         or args.prefect_only
@@ -423,6 +486,79 @@ def _arguments() -> argparse.Namespace:
 
 def _commit(ref: str) -> str:
     return output("git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+
+
+def _wait_for_workers(compose: list[str], expected: int) -> None:
+    with psycopg.connect(dsn(compose, "journal"), autocommit=True) as db:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            row = db.execute("select count(*) from procrastinate_workers").fetchone()
+            if row and row[0] == expected:
+                return
+            time.sleep(0.25)
+    msg = f"Expected {expected} registered Procrastinate workers"
+    raise TimeoutError(msg)
+
+
+def _overrides(compose: list[str], folder: Path, args: argparse.Namespace) -> None:
+    if args.procrastinate_only:
+        compose.extend(["--profile", "procrastinate"])
+        command = (
+            f"python -m examples.benchmark.orders.queued {args.slots_per_process} & "
+        )
+        override = folder / "procrastinate.json"
+        services = {
+            "intake": {"environment": {"DEMO_PROCRASTINATE_ONLY": "true"}},
+            "queued": {
+                "command": ["bash", "-ec", command * (args.processes or 2) + "wait -n"],
+            },
+        }
+        override.write_text(json.dumps({"services": services}))
+        compose.extend(["-f", str(override.resolve())])
+    elif args.prefect_only and args.processes:
+        override = folder / "prefect.json"
+        prefect = [
+            "prefect",
+            "worker",
+            "start",
+            "--pool",
+            "quotes",
+            "--type",
+            "process",
+            "--limit",
+            str(args.processes),
+            "--with-healthcheck",
+        ]
+        override.write_text(json.dumps({"services": {"process": {"command": prefect}}}))
+        compose.extend(["-f", str(override.resolve())])
+    elif args.queuecumber_only:
+        async_io = (
+            {"processes": args.processes, "slots": args.slots_per_process}
+            if args.processes
+            else 2
+        )
+        pools = {"workflow": 1, "async_io": async_io, "isolated": 1}
+        worker_env = {"QUEUECUMBER_POOLS": json.dumps(pools)}
+        if args.workers:
+            worker_env.update(
+                QUEUECUMBER_HTTP="0.0.0.0:8080",
+                DEMO_ORDER_POOL_SIZE=str(args.order_pool_size),
+            )
+        override = folder / "pools.json"
+        override.write_text(
+            json.dumps(
+                {
+                    "services": {
+                        "intake": {"environment": {"DEMO_QUEUECUMBER_ONLY": "true"}},
+                        "worker": {
+                            "environment": worker_env,
+                            "ports": ["127.0.0.1::8080"] if args.workers else [],
+                        },
+                    },
+                },
+            ),
+        )
+        compose.extend(["-f", str(override.resolve())])
 
 
 def _launch(args: argparse.Namespace) -> Path:
@@ -454,34 +590,7 @@ def _launch(args: argparse.Namespace) -> Path:
         "--profile",
         "benchmark",
     ]
-    if args.queuecumber_only:
-        async_io = (
-            {"processes": args.processes, "slots": args.slots_per_process}
-            if args.processes
-            else 2
-        )
-        pools = {"workflow": 1, "async_io": async_io, "isolated": 1}
-        worker_env = {"QUEUECUMBER_POOLS": json.dumps(pools)}
-        if args.workers:
-            worker_env.update(
-                QUEUECUMBER_HTTP="0.0.0.0:8080",
-                DEMO_ORDER_POOL_SIZE=str(args.order_pool_size),
-            )
-        override = folder / "pools.json"
-        override.write_text(
-            json.dumps(
-                {
-                    "services": {
-                        "intake": {"environment": {"DEMO_QUEUECUMBER_ONLY": "true"}},
-                        "worker": {
-                            "environment": worker_env,
-                            "ports": ["127.0.0.1::8080"] if args.workers else [],
-                        },
-                    },
-                },
-            ),
-        )
-        compose.extend(["-f", str(override.resolve())])
+    _overrides(compose, folder, args)
     with (folder / "compose.log").open("w") as log:
 
         def dc(*options: str, check: bool = True) -> None:
@@ -506,6 +615,21 @@ def _launch(args: argparse.Namespace) -> Path:
                     "worker",
                     "carrier",
                 )
+                dc(*up, "--no-deps", "intake")
+            elif args.procrastinate_only:
+                dc(*up, "orders", "journal", "carrier")
+                dc(
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "queued",
+                    "python",
+                    "-c",
+                    "from examples.benchmark.orders.queued import app\n"
+                    "with app.open(): app.schema_manager.apply_schema()",
+                )
+                dc(*up, "--no-deps", "queued")
+                _wait_for_workers(compose, args.processes or 2)
                 dc(*up, "--no-deps", "intake")
             elif args.prefect_only:
                 dc(*up, "orders", "process", "carrier")

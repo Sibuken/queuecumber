@@ -43,7 +43,21 @@ class Payload(BaseModel):
 @asynccontextmanager
 async def lifespan(api: FastAPI) -> AsyncGenerator[None]:
     """Open shared resources once per API process."""
-    only = OrderBenchmarkSettings().queuecumber_only
+    settings = OrderBenchmarkSettings()
+    if settings.procrastinate_only:
+        from examples.benchmark.orders import queued  # noqa: PLC0415
+
+        api.state.orders = business_engine()
+        api.state.prefect = None
+        api.state.sdk = None
+        api.state.queued = queued.fulfill
+        try:
+            async with queued.app.open_async():
+                yield
+        finally:
+            await api.state.orders.dispose()
+        return
+    only = settings.queuecumber_only
     if not only:
         deployment = await order_flow.ato_deployment(
             name="process",
@@ -68,7 +82,7 @@ api = FastAPI(lifespan=lifespan)
 
 @api.post("/orders/{engine}", status_code=202)
 async def accept(
-    engine: Literal["prefect", "queuecumber"],
+    engine: Literal["prefect", "queuecumber", "procrastinate"],
     payload: Payload,
     request: Request,
 ) -> dict[str, str | int]:
@@ -76,6 +90,10 @@ async def accept(
     state = request.app.state
     if engine == "prefect" and state.prefect is None:
         raise HTTPException(status_code=404, detail="Prefect disabled")
+    if engine == "procrastinate" and not hasattr(state, "queued"):
+        raise HTTPException(status_code=404, detail="Procrastinate disabled")
+    if engine == "queuecumber" and state.sdk is None:
+        raise HTTPException(status_code=404, detail="Queuecumber disabled")
     batch = ShipmentBatch([order.id for order in payload.orders], payload.delay_ms)
     async with state.orders.begin() as conn:
         await conn.execute(
@@ -92,6 +110,8 @@ async def accept(
             as_subflow=False,
         )
         run_id = str(run.id)
+    elif engine == "procrastinate":
+        run_id = str(await state.queued.defer_async(**asdict(batch)))
     else:
         handle = await state.sdk.start(fulfill, batch, idempotency_key=batch.ids[0])
         run_id = handle.run_id

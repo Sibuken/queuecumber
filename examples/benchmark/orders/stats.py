@@ -7,6 +7,7 @@ from math import ceil, isfinite
 
 SHARED = ("intake", "orders", "carrier")
 BACKENDS = {
+    "procrastinate": ("queued", "journal"),
     "queuecumber": ("worker", "journal"),
     "prefect": ("process", "prefect-server", "prefect-db"),
 }

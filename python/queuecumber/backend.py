@@ -7,6 +7,7 @@ from typing import Any, Literal, Protocol
 
 type ClientCommand = Literal[
     "start",
+    "start_many",
     "signal",
     "cancel",
     "resume",

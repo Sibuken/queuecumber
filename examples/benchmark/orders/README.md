@@ -21,6 +21,36 @@ make bench-orders BENCH_ARGS="--count 10 --batch 5 --concurrency 4 --repeats 1"
 
 The [driver](run.py) warms up each backend with two orders. It runs each of the four cases three times with 400 orders and at most 12 outstanding HTTP submissions. The default two-engine mode alternates the order of the engines. A new request can start as soon as another returns 202. Each case drains before the next case starts.
 
+## Compare process counts with Procrastinate
+
+Run each engine separately on the same host. Each command creates a new Compose project, starts only the selected backend and prints its report directory. Use the same order count, request size, concurrency, delay and number of trials in every comparison.
+
+```sh
+for n in 1 2 4 8; do
+    for engine in queuecumber procrastinate prefect; do
+        make bench-orders BENCH_ARGS="--${engine}-only --processes $n --count 40 --repeats 1" || exit 1
+    done
+done
+```
+
+This short run checks the whole path and includes just four ten-order requests per configuration. For repeated measurements, change the last two flags to `--count 100 --repeats 3`. Explicit process counts use 16 warmup orders. The default profile and release gates still use Queuecumber and Prefect.
+
+- Queuecumber uses one supervisor with N async executors plus its workflow and isolated pools. A workflow schedules one activity and resumes to record the result.
+- [Procrastinate](queued.py) uses N long-lived Python processes in one container. Each owns a PostgreSQL connector and its own business connection pool. Each submission defers one job. The benchmark reads the job ID and the deferred, started and succeeded events from its own database.
+- Prefect uses a deployment, a separate server and a Process worker with a concurrency limit of N. Each run starts a new process. N is a maximum, so a four-request burst can use at most four processes.
+
+All three use the same carrier and order processing code. Compare orders/s and time to commit for the business outcome. A Procrastinate job and a replayable Queuecumber workflow provide different recovery guarantees. These benchmarks do not submit multiple independent workflow runs using `Client.start_many`.
+
+To measure cancellation polls and renewals during slow HTTP calls, run this separate profile and inspect `sql` in the [verified report](report.py).
+
+```sh
+make bench-orders BENCH_ARGS="--workers 1 --processes 1 --slots-per-process 8 --delay-ms 5000 --count 16 --batch 8 --repeats 2"
+```
+
+To isolate PostgreSQL dispatch, run `make bench-claim-burst`. It polls an empty queue ten times, enqueues 5,000 commands, then grows the backlog to 13,000. It checks the oldest command and rolls back each claim. Read `claim-burst.json` in the printed directory for execution times and shared block accesses. The median budget of 1,024 block accesses applies separately to the polling and fresh connections.
+
+The [December queue comparison](queue-comparison.csv) includes one row per layout and request size. The `short` rows cover the process sweep. The `repeat` and `reverse` rows are separate runs of three trials on four processes, with the two Queuecumber builds tested in both orders. The `long` rows use the slow carrier profile. V8 identifies the working tree with the FIFO claim migration. The baseline uses the same benchmark driver over commit `2cffb50`. Each row includes the run directory name for local reconciliation.
+
 ## Check a candidate against a release
 
 Use two trusted local Git revisions. The driver archives the committed sources and builds each stack from its own snapshot. Local edits to the applications are excluded. The same driver measures the release, candidate and Prefect Process sequentially in three separate Compose projects, each with fresh databases. The Prefect services use the candidate's application code. The comparison needs no PyPI release.

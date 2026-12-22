@@ -4,8 +4,6 @@
 
 import asyncio
 
-import psycopg
-
 from examples.application import app
 from examples.settings import BusinessSettings
 from queuecumber import WorkflowContext
@@ -13,6 +11,8 @@ from queuecumber import WorkflowContext
 
 async def lengths(warehouse: str, grade: str) -> list[int]:
     """Read the requested lengths for a material grade."""
+    import psycopg  # noqa: PLC0415
+
     async with await psycopg.AsyncConnection.connect(
         BusinessSettings().dsn.get_secret_value(),
         connect_timeout=3,

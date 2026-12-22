@@ -1,13 +1,13 @@
 [project]
 name = "queuecumber"
-version = "0.4.1"
+version = "0.5.0"
 description = "Python SDK, CLI and worker for durable Queuecumber workflows on PostgreSQL"
 readme = "python/README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 keywords = ["postgresql", "workflow", "asyncio", "task-queue"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
     "Framework :: AsyncIO",
@@ -54,7 +54,7 @@ extend-exclude = [".agents", "reports", "ui", "target", "spec", "executor_pb2.py
 [tool.pyrefly]
 project-includes = ["python", "examples"]
 # Checked in the isolated FastAPI and Prefect environment by make test-examples.
-project-excludes = ["examples/benchmark/api.py", "examples/benchmark/orders/api.py", "examples/benchmark/orders/deployment.py", "examples/benchmark/orders/run.py", "examples/benchmark/orders/resources.py", "examples/benchmark/run.py", "examples/benchmark/temporal_ship.py", "examples/benchmark/temporal_worker.py", "examples/stack.py", "examples/fastapi_sqlalchemy/api.py", "examples/from_prefect/before.py", "examples/.venv/**"]
+project-excludes = ["examples/benchmark/api.py", "examples/benchmark/orders/api.py", "examples/benchmark/orders/deployment.py", "examples/benchmark/orders/queued.py", "examples/benchmark/orders/run.py", "examples/benchmark/orders/resources.py", "examples/benchmark/run.py", "examples/benchmark/temporal_ship.py", "examples/benchmark/temporal_worker.py", "examples/stack.py", "examples/fastapi_sqlalchemy/api.py", "examples/from_prefect/before.py", "examples/.venv/**"]
 search-path = ["python", "."]
 
 [build-system]

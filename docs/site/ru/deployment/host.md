@@ -1,6 +1,6 @@
 # Воркер на Linux под управлением systemd
 
-В wheel для Linux версии 0.4.1 входят CLI, воркер, Python SDK и миграции. Нужен CPython 3.14 на x86-64 или ARM64 с glibc 2.28 или новее. Проверьте систему командами `uname -m` и `getconf GNU_LIBC_VERSION`. Rust и Cargo нужны только для сборки из исходников.
+В wheel для Linux версии 0.5.0 входят CLI, воркер, Python SDK и миграции. Нужен CPython 3.14 или 3.15 на x86-64 или ARM64 с glibc 2.28 или новее. Проверьте систему командами `uname -m` и `getconf GNU_LIBC_VERSION`. Rust и Cargo нужны только для сборки из исходников.
 
 Разместите приложение в `/opt/queuecumber`. Для этого примера скопируйте туда [labels.py](https://github.com/Sibuken/queuecumber/blob/master/examples/labels.py). Примеры поставляются отдельно от wheel. Создайте окружение от имени обычного пользователя.
 
@@ -15,19 +15,19 @@ python3.14 -m venv .venv
 Для закрытого контура пропустите эту команду и перейдите к следующему разделу.
 
 ```bash
-python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.4.1'
+python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.5.0'
 ```
 
 ## Установка в закрытом контуре
 
 Для x86-64 возьмите артефакт `offline-cp314-manylinux_2_28_x86_64` из [сборки Python package](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) для тега нужного опубликованного релиза. Распакуйте ZIP в каталог `wheelhouse/`. GitHub хранит эти артефакты 14 дней. Для ARM64 выберите артефакт с окончанием `aarch64`.
 
-Для релиза с поддержкой Python 3.15 выберите подходящий артефакт `offline-cp315-*` и создайте окружение с помощью `python3.15`. Для версии 0.4.1 нужен Python 3.14.
+Для Python 3.15 выберите подходящий артефакт `offline-cp315-*` и создайте окружение с помощью `python3.15`.
 
 Также можно подготовить пустой каталог на машине с доступом в интернет, той же версией Python, архитектурой и glibc. Скачайте все wheel, включая зависимости для PostgreSQL.
 
 ```bash
-python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.4.1'
+python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.5.0'
 (cd wheelhouse && sha256sum *.whl > SHA256SUMS)
 ```
 
@@ -35,12 +35,12 @@ python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[po
 
 ```bash
 (cd wheelhouse && sha256sum -c SHA256SUMS)
-python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.4.1'
+python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.5.0'
 ```
 
 ## Проверка установки
 
-В активированном окружении проверьте версию и каталог. Ожидается `queuecumber 0.4.1` и запись `orders.pack.v1`. Если pip не находит подходящий wheel, посмотрите имя пакета в ошибке. Во внутреннее зеркало нужно добавить и нативные зависимости, включая `pydantic-core` для целевой платформы. Сохраните флаг `--only-binary=:all:`, чтобы исключить сборку из исходников.
+В активированном окружении проверьте версию и каталог. Ожидается `queuecumber 0.5.0` и запись `orders.pack.v1`. Если pip не находит подходящий wheel, посмотрите имя пакета в ошибке. Во внутреннее зеркало нужно добавить и нативные зависимости, включая `psycopg-binary` для целевой платформы. Сохраните флаг `--only-binary=:all:`, чтобы исключить сборку из исходников.
 
 ```bash
 python -m pip check

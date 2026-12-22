@@ -4,7 +4,7 @@ Start with the [reason for queueing](../guides/queues.md). If eligible work is w
 
 ## Plan capacity automatically
 
-Available in the source tree after 0.4.1. Once you have [installed the journal and catalog](../backend/migrations.md), use the same environment and container limits as the worker. With no `QUEUECUMBER_POOLS` variable the worker chooses a layout from the registered handlers, CPU and available memory. Setting it to `auto` has the same effect. Set it to `'{}'` to restore one dedicated process per pool and disable automatic adjustments.
+Automatic sizing is available from version 0.5.0. Once you have [installed the journal and catalog](../backend/migrations.md), use the same environment and container limits as the worker. With no `QUEUECUMBER_POOLS` variable the worker chooses a layout from the registered handlers, CPU and available memory. Setting it to `auto` has the same effect. Set it to `'{}'` to restore one dedicated process per pool and disable automatic adjustments.
 
 ```bash
 unset QUEUECUMBER_POOLS

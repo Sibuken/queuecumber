@@ -4,6 +4,54 @@ A customer submits an order to FastAPI. The API saves it in PostgreSQL and start
 
 An HTTP 202 tells the caller the orchestrator accepted the run. The order can still be waiting for a worker. For a customer waiting for the quote, look at the **time to commit**.
 
+## Comparing a PostgreSQL queue with a workflow engine
+
+On 23 December 2026 we ran the same FastAPI order handler on Docker ARM64 with 10 logical CPUs and 11.7 GiB of RAM. Each stack had separate PostgreSQL 15.20 databases for orders and orchestration. The carrier waited 100 ms per order. The API accepted up to 12 concurrent submissions. Each run excluded 16 warmup orders.
+
+Procrastinate defers one job per request. Queuecumber records a workflow, executes one activity and resumes the workflow. Prefect uses a separate server and a Process deployment. The same business function reads the order, calls the carrier and commits the quote. The API, Prefect and Procrastinate used Python 3.14.11. The Queuecumber worker used Python 3.15.3.
+
+### Four processes, repeated trials
+
+Each system handled three bursts of 100 single orders and three bursts of ten requests with ten orders each. We ran one stack at a time and repeated both Queuecumber builds in reverse order. The table pools six trials per Queuecumber build and three for Procrastinate. All 3,000 orders and 1,650 jobs or workflows completed. We checked prices, statuses, terminal IDs and exactly one carrier call per order. V8 identifies the working tree with the FIFO migration, batched ownership checks and deferred imports.
+
+CPU is total CPU time per order in milliseconds. PG CPU covers the orchestration database alone. Peak memory is the largest simultaneous cgroup sample across the stack, including the API, carrier and both databases. The sampling window includes the final second after completion.
+
+| System | Orders/request | Orders/s | Commit p95, ms | CPU | PG CPU | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Queuecumber `2cffb50` | 1 | 33.27 | 2726.79 | 23.04 | 10.14 | 587.00 |
+| Queuecumber V8 | 1 | 33.13 | 2716.26 | 24.76 | 10.82 | 515.62 |
+| Procrastinate 3.12.0 | 1 | 33.70 | 2609.69 | 16.34 | 3.50 | 467.36 |
+| Queuecumber `2cffb50` | 10 | 243.31 | 368.93 | 5.14 | 1.47 | 586.89 |
+| Queuecumber V8 | 10 | 249.12 | 382.29 | 5.13 | 1.46 | 524.11 |
+| Procrastinate 3.12.0 | 10 | 240.70 | 374.98 | 4.84 | 0.70 | 467.62 |
+
+The main gain was worker memory. Peak worker usage fell from 305.73 to 238.05 MiB for singles and from 306.47 to 246.85 MiB for batches. Moving database imports into the processes that use them accounts for part of this saving. Applications that load those modules in every process can see different results.
+
+Single-order throughput changed by −0.4% and stack CPU per order increased by 7.5%. Batch throughput rose by 2.4% and commit p95 increased by 3.6%. The ranges of individual trials overlap. These measurements do not show a consistent speedup. The largest CPU gap with Procrastinate was in the orchestration database for individual orders.
+
+### Short process scaling check
+
+Each cell gives orders/s for singles and then for batches of ten. These single bursts of 40 orders check the setup. Other checks ran on the host during part of the series. Only four batch requests were available, so eight processes could never all be busy. For Prefect the process count is the flow concurrency limit.
+
+| Processes | Queuecumber V8 | Procrastinate | Prefect Process |
+| ---: | ---: | ---: | ---: |
+| 1 | 8.16 / 74.44 | 9.00 / 82.24 | 0.51 / 5.27 |
+| 2 | 16.02 / 137.80 | 13.13 / 102.00 | 0.59 / 4.42 |
+| 4 | 32.28 / 241.74 | 32.93 / 225.13 | 1.58 / 16.82 |
+| 8 | 61.63 / 210.16 | 64.59 / 226.23 | 2.29 / 21.15 |
+
+### Slow carrier calls
+
+With one worker process, eight async slots and a five-second carrier delay, we ran two bursts of 16 single orders per build. PostgreSQL cancellation checks fell from 294 statements to 39. Lease renewals fell from 21 to 7 statements. Each attempt still has its own token and deadline. At five seconds a job can finish just before or just after renewal, so the number of renewals varies.
+
+Throughput stayed at 1.58 orders/s. Total CPU fell from 134.55 to 124.89 ms per order and journal CPU fell from 54.53 to 46.53 ms. Worker CPU increased from 29.74 to 32.77 ms. These measurements include frequent metrics collection. With eight orders per request, total CPU fell from 108.80 to 103.24 ms per order.
+
+### Dispatch after an idle period
+
+Run `make bench-claim-burst` to measure a single PostgreSQL claim with 13,000 ready commands. The polling connection first checked an empty queue ten times. The median of seven rolled-back claims fell from 8.61 to 0.31 ms on that connection and from 40.89 to 0.68 ms on a fresh one. Normal FIFO queues can use the existing due-time index directly. Queues with priority or fairness rules keep their shared cursor. These measurements exclude execution and network time.
+
+See `examples/benchmark/orders/README.md` for the commands and `examples/benchmark/orders/queue-comparison.csv` for the measurements, including worker resources, WAL and connection counts.
+
 ## Results on 22 December 2026
 
 Queuecumber `f89cd3a` delivered **11.4×** the single-order throughput and **11.6×** the batch throughput of Prefect 3.9.8 Process. Compared with the released tag `v0.4.1` (`44ab839`), throughput changed by **−0.29%** and **+1.34%**. Three trials per case give little evidence of a speed change between the two Queuecumber builds.

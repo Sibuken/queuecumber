@@ -73,20 +73,18 @@ docker compose -f examples/labels.compose.yaml down -v
 
 ## Install Queuecumber
 
-The current checkout supports CPython 3.14 and 3.15. For Python 3.15, install from source with `uv sync --locked --extra postgres --python 3.15` and the pinned Rust toolchain.
-
-The 0.4.1 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Intel or Apple Silicon). The target host needs no Rust toolchain.
+The 0.5.0 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
 
 ```sh
 uv venv --python 3.14
 . .venv/bin/activate
-uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.4.1'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.5.0'
 queuecumber --version
 ```
 
 For [one local workflow](docs/site/en/tutorial/quickstart.md), omit `[postgres]`. For a restricted network, [prepare the wheels on a connected host](docs/site/en/deployment/host.md) and install them offline. Keep the environment active so the worker can launch the same Python interpreter.
 
-**Queuecumber is in Alpha.** The 0.4.0 wheel and earlier releases contain only the Python side. Review the [upgrade procedure](docs/site/en/deployment/upgrade.md) before migrating a journal or switching workers.
+**Queuecumber is in Beta.** The 0.4.0 wheel and earlier releases contain only the Python side. Review the [upgrade procedure](docs/site/en/deployment/upgrade.md) before migrating a journal or switching workers.
 
 ## Build a workflow for your application
 

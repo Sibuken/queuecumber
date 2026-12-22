@@ -25,6 +25,23 @@ async def submit(url: str, order: str) -> str:
 
 Persist the returned ID. With a configured client, `handle = await client.get_run(run_id)` reopens the handle. Call `await handle.status()` to inspect it. A timeout in `handle.result(timeout=30)` stops the caller waiting. The workflow can still complete.
 
+## Submit several independent orders
+
+Use `start_many` when each order needs its own history, retries and cancellation. The PostgreSQL client submits the group in one statement. The example uses the same client and workflow as above.
+
+```python
+orders = ["BOX-17", "BOX-18"]
+handles = await client.start_many(
+    pack,
+    orders,
+    idempotency_keys=[f"pack-{order}" for order in orders],
+)
+for order, handle in zip(orders, handles, strict=True):
+    print(order, handle.run_id)
+```
+
+Handles follow input order. If a key conflicts with an existing request, PostgreSQL rolls back all new submissions in the group. Reusing an identical request returns its original ID. Pass `session=session` to join a shared transaction. Wait for commit before using the handles. For a large import, send bounded groups and keep the keys stable across retries.
+
 ## Two databases
 
 Use [the transactional outbox](../backend/outbox.md) when orders and workflow history live in different databases. Create `outbox = Outbox(app, "cloud", "shop")` using `from queuecumber.outbox import Outbox`. Insert the order and call `await outbox.enqueue(session, pack, order.code, key=f"pack-{order.code}")` inside the same order transaction. Return the order ID after commit. The relay records the run ID in `qc_starts.accepted` after delivery.

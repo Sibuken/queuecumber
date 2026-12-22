@@ -25,6 +25,23 @@ async def submit(url: str, order: str) -> str:
 
 Сохраните полученный ID. С настроенным клиентом вызов `handle = await client.get_run(run_id)` возвращает объект запуска. Узнать состояние можно через `await handle.status()`. Если истекло время ожидания `handle.result(timeout=30)`, workflow по-прежнему может завершиться.
 
+## Запустите несколько независимых заказов
+
+Используйте `start_many`, если каждому заказу нужны отдельная история, повторы и возможность отмены. Клиент PostgreSQL отправляет группу одним SQL-запросом. В примере используются клиент и workflow из предыдущего раздела.
+
+```python
+orders = ["BOX-17", "BOX-18"]
+handles = await client.start_many(
+    pack,
+    orders,
+    idempotency_keys=[f"pack-{order}" for order in orders],
+)
+for order, handle in zip(orders, handles, strict=True):
+    print(order, handle.run_id)
+```
+
+Порядок результатов совпадает с порядком заказов. При конфликте ключа PostgreSQL откатит все новые запуски группы. Повтор идентичного запроса вернёт исходный ID. Чтобы добавить запуски в общую транзакцию, передайте `session=session`. Пользуйтесь результатами после коммита. Большой импорт разбейте на группы и сохраняйте ключи при повторах.
+
 ## Две базы данных
 
 Если заказы и история workflow находятся в разных базах, используйте [транзакционный outbox](../backend/outbox.md). Импортируйте `from queuecumber.outbox import Outbox` и создайте `outbox = Outbox(app, "cloud", "shop")`. Запишите заказ и вызовите `await outbox.enqueue(session, pack, order.code, key=f"pack-{order.code}")` в одной транзакции базы заказов. После фиксации верните номер заказа. Когда relay доставит запрос, идентификатор запуска появится в `qc_starts.accepted`.
