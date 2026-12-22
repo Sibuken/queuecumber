@@ -1,0 +1,8 @@
+# The control keeps the candidate worker and SDK, replacing only the IPC codec.
+ARG BASELINE=qc:memory-master
+ARG CANDIDATE=qc:memory-pr
+FROM ${BASELINE} AS reference
+FROM ${CANDIDATE}
+COPY --from=reference /usr/local/lib/python3.15/site-packages/google/ /usr/local/lib/python3.15/site-packages/google/
+COPY --from=reference /app/python/queuecumber/_runtime/executor_pb2.py /app/python/queuecumber/_runtime/executor_pb2.py
+RUN python -c "from google.protobuf.internal.api_implementation import Type; from queuecumber._runtime import executor_pb2 as p; assert Type()=='upb'; assert hasattr(p,'DESCRIPTOR')"

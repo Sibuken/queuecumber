@@ -2,7 +2,7 @@
 
 Configure the environment of each process. Keep database credentials in a secret store. The [tutorial](../tutorial/first-workflow.md) uses local credentials for an isolated database.
 
-Python processes use role-specific Pydantic settings from `queuecumber.settings`. Names are case-sensitive. Export variables in the process environment. The SDK does not read a local `.env` file automatically. Restart long-running processes after changing configuration.
+Python processes use role-specific settings from `queuecumber.settings`. Names are case-sensitive. Export variables in the process environment. The SDK does not read a local `.env` file automatically. Restart long-running processes after changing configuration.
 
 ## Worker and migration
 
@@ -21,6 +21,8 @@ For connection URL formats and per-process credentials see [PostgreSQL client se
 | `QUEUECUMBER_BUILD` | Immutable build ID. The initial local deployment uses `001` |
 | `QUEUECUMBER_QUEUE` | Worker queue. Default `default` |
 | `QUEUECUMBER_POOLS` | [Automatic sizing](../deployment/scaling.md) with `auto` or JSON such as `{"workflow":1,"async_io":"auto"}` |
+| `QUEUECUMBER_MALLOC_TRIM` | Set to `1` to collect garbage and return free memory to glibc after the executor becomes idle. Disabled by default, including with `PYTHONMALLOC=malloc` |
+| `QUEUECUMBER_MALLOC_TRIM_DELAY_S` | Idle time before trimming in seconds. Default 1.5. New work cancels the pending trim |
 | `QUEUECUMBER_CPU_LIMIT` | Per-worker CPU budget for planning in cores, for example `1.5` |
 | `QUEUECUMBER_MEMORY_LIMIT` | Per-worker memory budget for planning, for example `768MiB` or `2GiB`. Bare integers are MiB |
 | `QUEUECUMBER_HTTP` | Internal probe address. Default `127.0.0.1:8080` |

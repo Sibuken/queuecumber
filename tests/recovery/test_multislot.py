@@ -984,6 +984,19 @@ async def test_shared_multipool_single_process_and_workflow_mux(
             proc.wait(timeout=5)
 
 
+def test_malloc_allocator_does_not_enable_idle_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTHONMALLOC", "malloc")
+    monkeypatch.delenv("QUEUECUMBER_MALLOC_TRIM", raising=False)
+    load_libc = Mock()
+    monkeypatch.setattr(executor_mod.ctypes, "CDLL", load_libc)
+    assert executor_mod._load_malloc_trim() is None  # noqa: SLF001
+    load_libc.assert_not_called()
+    monkeypatch.setenv("QUEUECUMBER_MALLOC_TRIM", "1")
+    assert executor_mod._load_malloc_trim() is load_libc.return_value.malloc_trim  # noqa: SLF001
+
+
 async def test_delayed_idle_malloc_trim_fires_and_cancels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

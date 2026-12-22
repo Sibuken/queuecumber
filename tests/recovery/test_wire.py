@@ -165,6 +165,16 @@ def test_decode_budgets_and_integer_ranges() -> None:
         pb.Task(deadline_unix_ms=1 << 63)
 
 
+def test_nesting_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The current schema is acyclic. Lower the cap to exercise its boundary.
+    monkeypatch.setattr(pb, "_MAX_DEPTH", 1)
+    msg = pb.Envelope(workflow_activation=pb.WorkflowActivation())
+    assert pb.Envelope.FromString(msg.SerializeToString()) == msg
+    msg.workflow_activation.task.SetInParent()
+    with pytest.raises(ValueError, match="nesting limit"):
+        pb.Envelope.FromString(msg.SerializeToString())
+
+
 async def test_bad_frame_stops_dispatch() -> None:
     msg = pb.Envelope(
         protocol_major=executor.MAJOR,

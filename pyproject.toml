@@ -150,6 +150,7 @@ runtime-evaluated-decorators = [
 "examples/workloads/demo.py" = ["T201"]
 "bench/cold.py" = ["T201"]
 "bench/load.py" = ["T201"]
+"bench/memory_compare.py" = ["T201"]
 "bench/memory_load.py" = ["T201"]
 "bench/observers.py" = ["S607", "T201"]
 "bench/recovery.py" = ["T201"]

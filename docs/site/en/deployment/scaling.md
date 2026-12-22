@@ -29,7 +29,7 @@ This example tunes only the compute pool. In a partial JSON configuration, omitt
 
 On Linux the supervisor checks CPU affinity, cpusets, fractional quotas and remaining memory in visible cgroup v1 or v2 ancestors. The estimate discounts inactive file cache using the local cgroup’s `inactive_file` (v2) or `total_inactive_file` (v1). The supervisor compares the full charge with `memory.high` and also checks available host memory. On macOS it uses available parallelism and free plus inactive pages. A CPU cap is a planning input. Use container or OS limits to enforce resource isolation.
 
-The worker reserves 20% of available memory. It estimates 64 MiB for supervisor growth, 128 MiB per Python process including the first slot and 32 MiB for each additional async slot. With all four pools, four available CPUs and 2 GiB available, the initial plan is one workflow process, three isolated processes, four async processes with two slots each and two blocking I/O processes. The estimate is 1,472 MiB for ten Python processes and fourteen slots.
+The worker reserves 20% of available memory. It estimates 64 MiB for supervisor growth, 128 MiB per Python process including the first slot and 32 MiB for each additional slot. With all four pools, four available CPUs and 2 GiB available, the initial plan is one workflow process, three isolated processes, four async processes with two slots each and two blocking I/O processes. The estimate is 1,472 MiB for ten Python processes and fourteen slots.
 
 The planner reserves the minimum for every registered pool. When compute and async I/O both use automatic sizing, it first fits up to four async slots on one event loop within the CPU and memory budgets. This leaves room for I/O on hosts with many cores and little memory. It then expands compute up to 75% of CPU capacity and async I/O up to two slots per available CPU (eight total). With enough memory it spreads four, six or eight slots over two, three or four processes respectively. Finally it allows up to two blocking I/O processes. The workflow pool keeps one process. It tries smaller layouts when space is tight. Unknown memory or a cgroup memory pressure signal keeps automatic pools at the minimum. If the estimated minimum exceeds a known budget, startup reports the shortfall before registration. Check imports, payload peaks and any native thread pools against real measurements.
 
@@ -59,9 +59,31 @@ One worker now has five executor processes, one slot each. Three replicas offer 
 
 - Omitted pools used by the catalog get one process. Only name pools used by registered handlers.
 - A count of zero creates one lazy slot. Its first job starts the executor. A live supervisor is still required.
-- The worker accepts up to 16 processes per pool and 32 slots in total, including lazy slots.
+- Fixed layouts allow 32 slots per named pool across all processes and 64 slots per worker, including lazy slots. Automatic expansion stops at 32 total slots.
 
 If five slots in the same pool stay busy and each attempt takes 0.2 seconds on average, that pool can finish about 25 attempts per second before overhead. Measure tail latency, retries and CPU saturation under your workload. For CPU work, start with the available core budget. For I/O, measure downstream connection waits.
+
+## Share a process to reduce memory use
+
+For a catalog with three pools, this layout offers 20 slots in nine Python processes. One process runs four workflow slots and eight async slots. Eight independent processes handle blocking activities.
+
+```bash
+export QUEUECUMBER_POOLS='{"shared":{"processes":1,"pools":{"workflow":4,"async_io":8}},"blocking_io":8}'
+```
+
+Each entry in `shared.pools` sets the number of slots **per process**. Multiply by `processes` to check the pool limit. Zero processes schedules one lazy process. Omit the shared pools from the top level and keep `isolated` separate. Sharing is opt-in. The worker keeps each pool's capacity separate even when its handlers share an event loop.
+
+If a handler blocks the loop, sibling slots can miss heartbeats. A crash or forced exit interrupts every slot in that process. Use separate processes for CPU-heavy Python code and activities that need fault isolation. More threads in one interpreter can help with blocking I/O. They cannot provide the same CPU parallelism on standard CPython.
+
+In four local trials on CPython 3.15 with four CPUs and PostgreSQL 15, the example above reduced median peak worker PSS from 799 to 436 MiB compared with a 14-process worker on commit `f25b397`. Mixed throughput was 148 vs 149 workflows/s. The CPU workload had a higher p95, 462 vs 404 ms. Keeping the 14-process layout on the new build gave 369 ms with 669 MiB on the CPU workload. For CPU-sensitive deployments, start with the dedicated layout below and measure the latency of your handlers.
+
+```bash
+export QUEUECUMBER_POOLS='{"workflow":4,"async_io":{"processes":2,"slots":4},"blocking_io":8}'
+```
+
+A follow-up with two shared processes, two workflow slots and four async slots per process kept all eight blocking processes. Peak PSS fell about 39% against a fresh baseline. CPU throughput rose 8.9%, but throughput with 16 KiB payloads fell 6.4%. Reproduce both experiments with `bench/memory.md` in the repository.
+
+On glibc, `QUEUECUMBER_MALLOC_TRIM=1` enables idle trimming. Try it separately from `PYTHONMALLOC=malloc` and `MALLOC_ARENA_MAX=2`. Lower idle memory can come with higher peak memory and lower throughput. Measure both under realistic allocation churn.
 
 ## Scale across hosts
 

@@ -308,12 +308,19 @@ def _peak_mem(samples: list[dict[str, Any]]) -> dict[str, Any]:
 class MemLab:
     """Manage one disposable PostgreSQL container and reusable runtime image."""
 
-    def __init__(self, image: str, *, build_image: bool) -> None:
+    def __init__(
+        self,
+        image: str,
+        *,
+        build_image: bool,
+        limits: tuple[str, ...] = (),
+    ) -> None:
         """Initialize lab identifiers and image settings."""
         self.name = "qcml" + uuid4().hex[:10]
         self.network = self.name
         self.image = image
         self.build_image = build_image
+        self.limits = limits
         self.pwd = secrets.token_hex(16)
         self.worker_pwd = secrets.token_hex(16)
         self.env = os.environ.copy()
@@ -345,6 +352,7 @@ class MemLab:
             "run",
             "-d",
             "--rm",
+            *self.limits,
             "--network",
             self.network,
             "--name",
@@ -540,12 +548,13 @@ class MemLab:
             finally:
                 _run(*compose_args, "down", "-t", "5", env=compose_env, check=False)
 
-    def _drive_window(
+    def drive_window(
         self,
         scenario_name: str,
         tenant: str,
         case: LoadCase,
     ) -> float:
+        """Keep up to one window of unfinished workflows in the journal."""
         assert self.db is not None  # noqa: S101
         sent = 0
         group = min(case.group, case.window, case.count)
@@ -613,7 +622,7 @@ class MemLab:
         sampler_thread = threading.Thread(target=sampler, daemon=True)
         sampler_thread.start()
         try:
-            elapsed = self._drive_window(scenario_name, tenant, case)
+            elapsed = self.drive_window(scenario_name, tenant, case)
         finally:
             stop_evt.set()
             sampler_thread.join(timeout=5)

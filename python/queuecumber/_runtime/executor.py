@@ -55,10 +55,7 @@ class _PoolResources(dict[str, object]):
 
 
 def _load_malloc_trim() -> Callable[[int], int] | None:
-    if (
-        os.environ.get("QUEUECUMBER_MALLOC_TRIM") != "1"
-        and os.environ.get("PYTHONMALLOC") != "malloc"
-    ):
+    if os.environ.get("QUEUECUMBER_MALLOC_TRIM") != "1":
         return None
     try:
         libc = ctypes.CDLL("libc.so.6")
