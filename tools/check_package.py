@@ -192,7 +192,7 @@ assert all(
     find_spec(name) is None
     for name in (
         'alembic', 'psycopg', 'sqlalchemy',
-        'pydantic', 'pydantic_settings', 'google.protobuf',
+        'pydantic', 'pydantic_settings', 'google',
     )
 )
 """,
