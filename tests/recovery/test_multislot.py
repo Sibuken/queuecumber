@@ -9,20 +9,20 @@ import os
 import socket
 import subprocess
 import sys
+from threading import Thread
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 
+from queuecumber import ActivityContext, App
 from queuecumber._runtime import executor as executor_mod
 from queuecumber._runtime import executor_pb2 as pb
 from queuecumber._runtime.executor import _ActiveTask, _Channel
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from queuecumber import App
 
 _APP_SOURCE = """
 import asyncio
@@ -416,6 +416,69 @@ async def test_late_slot_shortens_heartbeat_wait(tmp_path: Path) -> None:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize("report_ms", [125, 150, 160])
+@pytest.mark.parametrize("threaded", [False, True])
+async def test_heartbeat_before_queued_monitor(
+    monkeypatch: pytest.MonkeyPatch,
+    report_ms: int,
+    *,
+    threaded: bool,
+) -> None:
+    loop = asyncio.get_running_loop()
+    start = now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    tick = asyncio.Event()
+    app = App("queued")
+
+    def advance_clock() -> None:
+        nonlocal now
+        now = start + 0.185
+
+    @app.activity(name="io.report.v1", pool="async_io", heartbeat_timeout=0.15)
+    async def report(ctx: ActivityContext[None], value: str) -> str:
+        nonlocal now
+        now = start + report_ms / 1000
+        loop.call_soon(advance_clock)
+        tick.set()  # Queue the monitor before reporting, without yielding to it.
+        if threaded:
+            thread = Thread(target=ctx.heartbeat_sync)
+            thread.start()
+            thread.join()
+            await asyncio.sleep(0)
+        else:
+            await ctx.heartbeat()
+        return value
+
+    async def wait_for_tick(_interval: float) -> None:
+        await tick.wait()
+        tick.clear()
+
+    peer = ("session", "executor")
+    channel = _Channel(
+        *peer,
+        asyncio.StreamReader(),
+        Mock(spec=asyncio.StreamWriter),
+        slots=2,
+    )
+    completion = AsyncMock()
+    monkeypatch.setattr(executor_mod, "get_app", lambda: app)
+    monkeypatch.setattr(channel, "_wait_for_heartbeat", wait_for_tick)
+    monkeypatch.setattr(channel, "_send_and_ack", completion)
+    _, _, env = _activity_env(peer, app, "io.report.v1", "ok", heartbeat_timeout_ms=150)
+    monitor = asyncio.create_task(channel._heartbeat_loop(1))  # noqa: SLF001
+    try:
+        channel._spawn_task("async_io", env, None)  # noqa: SLF001
+        await asyncio.gather(*channel._workers)  # noqa: SLF001
+    finally:
+        await channel._stop_tasks(monitor)  # noqa: SLF001
+    assert completion.await_args is not None
+    result = completion.await_args.args[1]["activity_completion"]
+    if report_ms < 150:
+        assert result.HasField("success")
+    else:
+        assert result.unknown.code == "HEARTBEAT_TIMEOUT"
 
 
 async def test_grace_period_escalation_calls_os_exit(

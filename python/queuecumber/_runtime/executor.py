@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
+from threading import RLock
 from typing import TYPE_CHECKING, TypedDict, Unpack
 from uuid import uuid4
 
@@ -228,19 +229,31 @@ class _ActiveTask:
     task: asyncio.Task[ExecutorMessage] | None = None
     timed_out: bool = False
     cancel_deadline: float | None = None
+    _progress_lock: RLock = field(default_factory=RLock)
 
     def heartbeat_expired(self, now: float) -> bool:
-        return (
-            self.heartbeat_timeout_s > 0
-            and now >= self.last_progress + self.heartbeat_timeout_s
-        )
+        with self._progress_lock:
+            return (
+                self.heartbeat_timeout_s > 0
+                and now >= self.last_progress + self.heartbeat_timeout_s
+            )
 
-    def record_progress(self, when: float) -> None:
-        """Measure the gap between reports, even when the monitor wakes later."""
-        if self.heartbeat_expired(when):
-            return
-        self.last_progress = when
-        self.progress.set()
+    def record_progress(self, loop: asyncio.AbstractEventLoop) -> None:
+        # The monitor may already be queued. Publish the timestamp before
+        # returning to the handler, including reports from blocking threads.
+        with self._progress_lock:
+            when = loop.time()
+            if self.heartbeat_expired(when):
+                return
+            self.last_progress = when
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is loop:
+            self.progress.set()
+        else:
+            loop.call_soon_threadsafe(self.progress.set)
 
     async def completion(self) -> ExecutorMessage:
         """Keep a heartbeat timeout even if the handler catches CancelledError."""
@@ -521,14 +534,11 @@ class _Channel:
         if len(self._active) == 1 or budget_s > 0:
             self._heartbeat_changed.set()
 
-        def report_progress() -> None:
-            loop.call_soon_threadsafe(entry.record_progress, loop.time())
-
         async def run() -> ExecutorMessage:
             result = await execute(
                 msg,
                 resources,
-                report_progress,
+                partial(entry.record_progress, loop),
                 entry.cancel,
                 partial(self.permit, self._pending_permits, entry.token),
             )
