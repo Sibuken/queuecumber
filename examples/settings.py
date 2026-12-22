@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from queuecumber.settings import SecretStr, SettingsError
 
+_MAX_ORDER_POOL_SIZE = 8
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 
@@ -139,7 +140,7 @@ def _order_pool_size() -> int | None:
     except ValueError as exc:
         msg = "invalid integer for DEMO_ORDER_POOL_SIZE"
         raise SettingsError(msg) from exc
-    if not 0 <= size <= 8:
+    if not 0 <= size <= _MAX_ORDER_POOL_SIZE:
         msg = "DEMO_ORDER_POOL_SIZE must be between 0 and 8"
         raise SettingsError(msg)
     return size

@@ -10,10 +10,11 @@ import functools
 import hashlib
 import inspect
 import json
+import threading
 import types
 import weakref
 from contextlib import suppress
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, is_dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -573,20 +574,27 @@ class Handler[InputT, T]:
             result = await self.fn(*args)
         else:
             loop = asyncio.get_running_loop()
-            thread_done = asyncio.Event()
+            # The worker and cancellation race to claim this invocation once.
+            # A queued call can be skipped. A running call still owns its slot.
+            claimed = threading.Lock()
 
             def _run_sync() -> object:
-                try:
+                if claimed.acquire(blocking=False):
                     return self.fn(*args)
-                finally:
-                    with suppress(RuntimeError):
-                        loop.call_soon_threadsafe(thread_done.set)
+                return None
 
+            future = loop.run_in_executor(None, copy_context().run, _run_sync)
             try:
-                result = await asyncio.to_thread(_run_sync)
+                result = await asyncio.shield(future)
             except asyncio.CancelledError:
-                if not thread_done.is_set():
-                    await thread_done.wait()
+                if claimed.acquire(blocking=False):
+                    future.cancel()
+                else:
+                    while not future.done():
+                        with suppress(asyncio.CancelledError, Exception):
+                            await asyncio.shield(future)
+                    if not future.cancelled():
+                        future.exception()
                 raise
         return typed(self.output, result)
 

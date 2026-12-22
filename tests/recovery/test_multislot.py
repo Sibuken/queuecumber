@@ -9,7 +9,8 @@ import os
 import socket
 import subprocess
 import sys
-from threading import Thread
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -801,6 +802,61 @@ async def test_blocking_io_cooperative_heartbeat_timeout(
             proc.wait(timeout=5)
 
 
+async def test_queued_timeout_preserves_running_sibling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    started = asyncio.Event()
+    release = Event()
+    called = Event()
+    app = App("saturated")
+
+    @app.activity(name="blk.queued", pool="blocking_io")
+    def work(value: str) -> str:
+        if value == "sibling":
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=5)
+        else:
+            called.set()
+        return value
+
+    exit_process = Mock(side_effect=AssertionError("unexpected escalation"))
+    monkeypatch.setattr(executor_mod.os, "_exit", exit_process)
+    channel = _Channel("s", "e", asyncio.StreamReader(), Mock(), slots=2, _grace_s=0.05)
+    channel.send = AsyncMock()
+    sibling = asyncio.create_task(work.invoke(None, "sibling"))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    queued = asyncio.create_task(work.invoke(None, "queued"))
+    await asyncio.sleep(0)
+    entry = _ActiveTask(
+        corr="queued",
+        token=pb.Token(attempt_id="queued"),
+        progress=asyncio.Event(),
+        cancel=asyncio.Event(),
+        heartbeat_timeout_s=0.05,
+        last_progress=loop.time(),
+        ack_future=loop.create_future(),
+        task=queued,
+    )
+    channel._active["queued"] = entry  # noqa: SLF001
+    monitor = asyncio.create_task(channel._heartbeat_loop(0.01))  # noqa: SLF001
+    try:
+        await asyncio.wait_for(entry.cancel.wait(), timeout=2)
+        await asyncio.sleep(0.1)
+        assert not monitor.done()
+        assert queued.cancelled()
+        assert not sibling.done()
+        exit_process.assert_not_called()
+    finally:
+        release.set()
+        monitor.cancel()
+        await asyncio.gather(monitor, queued, return_exceptions=True)
+    assert await sibling == "sibling"
+    await asyncio.to_thread(lambda: None)  # Flush the queue.
+    assert not called.is_set()
+
+
 async def test_blocking_io_noncooperative_thread_escalates_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -858,6 +914,8 @@ async def test_blocking_io_noncooperative_thread_escalates_exit(
             await asyncio.wait_for(channel._heartbeat_loop(0.02), timeout=2)  # noqa: SLF001
         assert exc_info.value.code == 70
         assert exited == [70]
+        task.cancel()
+        await asyncio.sleep(0)
         assert not task.done()
     finally:
         release.set()

@@ -88,16 +88,16 @@ fn build_pool_specs(
             let PoolConfig::Shared(SharedPoolConfig { processes, pools }) = cfg else {
                 return Err(Error::other("invalid pool capacity"));
             };
+            let proc_count = processes.max(1);
             let mut proc_slots = 0usize;
             for &count in pools.values() {
-                if count == 0 || count > 32 {
+                if count == 0 || proc_count.checked_mul(count).is_none_or(|cap| cap > 32) {
                     return Err(Error::other("invalid pool capacity"));
                 }
                 proc_slots = proc_slots
                     .checked_add(count)
                     .ok_or(Error::other("invalid pool capacity"))?;
             }
-            let proc_count = processes.max(1);
             if proc_count
                 .checked_mul(proc_slots)
                 .is_none_or(|cap| cap > 64)
@@ -554,6 +554,26 @@ mod tests {
             }),
         );
         assert!(build_pool_specs(&init, bad).is_err());
+    }
+
+    #[test]
+    fn shared_capacity_limits_include_every_process_and_implicit_pool() {
+        let init = test_catalog();
+        let valid = |processes: usize, slots: usize, extra: usize| {
+            let raw = serde_json::json!({
+                "shared": {"processes": processes, "pools": {"async_io": slots, "workflow": 1}},
+                "blocking_io": extra
+            });
+            Plan::build(&init, &raw.to_string(), resources(4., 2048)).is_ok()
+        };
+        // 32 async + 2 workflow + 29 blocking + 1 implicit isolated.
+        assert!(valid(2, 16, 29));
+        assert!(!valid(2, 16, 30));
+        assert!(!valid(2, 17, 1));
+        assert!(!valid(2, 24, 1));
+        assert!(!valid(usize::MAX, 2, 1));
+        assert!(valid(0, 32, 1));
+        assert!(!valid(0, 33, 1));
     }
 
     #[test]
