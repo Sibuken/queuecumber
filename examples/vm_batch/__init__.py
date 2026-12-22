@@ -96,6 +96,7 @@ async def spawn(ctx: WorkflowContext, x: str) -> str:
 
 @app.workflow(
     name="compensated_parent",
+    signals=(Approval,),
     lock_key=lambda x: x,
     lock_mode="WAIT",
     concurrency_key=lambda x: x,
