@@ -7,8 +7,9 @@ A warehouse keeps a stock count in Redis. A workflow needs that count to plan a 
 Install `redis` in the Python environment that imports the handlers, including the migration and worker images. Save the module below as `inventory.py`. Give the worker `REDIS_URL` through its secret configuration. Use a disposable Redis database for the exercise.
 
 ```python
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings
+import os
+from dataclasses import dataclass
+
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError, TimeoutError
 
@@ -20,10 +21,12 @@ from queuecumber import (
     TemporaryFailure,
     WorkflowContext,
 )
+from queuecumber.settings import SecretStr
 
 
-class Settings(BaseSettings):
-    redis_url: SecretStr
+@dataclass(frozen=True)
+class Settings:
+    redis_url: SecretStr = SecretStr(os.environ["REDIS_URL"])
 
 
 app = App("cloud")

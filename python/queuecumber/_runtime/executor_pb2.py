@@ -1,6 +1,797 @@
-# Generated from executor.proto
-from google.protobuf import descriptor_pool
-from google.protobuf.internal import builder
-DESCRIPTOR = descriptor_pool.Default().AddSerializedFile(b'\n\x0eexecutor.proto\x12\x17queuecumber.executor.v2"\xbb\t\n\x08Envelope\x12\x16\n\x0eprotocol_major\x18\x01 \x01(\r\x12\x16\n\x0eprotocol_minor\x18\x02 \x01(\r\x12\x16\n\x0ecorrelation_id\x18\x03 \x01(\t\x12\x19\n\x11worker_session_id\x18\x04 \x01(\t\x12\x13\n\x0bexecutor_id\x18\x05 \x01(\t\x12F\n\x11register_executor\x18\n \x01(\x0b2).queuecumber.executor.v2.RegisterExecutorH\x00\x129\n\nregistered\x18\x0b \x01(\x0b2#.queuecumber.executor.v2.RegisteredH\x00\x12/\n\x05ready\x18\x0c \x01(\x0b2\x1e.queuecumber.executor.v2.ReadyH\x00\x12J\n\x13workflow_activation\x18\r \x01(\x0b2+.queuecumber.executor.v2.WorkflowActivationH\x00\x12J\n\x13workflow_completion\x18\x0e \x01(\x0b2+.queuecumber.executor.v2.WorkflowCompletionH\x00\x12>\n\ractivity_task\x18\x0f \x01(\x0b2%.queuecumber.executor.v2.ActivityTaskH\x00\x12J\n\x13activity_completion\x18\x10 \x01(\x0b2+.queuecumber.executor.v2.ActivityCompletionH\x00\x12@\n\x0ecompletion_ack\x18\x11 \x01(\x0b2&.queuecumber.executor.v2.CompletionAckH\x00\x127\n\theartbeat\x18\x12 \x01(\x0b2".queuecumber.executor.v2.HeartbeatH\x00\x12=\n\x0ccancellation\x18\x13 \x01(\x0b2%.queuecumber.executor.v2.CancellationH\x00\x12/\n\x05drain\x18\x14 \x01(\x0b2\x1e.queuecumber.executor.v2.DrainH\x00\x123\n\x07drained\x18\x15 \x01(\x0b2 .queuecumber.executor.v2.DrainedH\x00\x12@\n\x0eprotocol_error\x18\x16 \x01(\x0b2&.queuecumber.executor.v2.ProtocolErrorH\x00\x12@\n\x0epermit_request\x18\x17 \x01(\x0b2&.queuecumber.executor.v2.PermitRequestH\x00\x12<\n\x0cpermit_reply\x18\x18 \x01(\x0b2$.queuecumber.executor.v2.PermitReplyH\x00\x12<\n\x0chistory_page\x18\x19 \x01(\x0b2$.queuecumber.executor.v2.HistoryPageH\x00\x127\n\rpermit_cancel\x18\x1a \x01(\x0b2\x1e.queuecumber.executor.v2.TokenH\x00B\x06\n\x04body"\x07\n\x05Empty"F\n\rSecretFreeRef\x12\x11\n\tobject_id\x18\x01 \x01(\t\x12\x12\n\nsize_bytes\x18\x02 \x01(\x04\x12\x0e\n\x06sha256\x18\x03 \x01(\x0c"\x82\x01\n\x07Payload\x12\r\n\x05codec\x18\x01 \x01(\t\x12\x11\n\tschema_id\x18\x02 \x01(\t\x12\x15\n\x0binline_data\x18\x03 \x01(\x0cH\x00\x126\n\x04blob\x18\x04 \x01(\x0b2&.queuecumber.executor.v2.SecretFreeRefH\x00B\x06\n\x04data"\x87\x01\n\x07Failure\x12\x0c\n\x04code\x18\x01 \x01(\t\x12\x0f\n\x07message\x18\x02 \x01(\t\x12\x11\n\tretryable\x18\x03 \x01(\x08\x121\n\x07details\x18\x04 \x01(\x0b2 .queuecumber.executor.v2.Payload\x12\x17\n\x0fsanitized_stack\x18\x05 \x01(\t"3\n\x10SignalDescriptor\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x11\n\tschema_id\x18\x02 \x01(\t"\xa3\x02\n\nDefinition\x126\n\x04kind\x18\x01 \x01(\x0e2(.queuecumber.executor.v2.Definition.Kind\x12\x0c\n\x04name\x18\x02 \x01(\t\x12\x17\n\x0finput_schema_id\x18\x03 \x01(\t\x12\x18\n\x10output_schema_id\x18\x04 \x01(\t\x12:\n\x07signals\x18\x05 \x03(\x0b2).queuecumber.executor.v2.SignalDescriptor\x12\x17\n\x0fregistration_id\x18\x06 \x01(\t"G\n\x04Kind\x12\x14\n\x10KIND_UNSPECIFIED\x10\x00\x12\x0c\n\x08WORKFLOW\x10\x01\x12\x0c\n\x08ACTIVITY\x10\x02\x12\r\n\tRECONCILE\x10\x03"\x8e\x01\n\x10RegisterExecutor\x12\x10\n\x08build_id\x18\x01 \x01(\t\x12\x0c\n\x04pool\x18\x02 \x01(\t\x12\r\n\x05slots\x18\x03 \x01(\r\x125\n\x08handlers\x18\x04 \x03(\x0b2#.queuecumber.executor.v2.Definition\x12\x14\n\x0ccapabilities\x18\x05 \x03(\t"Z\n\nRegistered\x12\x17\n\x0fmax_frame_bytes\x18\x01 \x01(\r\x12\x1d\n\x15heartbeat_interval_ms\x18\x02 \x01(\r\x12\x14\n\x0ccapabilities\x18\x03 \x03(\t"\x16\n\x05Ready\x12\r\n\x05slots\x18\x01 \x01(\r"\x85\x01\n\x05Token\x12\x11\n\tnamespace\x18\x01 \x01(\t\x12\x11\n\ttenant_id\x18\x02 \x01(\t\x12\x0e\n\x06run_id\x18\x03 \x01(\t\x12\x12\n\ncommand_id\x18\x04 \x01(\t\x12\x12\n\nattempt_id\x18\x05 \x01(\t\x12\r\n\x05epoch\x18\x06 \x01(\x04\x12\x0f\n\x07step_id\x18\x07 \x01(\t"\xbf\x01\n\x04Task\x12-\n\x05token\x18\x01 \x01(\x0b2\x1e.queuecumber.executor.v2.Token\x12\x0f\n\x07handler\x18\x02 \x01(\t\x12/\n\x05input\x18\x03 \x01(\x0b2 .queuecumber.executor.v2.Payload\x12\x18\n\x10deadline_unix_ms\x18\x04 \x01(\x03\x12\x13\n\x0btraceparent\x18\x05 \x01(\t\x12\x17\n\x0fregistration_id\x18\x06 \x01(\t"\x90\x01\n\x12WorkflowActivation\x12+\n\x04task\x18\x01 \x01(\x0b2\x1d.queuecumber.executor.v2.Task\x12\x15\n\rbase_revision\x18\x02 \x01(\x04\x12\x12\n\nmore_pages\x18\x04 \x01(\x08\x12\x13\n\x0breplay_json\x18\x05 \x01(\x0cJ\x04\x08\x03\x10\x04R\x07history"\x8b\x01\n\x0bHistoryPage\x12-\n\x05token\x18\x01 \x01(\x0b2\x1e.queuecumber.executor.v2.Token\x12\x15\n\rbase_revision\x18\x02 \x01(\x04\x12\x12\n\nmore_pages\x18\x04 \x01(\x08\x12\x13\n\x0breplay_json\x18\x05 \x01(\x0cJ\x04\x08\x03\x10\x04R\x07history"M\n\nDivergence\x12\x0b\n\x03seq\x18\x01 \x01(\x04\x12\x10\n\x08expected\x18\x02 \x01(\t\x12\x0e\n\x06actual\x18\x03 \x01(\t\x12\x10\n\x08location\x18\x04 \x01(\t"\xa8\x03\n\x12WorkflowCompletion\x12-\n\x05token\x18\x01 \x01(\x0b2\x1e.queuecumber.executor.v2.Token\x12\x15\n\rbase_revision\x18\x02 \x01(\x04\x12\x15\n\rcommands_json\x18\x04 \x01(\x0c\x121\n\x07waiting\x18\n \x01(\x0b2\x1e.queuecumber.executor.v2.EmptyH\x00\x123\n\x07success\x18\x0b \x01(\x0b2 .queuecumber.executor.v2.PayloadH\x00\x123\n\x07failure\x18\x0c \x01(\x0b2 .queuecumber.executor.v2.FailureH\x00\x12@\n\x11non_deterministic\x18\r \x01(\x0b2#.queuecumber.executor.v2.DivergenceH\x00\x12;\n\x0fcontinue_as_new\x18\x0e \x01(\x0b2 .queuecumber.executor.v2.PayloadH\x00B\t\n\x07outcomeJ\x04\x08\x03\x10\x04R\x08commands"\xae\x01\n\x0cActivityTask\x12+\n\x04task\x18\x01 \x01(\x0b2\x1d.queuecumber.executor.v2.Task\x12\x11\n\teffect_id\x18\x02 \x01(\t\x12\x16\n\x0eattempt_number\x18\x03 \x01(\r\x12\x1c\n\x14heartbeat_timeout_ms\x18\x04 \x01(\x04\x12\x15\n\rcancel_policy\x18\x05 \x01(\t\x12\x11\n\treconcile\x18\x06 \x01(\x08"\xed\x01\n\x12ActivityCompletion\x12-\n\x05token\x18\x01 \x01(\x0b2\x1e.queuecumber.executor.v2.Token\x123\n\x07success\x18\x02 \x01(\x0b2 .queuecumber.executor.v2.PayloadH\x00\x123\n\x07failure\x18\x03 \x01(\x0b2 .queuecumber.executor.v2.FailureH\x00\x123\n\x07unknown\x18\x04 \x01(\x0b2 .queuecumber.executor.v2.FailureH\x00B\t\n\x07outcome"\xff\x01\n\rCompletionAck\x12-\n\x05token\x18\x01 \x01(\x0b2\x1e.queuecumber.executor.v2.Token\x12=\n\x06status\x18\x02 \x01(\x0e2-.queuecumber.executor.v2.CompletionAck.Status\x12\x10\n\x08revision\x18\x03 \x01(\x04"n\n\x06Status\x12\x16\n\x12STATUS_UNSPECIFIED\x10\x00\x12\r\n\tCOMMITTED\x10\x01\x12\r\n\tDUPLICATE\x10\x02\x12\t\n\x05STALE\x10\x03\x12\x0c\n\x08CONFLICT\x10\x04\x12\x15\n\x11REVISION_CONFLICT\x10\x05"\x9e\x01\n\tHeartbeat\x12\x10\n\x08sequence\x18\x01 \x01(\x04\x12\x12\n\nfree_slots\x18\x02 \x01(\r\x12.\n\x06active\x18\x03 \x03(\x0b2\x1e.queuecumber.executor.v2.Token\x12;\n\x13reported_by_handler\x18\x04 \x03(\x0b2\x1e.queuecumber.executor.v2.Token"g\n\x0cCancellation\x12-\n\x05token\x18\x01 \x01(\x0b2\x1e.queuecumber.executor.v2.Token\x12\x0e\n\x06reason\x18\x02 \x01(\t\x12\x18\n\x10deadline_unix_ms\x18\x03 \x01(\x03"#\n\x05Drain\x12\x1a\n\x12warn_after_unix_ms\x18\x01 \x01(\x03"C\n\x07Drained\x128\n\x0eteardown_error\x18\x01 \x01(\x0b2 .queuecumber.executor.v2.Failure"[\n\rPermitRequest\x12-\n\x05token\x18\x01 \x01(\x0b2\x1e.queuecumber.executor.v2.Token\x12\x0e\n\x06policy\x18\x02 \x01(\t\x12\x0b\n\x03key\x18\x03 \x01(\t"\xad\x01\n\x0bPermitReply\x12-\n\x05token\x18\x01 \x01(\x0b2\x1e.queuecumber.executor.v2.Token\x121\n\x07granted\x18\x02 \x01(\x0b2\x1e.queuecumber.executor.v2.EmptyH\x00\x122\n\x06denied\x18\x03 \x01(\x0b2 .queuecumber.executor.v2.FailureH\x00B\x08\n\x06result".\n\rProtocolError\x12\x0c\n\x04code\x18\x01 \x01(\t\x12\x0f\n\x07message\x18\x02 \x01(\tb\x06proto3')
-builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, globals())
-builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, __name__, globals())
+# Generated by tools/generate.py (zero-dependency codec).
+
+from typing import Any as _Any
+from weakref import ref as _weakref
+
+_MAX_BYTES = 8 << 20
+_MAX_FIELDS = 65536
+_MAX_DEPTH = 16
+
+_TYPE_INT64 = 3
+_TYPE_UINT64 = 4
+_TYPE_BOOL = 8
+_TYPE_STRING = 9
+_TYPE_MESSAGE = 11
+_TYPE_BYTES = 12
+_TYPE_UINT32 = 13
+_TYPE_ENUM = 14
+
+_SCALAR_DEFAULTS = {
+    _TYPE_INT64: 0,
+    _TYPE_UINT64: 0,
+    _TYPE_BOOL: False,
+    _TYPE_STRING: "",
+    _TYPE_BYTES: b"",
+    _TYPE_UINT32: 0,
+    _TYPE_ENUM: 0,
+}
+
+_MASK64 = (1 << 64) - 1
+_SIGN64 = 1 << 63
+_RANGES = {
+    _TYPE_ENUM: (-(1 << 31), (1 << 31) - 1),
+    _TYPE_INT64: (-_SIGN64, _SIGN64 - 1),
+    _TYPE_UINT64: (0, _MASK64),
+    _TYPE_UINT32: (0, 0xFFFFFFFF),
+}
+_SHORT = tuple(bytes([i]) for i in range(128))
+
+
+def _encode_varint(value: int) -> bytes:
+    if 0 <= value < 128:
+        return _SHORT[value]
+    if value < 0:
+        value &= _MASK64
+    out = bytearray()
+    while value > 0x7F:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def _decode_varint(buf: memoryview, pos: int) -> tuple[int, int]:
+    if pos < len(buf) and buf[pos] < 128:
+        return buf[pos], pos + 1
+    result = 0
+    shift = 0
+    length = len(buf)
+    while pos < length:
+        byte = buf[pos]
+        pos += 1
+        if shift == 63 and byte > 1:
+            raise ValueError("varint exceeds 64 bits")
+        result |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            return result, pos
+        shift += 7
+    raise ValueError("truncated varint")
+
+
+def _to_int64(value: int) -> int:
+    value &= _MASK64
+    return value - (1 << 64) if value >= _SIGN64 else value
+
+
+def _skip_field(buf: memoryview, pos: int, wire: int) -> int:
+    if wire == 0:
+        _, pos = _decode_varint(buf, pos)
+        return pos
+    if wire == 1:
+        end = pos + 8
+    elif wire == 2:
+        size, pos = _decode_varint(buf, pos)
+        end = pos + size
+    elif wire == 5:
+        end = pos + 4
+    else:
+        raise ValueError(f"unsupported wire type {wire}")
+    if end > len(buf):
+        raise ValueError("truncated field")
+    return end
+
+
+def _encode_field(tag: bytes, ftype: int, value: _Any, out: bytearray) -> None:
+    out.extend(tag)
+    if ftype == _TYPE_MESSAGE:
+        data = value.SerializeToString()
+    elif ftype == _TYPE_STRING:
+        data = value.encode("utf-8")
+    elif ftype == _TYPE_BYTES:
+        data = value
+    else:
+        out.extend(_encode_varint(int(value)))
+        return
+    out.extend(_encode_varint(len(data)))
+    out.extend(data)
+
+
+def _encoders(fields):
+    for num, (name, ftype, repeated, oneof, _) in sorted(fields.items()):
+        wire = 2 if ftype in (_TYPE_MESSAGE, _TYPE_STRING, _TYPE_BYTES) else 0
+        tag = _encode_varint((num << 3) | wire)
+        yield name, tag, ftype, repeated, oneof is not None or ftype == _TYPE_MESSAGE
+
+
+class _Message:
+    __slots__ = ("__weakref__", "_oneofs", "_parent", "_present", "_values")
+    _FIELDS: dict[str, tuple[int, int, bool, str | None, object]] = {}
+    _BY_NUM: dict[int, tuple[str, int, bool, str | None, object]] = {}
+    _ENCODERS: tuple[tuple[str, bytes, int, bool, bool], ...] = ()
+    _ONEOFS: frozenset[str] = frozenset()
+
+    def __init__(self, **kwargs: object) -> None:
+        object.__setattr__(self, "_values", {})
+        object.__setattr__(self, "_present", set())
+        object.__setattr__(self, "_oneofs", {})
+        object.__setattr__(self, "_parent", None)
+        for name, value in kwargs.items():
+            if name not in self._FIELDS:
+                raise TypeError(f"{type(self).__name__} got unexpected field {name!r}")
+            if value is None:
+                continue
+            self._assign(name, value, from_init=True)
+
+    def _convert_scalar(
+        self, name: str, ftype: int, value: object, ref: object
+    ) -> object:
+        if ftype == _TYPE_ENUM and isinstance(value, str):
+            if not isinstance(ref, dict) or value not in ref:
+                raise ValueError(f"unknown enum value {value!r} for {name}")
+            return ref[value]
+        if ftype == _TYPE_BOOL:
+            return bool(value)
+        if ftype in _RANGES:
+            if not isinstance(value, int):
+                raise TypeError(f"{name} expects int")
+            lo, hi = _RANGES[ftype]
+            if not lo <= value <= hi:
+                raise ValueError(f"{name} out of range")
+            return value
+        if ftype == _TYPE_STRING:
+            if not isinstance(value, str):
+                raise TypeError(f"{name} expects str")
+            return value
+        if ftype == _TYPE_BYTES:
+            if not isinstance(value, (bytes, bytearray, memoryview)):
+                raise TypeError(f"{name} expects bytes")
+            return bytes(value)
+        raise ValueError(f"unsupported field type {ftype}")
+
+    def _mark_present(self, name: str, oneof: str | None) -> None:
+        if oneof is not None:
+            prev = self._oneofs.get(oneof)
+            if prev is not None and prev != name:
+                self._values.pop(prev, None)
+                self._present.discard(prev)
+            self._oneofs[oneof] = name
+        self._present.add(name)
+
+    def _clone(self) -> "_Message":
+        copy = type(self)()
+        for name, value in self._values.items():
+            _, ftype, repeated, _, _ = self._FIELDS[name]
+            if repeated:
+                if ftype == _TYPE_MESSAGE:
+                    copy._values[name] = [item._clone() for item in value]
+                else:
+                    copy._values[name] = list(value)
+            elif ftype == _TYPE_MESSAGE:
+                if name in self._present:
+                    copy._values[name] = value._clone()
+            else:
+                copy._values[name] = value
+        copy._present.update(self._present)
+        copy._oneofs.update(self._oneofs)
+        return copy
+
+    def _assign(self, name: str, value: object, *, from_init: bool = False) -> None:
+        _, ftype, repeated, oneof, ref = self._FIELDS[name]
+        if repeated:
+            if not from_init:
+                raise AttributeError(f"cannot assign repeated field {name!r}")
+            items: list[object] = []
+            for item in value:  # type: ignore[attr-defined]
+                if ftype == _TYPE_MESSAGE:
+                    msg_cls: type[_Message] = ref  # type: ignore[assignment]
+                    if isinstance(item, msg_cls):
+                        items.append(item._clone())
+                    elif isinstance(item, dict):
+                        items.append(msg_cls(**item))
+                    else:
+                        raise TypeError(f"{name} expects {msg_cls.__name__}")
+                else:
+                    items.append(self._convert_scalar(name, ftype, item, ref))
+            self._values[name] = items
+            self.SetInParent()
+            return
+        if ftype == _TYPE_MESSAGE:
+            if not from_init:
+                raise AttributeError(f"cannot assign message field {name!r}")
+            msg_cls = ref  # type: ignore[assignment]
+            if isinstance(value, msg_cls):
+                child = value._clone()
+            elif isinstance(value, dict):
+                child = msg_cls(**value)
+            else:
+                raise TypeError(f"{name} expects {msg_cls.__name__}")
+            self._values[name] = child
+            self._mark_present(name, oneof)
+            self.SetInParent()
+            return
+        converted = self._convert_scalar(name, ftype, value, ref)
+        self._values[name] = converted
+        if oneof is not None:
+            self._mark_present(name, oneof)
+        self.SetInParent()
+
+    def SetInParent(self) -> None:
+        # Only a lazily accessed, absent child needs to notify its owner.
+        if self._parent is None:
+            return
+        owner, field_name = self._parent
+        object.__setattr__(self, "_parent", None)
+        parent = owner()
+        if parent is not None and parent._values.get(field_name) is self:
+            parent._mark_present(field_name, parent._FIELDS[field_name][3])
+            parent.SetInParent()
+
+    def CopyFrom(self, other: "_Message") -> None:
+        if type(other) is not type(self):
+            msg = f"expected {type(self).__name__}, got {type(other).__name__}"
+            raise TypeError(msg)
+        cloned = other._clone()
+        self._values.clear()
+        self._present.clear()
+        self._oneofs.clear()
+        self._values.update(cloned._values)
+        self._present.update(cloned._present)
+        self._oneofs.update(cloned._oneofs)
+        self.SetInParent()
+
+    def HasField(self, field_name: str) -> bool:
+        spec = self._FIELDS.get(field_name)
+        if spec is None:
+            raise ValueError(f"unknown field {field_name!r}")
+        _, ftype, repeated, oneof, _ = spec
+        if repeated or (ftype != _TYPE_MESSAGE and oneof is None):
+            raise ValueError(f"field {field_name!r} does not have presence")
+        return field_name in self._present
+
+    def WhichOneof(self, oneof_group: str) -> str | None:
+        if oneof_group not in self._ONEOFS:
+            raise ValueError(f"unknown oneof {oneof_group!r}")
+        return self._oneofs.get(oneof_group)
+
+    def __getattr__(self, name: str) -> object:
+        spec = self._FIELDS.get(name)
+        if spec is None:
+            raise AttributeError(f"{type(self).__name__!r} has no attribute {name!r}")
+        _, ftype, repeated, _, ref = spec
+        if name in self._values:
+            return self._values[name]
+        if repeated:
+            items: list[object] = []
+            self._values[name] = items
+            return items
+        if ftype == _TYPE_MESSAGE:
+            child = ref()  # type: ignore[operator]
+            object.__setattr__(child, "_parent", (_weakref(self), name))
+            self._values[name] = child
+            return child
+        return _SCALAR_DEFAULTS[ftype]
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in self._FIELDS:
+            self._assign(name, value, from_init=False)
+        else:
+            object.__setattr__(self, name, value)
+
+    def SerializeToString(self) -> bytes:
+        out = bytearray()
+        for name, tag, ftype, repeated, presence in self._ENCODERS:
+            value = self._values.get(name)
+            if repeated:
+                if value:
+                    for item in value:
+                        _encode_field(tag, ftype, item, out)
+            elif (name in self._present if presence else value):
+                _encode_field(tag, ftype, value, out)
+        return bytes(out)
+
+    def _merge_from(self, buf: memoryview, remaining: int, depth: int) -> int:
+        if depth > _MAX_DEPTH:
+            raise ValueError("message nesting limit exceeded")
+        pos = 0
+        length = len(buf)
+        while pos < length:
+            remaining -= 1
+            if remaining < 0:
+                raise ValueError("field limit exceeded")
+            tag = buf[pos]
+            if tag < 128:
+                pos += 1
+            else:
+                start = pos
+                tag, pos = _decode_varint(buf, pos)
+                if pos - start > 5:
+                    raise ValueError("invalid tag length")
+            num = tag >> 3
+            wire = tag & 7
+            if not 0 < num < (1 << 29):
+                raise ValueError("invalid field number")
+            spec = self._BY_NUM.get(num)
+            if spec is None:
+                pos = _skip_field(buf, pos, wire)
+                continue
+            name, ftype, repeated, oneof, ref = spec
+            if ftype in (_TYPE_MESSAGE, _TYPE_STRING, _TYPE_BYTES):
+                if wire != 2:
+                    raise ValueError(f"wire mismatch for {name}")
+                size, pos = _decode_varint(buf, pos)
+                end = pos + size
+                if end > length:
+                    raise ValueError("truncated field")
+                data = buf[pos:end]
+                pos = end
+                if ftype == _TYPE_MESSAGE:
+                    child = None if repeated else self._values.get(name)
+                    if child is None:
+                        child = ref()  # type: ignore[operator]
+                    remaining = child._merge_from(data, remaining, depth + 1)
+                    val = child
+                else:
+                    val = str(data, "utf-8") if ftype == _TYPE_STRING else bytes(data)
+            else:
+                if wire != 0:
+                    raise ValueError(f"wire mismatch for {name}")
+                raw_int, pos = _decode_varint(buf, pos)
+                if ftype == _TYPE_BOOL:
+                    val = bool(raw_int)
+                elif ftype == _TYPE_INT64:
+                    val = _to_int64(raw_int)
+                elif ftype == _TYPE_UINT32:
+                    if raw_int > 0xFFFFFFFF:
+                        raise ValueError(f"{name} exceeds uint32")
+                    val = raw_int
+                elif ftype == _TYPE_ENUM:
+                    val = _to_int64(raw_int)
+                    if not -(1 << 31) <= val < (1 << 31):
+                        raise ValueError(f"{name} exceeds int32")
+                else:
+                    val = raw_int
+            if repeated:
+                self._values.setdefault(name, []).append(val)
+            else:
+                self._values[name] = val
+                if oneof is not None or ftype == _TYPE_MESSAGE:
+                    self._mark_present(name, oneof)
+        return remaining
+
+    @classmethod
+    def FromString(cls, data: bytes | bytearray | memoryview) -> "_Message":
+        buf = memoryview(data)
+        if buf.nbytes > _MAX_BYTES:
+            raise ValueError("message too large")
+        msg = cls()
+        msg._merge_from(buf.cast("B"), _MAX_FIELDS, 0)
+        return msg
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not type(self):
+            return NotImplemented
+        if self._oneofs != other._oneofs:
+            return False
+        for name, (_, ftype, repeated, oneof, _) in self._FIELDS.items():
+            if repeated:
+                if self._values.get(name, []) != other._values.get(name, []):
+                    return False
+            elif ftype == _TYPE_MESSAGE:
+                sp = name in self._present
+                op = name in other._present
+                if sp != op:
+                    return False
+                if sp and self._values[name] != other._values[name]:
+                    return False
+            elif oneof is not None:
+                sp = name in self._present
+                op = name in other._present
+                if sp != op:
+                    return False
+                default = _SCALAR_DEFAULTS[ftype]
+                if sp and self._values.get(name, default) != other._values.get(
+                    name, default
+                ):
+                    return False
+            else:
+                default = _SCALAR_DEFAULTS[ftype]
+                if self._values.get(name, default) != other._values.get(name, default):
+                    return False
+        return True
+
+    def __repr__(self) -> str:
+        parts = []
+        for name, (_, ftype, repeated, oneof, _) in self._FIELDS.items():
+            if repeated:
+                vals = self._values.get(name)
+                if vals:
+                    parts.append(f"{name}={vals!r}")
+            elif ftype == _TYPE_MESSAGE or oneof is not None:
+                if name in self._present:
+                    val = self._values.get(name, _SCALAR_DEFAULTS[ftype])
+                    parts.append(f"{name}={val!r}")
+            else:
+                val = self._values.get(name)
+                if val:
+                    parts.append(f"{name}={val!r}")
+        return f"{type(self).__name__}({', '.join(parts)})"
+
+class Envelope(_Message):
+    __slots__ = ()
+    _ONEOFS = frozenset(['body'])
+    _FIELDS = {
+        'protocol_major': (1, 13, False, None, None),
+        'protocol_minor': (2, 13, False, None, None),
+        'correlation_id': (3, 9, False, None, None),
+        'worker_session_id': (4, 9, False, None, None),
+        'executor_id': (5, 9, False, None, None),
+        'register_executor': (10, 11, False, 'body', None),
+        'registered': (11, 11, False, 'body', None),
+        'ready': (12, 11, False, 'body', None),
+        'workflow_activation': (13, 11, False, 'body', None),
+        'workflow_completion': (14, 11, False, 'body', None),
+        'activity_task': (15, 11, False, 'body', None),
+        'activity_completion': (16, 11, False, 'body', None),
+        'completion_ack': (17, 11, False, 'body', None),
+        'heartbeat': (18, 11, False, 'body', None),
+        'cancellation': (19, 11, False, 'body', None),
+        'drain': (20, 11, False, 'body', None),
+        'drained': (21, 11, False, 'body', None),
+        'protocol_error': (22, 11, False, 'body', None),
+        'permit_request': (23, 11, False, 'body', None),
+        'permit_reply': (24, 11, False, 'body', None),
+        'history_page': (25, 11, False, 'body', None),
+        'permit_cancel': (26, 11, False, 'body', None),
+    }
+
+class Empty(_Message):
+    __slots__ = ()
+    _FIELDS = {
+    }
+
+class SecretFreeRef(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'object_id': (1, 9, False, None, None),
+        'size_bytes': (2, 4, False, None, None),
+        'sha256': (3, 12, False, None, None),
+    }
+
+class Payload(_Message):
+    __slots__ = ()
+    _ONEOFS = frozenset(['data'])
+    _FIELDS = {
+        'codec': (1, 9, False, None, None),
+        'schema_id': (2, 9, False, None, None),
+        'inline_data': (3, 12, False, 'data', None),
+        'blob': (4, 11, False, 'data', None),
+    }
+
+class Failure(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'code': (1, 9, False, None, None),
+        'message': (2, 9, False, None, None),
+        'retryable': (3, 8, False, None, None),
+        'details': (4, 11, False, None, None),
+        'sanitized_stack': (5, 9, False, None, None),
+    }
+
+class SignalDescriptor(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'name': (1, 9, False, None, None),
+        'schema_id': (2, 9, False, None, None),
+    }
+
+class Definition(_Message):
+    __slots__ = ()
+    class Kind:
+        KIND_UNSPECIFIED = 0
+        WORKFLOW = 1
+        ACTIVITY = 2
+        RECONCILE = 3
+    KIND_UNSPECIFIED = 0
+    WORKFLOW = 1
+    ACTIVITY = 2
+    RECONCILE = 3
+    _FIELDS = {
+        'kind': (1, 14, False, None, {'KIND_UNSPECIFIED': 0, 'WORKFLOW': 1, 'ACTIVITY': 2, 'RECONCILE': 3}),
+        'name': (2, 9, False, None, None),
+        'input_schema_id': (3, 9, False, None, None),
+        'output_schema_id': (4, 9, False, None, None),
+        'signals': (5, 11, True, None, None),
+        'registration_id': (6, 9, False, None, None),
+    }
+
+class RegisterExecutor(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'build_id': (1, 9, False, None, None),
+        'pool': (2, 9, False, None, None),
+        'slots': (3, 13, False, None, None),
+        'handlers': (4, 11, True, None, None),
+        'capabilities': (5, 9, True, None, None),
+    }
+
+class Registered(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'max_frame_bytes': (1, 13, False, None, None),
+        'heartbeat_interval_ms': (2, 13, False, None, None),
+        'capabilities': (3, 9, True, None, None),
+    }
+
+class Ready(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'slots': (1, 13, False, None, None),
+    }
+
+class Token(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'namespace': (1, 9, False, None, None),
+        'tenant_id': (2, 9, False, None, None),
+        'run_id': (3, 9, False, None, None),
+        'command_id': (4, 9, False, None, None),
+        'attempt_id': (5, 9, False, None, None),
+        'epoch': (6, 4, False, None, None),
+        'step_id': (7, 9, False, None, None),
+    }
+
+class Task(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'token': (1, 11, False, None, None),
+        'handler': (2, 9, False, None, None),
+        'input': (3, 11, False, None, None),
+        'deadline_unix_ms': (4, 3, False, None, None),
+        'traceparent': (5, 9, False, None, None),
+        'registration_id': (6, 9, False, None, None),
+    }
+
+class WorkflowActivation(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'task': (1, 11, False, None, None),
+        'base_revision': (2, 4, False, None, None),
+        'more_pages': (4, 8, False, None, None),
+        'replay_json': (5, 12, False, None, None),
+    }
+
+class HistoryPage(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'token': (1, 11, False, None, None),
+        'base_revision': (2, 4, False, None, None),
+        'more_pages': (4, 8, False, None, None),
+        'replay_json': (5, 12, False, None, None),
+    }
+
+class Divergence(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'seq': (1, 4, False, None, None),
+        'expected': (2, 9, False, None, None),
+        'actual': (3, 9, False, None, None),
+        'location': (4, 9, False, None, None),
+    }
+
+class WorkflowCompletion(_Message):
+    __slots__ = ()
+    _ONEOFS = frozenset(['outcome'])
+    _FIELDS = {
+        'token': (1, 11, False, None, None),
+        'base_revision': (2, 4, False, None, None),
+        'commands_json': (4, 12, False, None, None),
+        'waiting': (10, 11, False, 'outcome', None),
+        'success': (11, 11, False, 'outcome', None),
+        'failure': (12, 11, False, 'outcome', None),
+        'non_deterministic': (13, 11, False, 'outcome', None),
+        'continue_as_new': (14, 11, False, 'outcome', None),
+    }
+
+class ActivityTask(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'task': (1, 11, False, None, None),
+        'effect_id': (2, 9, False, None, None),
+        'attempt_number': (3, 13, False, None, None),
+        'heartbeat_timeout_ms': (4, 4, False, None, None),
+        'cancel_policy': (5, 9, False, None, None),
+        'reconcile': (6, 8, False, None, None),
+    }
+
+class ActivityCompletion(_Message):
+    __slots__ = ()
+    _ONEOFS = frozenset(['outcome'])
+    _FIELDS = {
+        'token': (1, 11, False, None, None),
+        'success': (2, 11, False, 'outcome', None),
+        'failure': (3, 11, False, 'outcome', None),
+        'unknown': (4, 11, False, 'outcome', None),
+    }
+
+class CompletionAck(_Message):
+    __slots__ = ()
+    class Status:
+        STATUS_UNSPECIFIED = 0
+        COMMITTED = 1
+        DUPLICATE = 2
+        STALE = 3
+        CONFLICT = 4
+        REVISION_CONFLICT = 5
+    STATUS_UNSPECIFIED = 0
+    COMMITTED = 1
+    DUPLICATE = 2
+    STALE = 3
+    CONFLICT = 4
+    REVISION_CONFLICT = 5
+    _FIELDS = {
+        'token': (1, 11, False, None, None),
+        'status': (2, 14, False, None, {'STATUS_UNSPECIFIED': 0, 'COMMITTED': 1, 'DUPLICATE': 2, 'STALE': 3, 'CONFLICT': 4, 'REVISION_CONFLICT': 5}),
+        'revision': (3, 4, False, None, None),
+    }
+
+class Heartbeat(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'sequence': (1, 4, False, None, None),
+        'free_slots': (2, 13, False, None, None),
+        'active': (3, 11, True, None, None),
+        'reported_by_handler': (4, 11, True, None, None),
+    }
+
+class Cancellation(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'token': (1, 11, False, None, None),
+        'reason': (2, 9, False, None, None),
+        'deadline_unix_ms': (3, 3, False, None, None),
+    }
+
+class Drain(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'warn_after_unix_ms': (1, 3, False, None, None),
+    }
+
+class Drained(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'teardown_error': (1, 11, False, None, None),
+    }
+
+class PermitRequest(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'token': (1, 11, False, None, None),
+        'policy': (2, 9, False, None, None),
+        'key': (3, 9, False, None, None),
+    }
+
+class PermitReply(_Message):
+    __slots__ = ()
+    _ONEOFS = frozenset(['result'])
+    _FIELDS = {
+        'token': (1, 11, False, None, None),
+        'granted': (2, 11, False, 'result', None),
+        'denied': (3, 11, False, 'result', None),
+    }
+
+class ProtocolError(_Message):
+    __slots__ = ()
+    _FIELDS = {
+        'code': (1, 9, False, None, None),
+        'message': (2, 9, False, None, None),
+    }
+
+Envelope._FIELDS['register_executor'] = (10, 11, False, 'body', RegisterExecutor)
+Envelope._FIELDS['registered'] = (11, 11, False, 'body', Registered)
+Envelope._FIELDS['ready'] = (12, 11, False, 'body', Ready)
+Envelope._FIELDS['workflow_activation'] = (13, 11, False, 'body', WorkflowActivation)
+Envelope._FIELDS['workflow_completion'] = (14, 11, False, 'body', WorkflowCompletion)
+Envelope._FIELDS['activity_task'] = (15, 11, False, 'body', ActivityTask)
+Envelope._FIELDS['activity_completion'] = (16, 11, False, 'body', ActivityCompletion)
+Envelope._FIELDS['completion_ack'] = (17, 11, False, 'body', CompletionAck)
+Envelope._FIELDS['heartbeat'] = (18, 11, False, 'body', Heartbeat)
+Envelope._FIELDS['cancellation'] = (19, 11, False, 'body', Cancellation)
+Envelope._FIELDS['drain'] = (20, 11, False, 'body', Drain)
+Envelope._FIELDS['drained'] = (21, 11, False, 'body', Drained)
+Envelope._FIELDS['protocol_error'] = (22, 11, False, 'body', ProtocolError)
+Envelope._FIELDS['permit_request'] = (23, 11, False, 'body', PermitRequest)
+Envelope._FIELDS['permit_reply'] = (24, 11, False, 'body', PermitReply)
+Envelope._FIELDS['history_page'] = (25, 11, False, 'body', HistoryPage)
+Envelope._FIELDS['permit_cancel'] = (26, 11, False, 'body', Token)
+Payload._FIELDS['blob'] = (4, 11, False, 'data', SecretFreeRef)
+Failure._FIELDS['details'] = (4, 11, False, None, Payload)
+Definition._FIELDS['signals'] = (5, 11, True, None, SignalDescriptor)
+RegisterExecutor._FIELDS['handlers'] = (4, 11, True, None, Definition)
+Task._FIELDS['token'] = (1, 11, False, None, Token)
+Task._FIELDS['input'] = (3, 11, False, None, Payload)
+WorkflowActivation._FIELDS['task'] = (1, 11, False, None, Task)
+HistoryPage._FIELDS['token'] = (1, 11, False, None, Token)
+WorkflowCompletion._FIELDS['token'] = (1, 11, False, None, Token)
+WorkflowCompletion._FIELDS['waiting'] = (10, 11, False, 'outcome', Empty)
+WorkflowCompletion._FIELDS['success'] = (11, 11, False, 'outcome', Payload)
+WorkflowCompletion._FIELDS['failure'] = (12, 11, False, 'outcome', Failure)
+WorkflowCompletion._FIELDS['non_deterministic'] = (13, 11, False, 'outcome', Divergence)
+WorkflowCompletion._FIELDS['continue_as_new'] = (14, 11, False, 'outcome', Payload)
+ActivityTask._FIELDS['task'] = (1, 11, False, None, Task)
+ActivityCompletion._FIELDS['token'] = (1, 11, False, None, Token)
+ActivityCompletion._FIELDS['success'] = (2, 11, False, 'outcome', Payload)
+ActivityCompletion._FIELDS['failure'] = (3, 11, False, 'outcome', Failure)
+ActivityCompletion._FIELDS['unknown'] = (4, 11, False, 'outcome', Failure)
+CompletionAck._FIELDS['token'] = (1, 11, False, None, Token)
+Heartbeat._FIELDS['active'] = (3, 11, True, None, Token)
+Heartbeat._FIELDS['reported_by_handler'] = (4, 11, True, None, Token)
+Cancellation._FIELDS['token'] = (1, 11, False, None, Token)
+Drained._FIELDS['teardown_error'] = (1, 11, False, None, Failure)
+PermitRequest._FIELDS['token'] = (1, 11, False, None, Token)
+PermitReply._FIELDS['token'] = (1, 11, False, None, Token)
+PermitReply._FIELDS['granted'] = (2, 11, False, 'result', Empty)
+PermitReply._FIELDS['denied'] = (3, 11, False, 'result', Failure)
+
+Envelope._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Envelope._FIELDS.items()}
+Empty._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Empty._FIELDS.items()}
+SecretFreeRef._BY_NUM = {v[0]: (k, *v[1:]) for k, v in SecretFreeRef._FIELDS.items()}
+Payload._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Payload._FIELDS.items()}
+Failure._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Failure._FIELDS.items()}
+SignalDescriptor._BY_NUM = {v[0]: (k, *v[1:]) for k, v in SignalDescriptor._FIELDS.items()}
+Definition._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Definition._FIELDS.items()}
+RegisterExecutor._BY_NUM = {v[0]: (k, *v[1:]) for k, v in RegisterExecutor._FIELDS.items()}
+Registered._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Registered._FIELDS.items()}
+Ready._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Ready._FIELDS.items()}
+Token._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Token._FIELDS.items()}
+Task._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Task._FIELDS.items()}
+WorkflowActivation._BY_NUM = {v[0]: (k, *v[1:]) for k, v in WorkflowActivation._FIELDS.items()}
+HistoryPage._BY_NUM = {v[0]: (k, *v[1:]) for k, v in HistoryPage._FIELDS.items()}
+Divergence._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Divergence._FIELDS.items()}
+WorkflowCompletion._BY_NUM = {v[0]: (k, *v[1:]) for k, v in WorkflowCompletion._FIELDS.items()}
+ActivityTask._BY_NUM = {v[0]: (k, *v[1:]) for k, v in ActivityTask._FIELDS.items()}
+ActivityCompletion._BY_NUM = {v[0]: (k, *v[1:]) for k, v in ActivityCompletion._FIELDS.items()}
+CompletionAck._BY_NUM = {v[0]: (k, *v[1:]) for k, v in CompletionAck._FIELDS.items()}
+Heartbeat._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Heartbeat._FIELDS.items()}
+Cancellation._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Cancellation._FIELDS.items()}
+Drain._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Drain._FIELDS.items()}
+Drained._BY_NUM = {v[0]: (k, *v[1:]) for k, v in Drained._FIELDS.items()}
+PermitRequest._BY_NUM = {v[0]: (k, *v[1:]) for k, v in PermitRequest._FIELDS.items()}
+PermitReply._BY_NUM = {v[0]: (k, *v[1:]) for k, v in PermitReply._FIELDS.items()}
+ProtocolError._BY_NUM = {v[0]: (k, *v[1:]) for k, v in ProtocolError._FIELDS.items()}
+Envelope._ENCODERS = tuple(_encoders(Envelope._BY_NUM))
+Empty._ENCODERS = tuple(_encoders(Empty._BY_NUM))
+SecretFreeRef._ENCODERS = tuple(_encoders(SecretFreeRef._BY_NUM))
+Payload._ENCODERS = tuple(_encoders(Payload._BY_NUM))
+Failure._ENCODERS = tuple(_encoders(Failure._BY_NUM))
+SignalDescriptor._ENCODERS = tuple(_encoders(SignalDescriptor._BY_NUM))
+Definition._ENCODERS = tuple(_encoders(Definition._BY_NUM))
+RegisterExecutor._ENCODERS = tuple(_encoders(RegisterExecutor._BY_NUM))
+Registered._ENCODERS = tuple(_encoders(Registered._BY_NUM))
+Ready._ENCODERS = tuple(_encoders(Ready._BY_NUM))
+Token._ENCODERS = tuple(_encoders(Token._BY_NUM))
+Task._ENCODERS = tuple(_encoders(Task._BY_NUM))
+WorkflowActivation._ENCODERS = tuple(_encoders(WorkflowActivation._BY_NUM))
+HistoryPage._ENCODERS = tuple(_encoders(HistoryPage._BY_NUM))
+Divergence._ENCODERS = tuple(_encoders(Divergence._BY_NUM))
+WorkflowCompletion._ENCODERS = tuple(_encoders(WorkflowCompletion._BY_NUM))
+ActivityTask._ENCODERS = tuple(_encoders(ActivityTask._BY_NUM))
+ActivityCompletion._ENCODERS = tuple(_encoders(ActivityCompletion._BY_NUM))
+CompletionAck._ENCODERS = tuple(_encoders(CompletionAck._BY_NUM))
+Heartbeat._ENCODERS = tuple(_encoders(Heartbeat._BY_NUM))
+Cancellation._ENCODERS = tuple(_encoders(Cancellation._BY_NUM))
+Drain._ENCODERS = tuple(_encoders(Drain._BY_NUM))
+Drained._ENCODERS = tuple(_encoders(Drained._BY_NUM))
+PermitRequest._ENCODERS = tuple(_encoders(PermitRequest._BY_NUM))
+PermitReply._ENCODERS = tuple(_encoders(PermitReply._BY_NUM))
+ProtocolError._ENCODERS = tuple(_encoders(ProtocolError._BY_NUM))

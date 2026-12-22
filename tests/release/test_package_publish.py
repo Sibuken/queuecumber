@@ -190,7 +190,7 @@ def test_postgres_is_optional() -> None:
     backend = {"psycopg", "sqlalchemy"}
     base = names(project["dependencies"])
     assert base.isdisjoint(backend | {"alembic"})
-    assert "protobuf" in base
+    assert not base
     assert names(project["optional-dependencies"]["postgres"]) == backend
 
 

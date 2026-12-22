@@ -86,7 +86,7 @@ pub struct Executor {
     session: String,
     id: String,
     catalog: Value,
-    pool: String,
+    pools: Vec<String>,
     slots: usize,
 }
 struct InFlight {
@@ -142,7 +142,17 @@ impl Executor {
         db: Option<Arc<dyn LogSink>>,
         probe: bool,
     ) -> Result<Self> {
-        check(slots >= 1 && (pool == "async_io" || slots == 1))?;
+        let pools: Vec<String> = pool
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        check(!pools.is_empty() && slots >= 1)?;
+        if pools.len() > 1 {
+            check(!pools.iter().any(|p| p == "isolated"))?;
+        } else if pools[0] == "isolated" {
+            check(slots == 1)?;
+        }
         let (parent, child) = Pair::pair()?;
         parent.set_nonblocking(true)?;
         let session = init.session.clone();
@@ -171,6 +181,7 @@ impl Executor {
                     {
                         return Err(Error::from_raw_os_error(libc::ECHILD));
                     }
+                    let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
                     Ok(())
                 });
             }
@@ -204,7 +215,7 @@ impl Executor {
             id,
             session,
             catalog: init.catalog.clone(),
-            pool: pool.into(),
+            pools,
             slots,
         };
         let hello = ex.read().await?;
@@ -218,7 +229,7 @@ impl Executor {
         )?;
         let mut expected: std::collections::HashSet<_> = required(ex.catalog.as_object())?
             .iter()
-            .filter(|(_, d)| d["pool"] == pool)
+            .filter(|(_, d)| ex.pools.iter().any(|p| d["pool"] == p.as_str()))
             .map(|(k, _)| k.clone())
             .collect();
         check(!expected.is_empty())?;
@@ -298,7 +309,8 @@ impl Executor {
         let token = Token::from(&j.owner.token);
         let name = j.handler.clone();
         let def = &self.catalog[&name];
-        check(def["pool"] == self.pool)?;
+        let pool_name = string(&def["pool"])?;
+        check(self.pools.iter().any(|p| p == &pool_name))?;
         let schema = def["output"].clone();
         let corr = required(token.attempt_id.clone())?;
         let task = Task {
@@ -313,7 +325,7 @@ impl Executor {
                 .and_then(|id| Some(format!("00-{id}-{}-01", id.get(16..32)?))),
         };
         let mut env = self.envelope(&corr);
-        let wf = self.pool == "workflow";
+        let wf = pool_name == "workflow";
         if wf {
             env.workflow_activation = Some(WorkflowActivation {
                 task: Some(task),
@@ -723,7 +735,7 @@ impl Executor {
                 Some((slot_idx, job)) = offers.next(), if !offers.is_empty() => {
                     let job = job?;
                     if stopping {
-                        if self.pool != "workflow" {
+                        if self.catalog[&job.request.handler]["pool"] != "workflow" {
                             db.finish(&job.request.owner, job.request.base, &json!({"not_sent":true}))
                                 .await?;
                         }
@@ -876,7 +888,7 @@ impl Executor {
                             entry.cancelled,
                         )?;
                     } else if let Some(cancel_token) = reply.permit_cancel {
-                        check(self.pool != "workflow")?;
+                        check(self.pools.iter().any(|p| p != "workflow"))?;
                         permits.cancel(&required(reply.correlation_id)?, &cancel_token)?;
                     } else if let Some(h) = reply.heartbeat {
                         let seq = h.sequence.unwrap_or_default();
@@ -1168,7 +1180,7 @@ mod tests {
             session: session.clone(),
             id: id.clone(),
             catalog,
-            pool: "async_io".into(),
+            pools: vec!["async_io".into()],
             slots,
         };
         (ex, peer, session, id)

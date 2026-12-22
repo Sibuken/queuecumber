@@ -2,7 +2,7 @@
 
 Configure the environment of each process. Keep database credentials in a secret store. The [tutorial](../tutorial/first-workflow.md) uses local credentials for an isolated database.
 
-Python processes use role-specific Pydantic settings from `queuecumber.settings`. Names are case-sensitive. Export variables in the process environment. The SDK does not read a local `.env` file automatically. Restart long-running processes after changing configuration.
+Python processes use role-specific settings from `queuecumber.settings`. Names are case-sensitive. Export variables in the process environment. The SDK does not read a local `.env` file automatically. Restart long-running processes after changing configuration.
 
 ## Worker and migration
 
@@ -20,14 +20,16 @@ For connection URL formats and per-process credentials see [PostgreSQL client se
 | `QUEUECUMBER_OUTBOX_DSN` | Application database for outbox commands. The relay uses QUEUECUMBER_DSN for delivery. See [two databases](../backend/outbox.md) |
 | `QUEUECUMBER_BUILD` | Immutable build ID. The initial local deployment uses `001` |
 | `QUEUECUMBER_QUEUE` | Worker queue. Default `default` |
-| `QUEUECUMBER_POOLS` | [Automatic sizing](../deployment/scaling.md) with `auto` or JSON such as `{"workflow":1,"async_io":"auto"}` |
+| `QUEUECUMBER_POOLS` | Defaults to [automatic sizing](../deployment/scaling.md) (`auto`). Use `{}` for one process per pool or JSON such as `{"workflow":1,"async_io":"auto"}` |
+| `QUEUECUMBER_MALLOC_TRIM` | Set to `1` to collect garbage and return free memory to glibc after the executor becomes idle. Disabled by default, including with `PYTHONMALLOC=malloc` |
+| `QUEUECUMBER_MALLOC_TRIM_DELAY_S` | Idle time before trimming in seconds. Default 1.5. New work cancels the pending trim |
 | `QUEUECUMBER_CPU_LIMIT` | Per-worker CPU budget for planning in cores, for example `1.5` |
 | `QUEUECUMBER_MEMORY_LIMIT` | Per-worker memory budget for planning, for example `768MiB` or `2GiB`. Bare integers are MiB |
 | `QUEUECUMBER_HTTP` | Internal probe address. Default `127.0.0.1:8080` |
 | `QUEUECUMBER_DRAIN_WARN_MS` | [Slow drain warning](../deployment/shutdown.md). Default 300000 ms |
 | `QUEUECUMBER_TERMINATION_MS` | Shutdown budget after SIGTERM. Default 50000 ms |
 
-A pool normally starts with one process. A zero pool count starts its first process on demand. Scaling the last container to zero requires an independent watcher. See [deploy and drain](../guides/deploy.md).
+With automatic sizing, workflow and async activities share processes. Use `queuecumber worker plan` to preview capacity. A zero pool count starts its first process on demand. Scaling the last container to zero requires an independent watcher. See [deploy and drain](../guides/deploy.md).
 
 ### Budget PostgreSQL connections
 

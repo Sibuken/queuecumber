@@ -1413,11 +1413,6 @@ wheels = [
 name = "queuecumber"
 version = "0.4.1"
 source = { editable = "../" }
-dependencies = [
-    { name = "protobuf" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-]
 
 [package.optional-dependencies]
 postgres = [
@@ -1427,10 +1422,7 @@ postgres = [
 
 [package.metadata]
 requires-dist = [
-    { name = "protobuf", specifier = "~=7.37.0" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = "~=3.3.10" },
-    { name = "pydantic", specifier = "~=2.14.4" },
-    { name = "pydantic-settings", specifier = "~=2.16.4" },
     { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'postgres'", specifier = ">=2.0.44,<2.2" },
 ]
 provides-extras = ["postgres"]
@@ -1439,6 +1431,7 @@ provides-extras = ["postgres"]
 dev = [
     { name = "jsonschema", specifier = "~=4.26.0" },
     { name = "packaging", specifier = "~=26.0" },
+    { name = "protobuf", specifier = "~=7.37.0" },
     { name = "protoc-wheel-0", specifier = "~=30.2" },
     { name = "pyrefly", specifier = "~=1.5.3" },
     { name = "pytest", specifier = "~=9.2.0" },

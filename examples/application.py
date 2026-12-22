@@ -5,10 +5,7 @@
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from sqlalchemy.ext.asyncio import create_async_engine
-
 from queuecumber import App, Client
-from queuecumber.settings import JournalSettings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -19,6 +16,10 @@ app = App("cloud")
 @asynccontextmanager
 async def client() -> AsyncGenerator[Client]:
     """Create a scoped client for the example application."""
+    from sqlalchemy.ext.asyncio import create_async_engine  # noqa: PLC0415
+
+    from queuecumber.settings import JournalSettings  # noqa: PLC0415
+
     url = (
         JournalSettings()
         .dsn.get_secret_value()

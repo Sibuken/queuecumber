@@ -635,6 +635,8 @@ def test_ac105_reconnect_capacity_earlier_timer(db: psycopg.Connection) -> None:
         os.environ,
         QC_TEST="1",
         NODE="listen-test",
+        # Keep the second activity queued while the same process serves timers.
+        QUEUECUMBER_POOLS='{"shared":{"processes":1,"pools":{"workflow":1,"async_io":1}}}',
         QUEUECUMBER_LISTEN_DSN=os.environ["QUEUECUMBER_LISTEN_DSN"]
         + "?application_name=ac105",
     )
