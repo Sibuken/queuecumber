@@ -20,6 +20,7 @@ from examples.vm_batch import (
     batch,
     compensated_parent,
     delete,
+    numeric_compensation,
     saga,
     spawn,
     sync,
@@ -409,6 +410,18 @@ async def test_ac303(lab: tuple[psycopg.Connection, Client], order: str) -> None
         assert one(db, "select count(*) from timers where run_id=%s", r) == int(
             order != "early",
         )
+
+
+@pytest.mark.parametrize("case", ["negative_zero", "exponent"])
+async def test_compensation_replay_after_timer(
+    lab: tuple[psycopg.Connection, Client],
+    case: str,
+) -> None:
+    db, c = lab
+    h = await c.start(numeric_compensation, case)
+    with worker():
+        assert await h.result(10) == "ok"
+    assert any(e["event"] == "TimerFired" for e in events(db, h.run_id))
 
 
 async def test_ac304(lab: tuple[psycopg.Connection, Client]) -> None:

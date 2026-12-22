@@ -13,7 +13,8 @@ import pytest
 
 from examples import snapshot
 from examples.snapshot import SnapshotRequest, create_snapshot, prepare_snapshot
-from queuecumber import App, RetryPolicy, WorkflowContext, activate
+from queuecumber import App, OnFailure, RetryPolicy, WorkflowContext, activate
+from queuecumber.workflow import deterministic
 
 archive = json.loads(Path("tests/recovery/snapshot.json").read_text())[
     "expected_projection"
@@ -147,3 +148,72 @@ async def test_deterministic_cache_skips_disassembly_but_catches_monkeypatch(
     decision = await activate(prepare_snapshot, archive[0]["input"], archive, "run")
     assert decision["divergence"]["seq"] == 2
     assert calls == 1  # Only inspect.getclosurevars re-runs on invalidation.
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [(True, 1), (1, 1.0), (True, 1.0), (False, -0.0), (10**16 + 1, 1e16)],
+)
+async def test_compensation_replay(old: object, new: object) -> None:
+    app = App("rollback")
+
+    @app.activity(name="undo")
+    async def undo(value: dict) -> dict:
+        return value
+
+    @app.workflow(name="reserve")
+    async def reserve(ctx: WorkflowContext, value: dict) -> str:
+        ctx.defer(undo, value)
+        ctx.defer(undo, {"id": 2}, on_failure=OnFailure.CONTINUE)
+        return "ok"
+
+    value = {"items": [{"a": old, "b": 2}]}
+    recorded = await activate(reserve, value, [], "run")
+    first, second = [
+        dict(event="CommandRecorded", **cmd) for cmd in recorded["deferred"]
+    ]
+    assert first["on_failure"] == "STOP"
+    assert second["on_failure"] == "CONTINUE"
+    first["input"] = {"items": [{"b": 2, "a": old}]}
+    assert await activate(reserve, value, [first, second], "run") == {"success": "ok"}
+
+    for history, seq in (
+        ([dict(first, input={"items": [{"a": new, "b": 2}]}), second], 1),
+        ([dict(first, input=second["input"]), dict(second, input=value)], 1),
+        ([first, dict(second, on_failure="STOP")], 2),
+    ):
+        decision = await activate(reserve, value, history, "run")
+        assert decision["divergence"]["seq"] == seq
+
+
+def test_revalidate_workflow_code() -> None:
+    async def workflow() -> float:
+        return 1.0
+
+    async def unsafe() -> float:
+        return time.time()
+
+    deterministic(workflow)
+    workflow.__code__ = unsafe.__code__
+    with pytest.raises(ValueError, match="unsupported workflow reference time"):
+        deterministic(workflow)
+
+
+@pytest.mark.parametrize("replace_code", [True, False])
+def test_revalidate_helper(*, replace_code: bool) -> None:
+    def helper() -> float:
+        return 1.0
+
+    def unsafe() -> float:
+        return time.time()
+
+    async def workflow() -> float:
+        return helper()
+
+    deterministic(workflow)
+    if replace_code:
+        helper.__code__ = unsafe.__code__
+    else:
+        helper = unsafe
+    with pytest.raises(ValueError, match="unsupported workflow reference time"):
+        deterministic(workflow)
