@@ -70,25 +70,45 @@ def test_accounting(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("filename", "layouts"),
+    ("filename", "layouts", "rounds", "heading"),
     [
-        ("memory-results.csv", ("master", "dedicated", "shared", "upb")),
-        ("memory-balanced.csv", ("master", "balanced")),
+        (
+            "memory-results.csv",
+            ("master", "dedicated", "shared", "upb"),
+            4,
+            "Measurements",
+        ),
+        (
+            "memory-balanced.csv",
+            ("master", "balanced"),
+            4,
+            "Check the CPU latency trade-off",
+        ),
+        (
+            "memory-automatic.csv",
+            ("old-default", "old-auto", "default"),
+            3,
+            "Automatic pool selection",
+        ),
     ],
 )
-def test_published_medians(filename: str, layouts: tuple[str, ...]) -> None:
+def test_published_medians(
+    filename: str,
+    layouts: tuple[str, ...],
+    rounds: int,
+    heading: str,
+) -> None:
     report = Path(__file__).with_name("memory.md").read_text()
     with Path(__file__).with_name(filename).open(newline="") as source:
         rows = list(csv.DictReader(source))
-    assert len(rows) == 4 * len(CASES) * len(layouts)
-    tables = report.split("## Check the CPU latency trade-off")
-    section = tables[int("balanced" in layouts)]
+    assert len(rows) == rounds * len(CASES) * len(layouts)
+    section = report.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
     for case, attempts in CASES:
         for layout in layouts:
             trials = [
                 r for r in rows if r["case"] == case.label and r["layout"] == layout
             ]
-            assert sorted(int(r["round"]) for r in trials) == [1, 2, 3, 4]
+            assert sorted(int(r["round"]) for r in trials) == list(range(1, rounds + 1))
             for trial in trials:
                 assert int(trial["runs"]) == case.count
                 assert int(trial["attempts"]) == attempts * case.count

@@ -35,6 +35,13 @@ fn default_slots() -> usize {
 
 const SHARED_POOL_KEY: &str = "shared";
 
+fn shared_io(processes: usize, slots: usize) -> PoolConfig {
+    PoolConfig::Shared(SharedPoolConfig {
+        processes,
+        pools: BTreeMap::from([("workflow".into(), 1), ("async_io".into(), slots)]),
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ProcessSpec {
     pub pool: String,
@@ -194,7 +201,7 @@ impl Plan {
         let raw = setting("QUEUECUMBER_POOLS")?;
         Self::build(
             init,
-            raw.as_deref().unwrap_or("{}"),
+            raw.as_deref().unwrap_or("auto"),
             Resources::configured()?,
         )
     }
@@ -243,6 +250,16 @@ impl Plan {
                 serde_json::from_value(value).map_err(|_| invalid())?
             };
             pools.insert(pool, config);
+        }
+        // Pack the minimum before checking memory. A fixed or lazy pool must
+        // never be pulled into another process, even on a constrained host.
+        if automatic.contains("workflow")
+            && automatic.contains("async_io")
+            && !pools.contains_key(SHARED_POOL_KEY)
+        {
+            pools.remove("workflow");
+            pools.remove("async_io");
+            pools.insert(SHARED_POOL_KEY.into(), shared_io(1, 1));
         }
         let specs = build_pool_specs(init, pools.clone())?;
         let budget_mib = resources
@@ -294,18 +311,22 @@ impl Plan {
     fn expand(&mut self, init: &Session) {
         let cpu = self.resources.cpu;
         let target = ((cpu * 2.) as usize).clamp(1, 8);
+        let shared = self.automatic.contains("async_io") && !self.pools.contains_key("async_io");
+        let io_pool = if shared { SHARED_POOL_KEY } else { "async_io" };
+        let io_layout = |(processes, slots)| {
+            if shared {
+                shared_io(processes, slots)
+            } else {
+                PoolConfig::Detailed(DetailedPoolConfig { processes, slots })
+            }
+        };
         // Reserve cheap slots on the first event loop before buying whole
         // compute processes. Otherwise spare CPUs can crowd out async work.
         if self.automatic.contains("async_io") && self.automatic.contains("isolated") {
             self.choose(
                 init,
-                "async_io",
-                (2..=target.min(4)).rev().map(|slots| {
-                    PoolConfig::Detailed(DetailedPoolConfig {
-                        processes: 1,
-                        slots,
-                    })
-                }),
+                io_pool,
+                (2..=target.min(4)).rev().map(|n| io_layout((1, n))),
             );
         }
         if self.automatic.contains("isolated") {
@@ -313,27 +334,45 @@ impl Plan {
             self.choose(init, "isolated", (2..=n).rev().map(PoolConfig::Count));
         }
         if self.automatic.contains("async_io") {
-            // Four event loops retained batch throughput in the orders bench.
-            // If that exceeds the budget, try packing the same work more tightly.
-            let candidates = [
-                (4, 2),
-                (2, 4),
-                (3, 2),
-                (2, 3),
-                (2, 2),
-                (1, 4),
-                (1, 3),
-                (1, 2),
-            ]
-            .into_iter()
-            .filter(|(processes, slots)| processes * slots <= target)
-            .map(|(processes, slots)| {
-                PoolConfig::Detailed(DetailedPoolConfig { processes, slots })
-            });
-            self.choose(init, "async_io", candidates);
+            if shared {
+                // Prefer one event loop per two cores. Try denser layouts at
+                // the same capacity before reducing concurrency.
+                let loops = (cpu / 2.).ceil().clamp(1., 4.) as usize;
+                let choices = (2..=target).rev().flat_map(|n| {
+                    (1..=loops)
+                        .rev()
+                        .filter(move |&k| n % k == 0)
+                        .map(move |k| (k, n / k))
+                });
+                self.choose(init, io_pool, choices.map(io_layout));
+            } else {
+                // Retain the dedicated policy when the workflow pool is pinned.
+                let candidates = [
+                    (4, 2),
+                    (2, 4),
+                    (3, 2),
+                    (2, 3),
+                    (2, 2),
+                    (1, 4),
+                    (1, 3),
+                    (1, 2),
+                ]
+                .into_iter()
+                .filter(|(processes, slots)| processes * slots <= target)
+                .map(io_layout);
+                self.choose(init, io_pool, candidates);
+            }
         }
         if self.automatic.contains("blocking_io") && cpu >= 2. {
-            self.choose(init, "blocking_io", [PoolConfig::Count(2)]);
+            // Keep blocking calls off the event loops. Prefer separate
+            // interpreters, then add a second thread per process.
+            let choices = [(2, 2), (2, 1), (1, 2)]
+                .into_iter()
+                .filter(|(processes, slots)| (processes * slots) as f64 <= cpu)
+                .map(|(processes, slots)| {
+                    PoolConfig::Detailed(DetailedPoolConfig { processes, slots })
+                });
+            self.choose(init, "blocking_io", choices);
         }
     }
 
@@ -411,7 +450,9 @@ impl Plan {
                 .specs
                 .iter()
                 .any(|s| s.pool_slots.contains_key(name) && s.lazy);
-            let mode = if self.automatic.contains(name) {
+            let mode = if is_shared && self.automatic.contains(name) {
+                "auto/shared"
+            } else if self.automatic.contains(name) {
                 "auto"
             } else if is_shared && is_lazy {
                 "shared/lazy"
@@ -625,45 +666,95 @@ mod tests {
         }
     }
     #[test]
-    fn spread_async_slots_and_protect_io_on_tight_budgets() {
+    fn ac202_auto_shares_event_loops_and_charges_each_process_once() {
         let catalog = test_catalog();
-        for n in [2, 3, 4] {
-            let p = Plan::build(&catalog, "auto", resources(n as f64, 2048)).unwrap();
+        for (cpu, processes, slots) in [(1., 1, 2), (2., 1, 4), (3., 2, 3), (4., 2, 4), (8., 4, 2)]
+        {
+            let p = Plan::build(&catalog, "auto", resources(cpu, 4096)).unwrap();
             assert_eq!(
-                p.report()["pools"]["async_io"],
-                json!({"processes":n,"slots":2})
+                p.report()["pools"]["shared"],
+                json!({
+                    "processes":processes,"pools":{"workflow":1,"async_io":slots}
+                })
+            );
+            assert_eq!(p.capacity["workflow"], processes);
+            assert_eq!(p.capacity["async_io"], processes * slots);
+            assert!(
+                p.specs
+                    .iter()
+                    .filter(|s| s.pool == "isolated")
+                    .all(|s| s.slots == 1)
             );
         }
+        let p = Plan::build(&catalog, "auto", resources(4., 2048)).unwrap();
+        assert_eq!(p.specs.len(), 7);
+        assert_eq!(p.estimated_mib, 1280);
+        assert_eq!(
+            p.report()["capacity"],
+            json!({"workflow":2,"isolated":3,"async_io":8,"blocking_io":4})
+        );
+        assert_eq!(
+            p.report()["pools"]["blocking_io"],
+            json!({"processes":2,"slots":2})
+        );
+        let tight = Plan::build(&catalog, "auto", resources(4., 1440)).unwrap();
+        assert_eq!(tight.report()["pools"]["shared"]["processes"], 2);
+        assert_eq!(tight.estimated_mib, 1120);
+        let small = Plan::build(&catalog, "auto", resources(4., 1024)).unwrap();
+        assert_eq!(small.report()["pools"]["shared"]["processes"], 1);
+        assert!(small.capacity["async_io"] >= 4);
+        assert!(small.estimated_mib <= 819);
         let p = Plan::build(&catalog, "auto", resources(16., 1200)).unwrap();
         assert_eq!(p.capacity["async_io"], 4);
-        assert_eq!(p.capacity["isolated"], 3);
-        assert_eq!(p.estimated_mib, 928);
+        assert_eq!(p.capacity["isolated"], 4);
+        assert_eq!(p.estimated_mib, 960);
     }
 
     #[test]
-    fn auto_mixed_and_manual_caps() {
+    fn ac202_minimum_and_explicit_layouts() {
         let catalog = test_catalog();
-        let p = Plan::build(&catalog, "auto", resources(4., 1024)).unwrap();
-        assert_eq!(p.estimated_mib, 800);
-        assert_eq!(
-            p.report()["capacity"],
-            json!({"workflow":1,"isolated":2,"async_io":4,"blocking_io":1})
+        for resources in [
+            resources(4., 600),
+            Resources {
+                memory_mib: None,
+                ..resources(4., 2048)
+            },
+            Resources {
+                memory_pressure: true,
+                ..resources(4., 2048)
+            },
+        ] {
+            let p = Plan::build(&catalog, "auto", resources).unwrap();
+            assert_eq!(p.specs.len(), 3);
+            assert_eq!(p.estimated_mib, 480);
+            assert_eq!(p.report()["total_slots"], 4);
+        }
+        assert!(Plan::build(&catalog, "auto", resources(4., 599)).is_err());
+        let fixed = Plan::build(&catalog, "{}", resources(4., 2048)).unwrap();
+        assert_eq!(fixed.specs.len(), 4);
+        assert!(fixed.automatic.is_empty());
+        for raw in [
+            r#"{"workflow":0,"async_io":"auto"}"#,
+            r#"{"workflow":"auto","async_io":2}"#,
+            r#"{"async_io":"auto"}"#,
+        ] {
+            let p = Plan::build(&catalog, raw, resources(4., 2048)).unwrap();
+            assert!(p.specs.iter().all(|s| s.pools.len() == 1));
+        }
+        let p=Plan::build(&catalog,r#"{"shared":{"processes":0,"pools":{"blocking_io":2}},"workflow":"auto","async_io":"auto"}"#,resources(4.,2048)).unwrap();
+        assert!(
+            p.specs
+                .iter()
+                .any(|s| s.pool == "blocking_io" && s.lazy && s.slots == 2)
         );
-        let q = Plan::build(&catalog, "auto", resources(4., 2048)).unwrap();
-        assert_eq!(q.estimated_mib, 1472);
-        assert_eq!(
-            q.report()["capacity"],
-            json!({"workflow":1,"isolated":3,"async_io":8,"blocking_io":2})
-        );
-        assert_eq!(
-            q.report()["pools"]["async_io"],
-            json!({"processes":4,"slots":2})
-        );
-        let small = Plan::build(&catalog, "auto", resources(4., 1440)).unwrap();
-        assert_eq!(
-            small.report()["pools"]["async_io"],
-            json!({"processes":2,"slots":4})
-        );
+        let p = Plan::build(
+            &catalog,
+            r#"{"workflow":"auto","async_io":"auto","isolated":0}"#,
+            resources(4., 2048),
+        )
+        .unwrap();
+        assert!(p.specs.iter().any(|s| s.pools.len() == 2));
+        assert!(p.specs.iter().any(|s| s.pool == "isolated" && s.lazy));
         let q = Plan::build(
             &catalog,
             r#"{"async_io":0,"isolated":"auto","workflow":2}"#,
@@ -704,7 +795,6 @@ mod tests {
     }
     #[test]
     fn auto_layouts_fit_and_round_trip() {
-        let mut rejected = 0;
         for mask in 1..16 {
             let mut catalog = test_catalog();
             for (i, key) in ["wf", "io", "iso", "blk"].iter().enumerate() {
@@ -718,6 +808,8 @@ mod tests {
                     match Plan::build(&catalog, "auto", r) {
                         Ok(p) => {
                             assert!(p.estimated_mib <= p.budget_mib.unwrap());
+                            assert_eq!(p.specs.iter().any(|s| s.pools.len() == 2), mask & 3 == 3);
+                            assert!(p.capacity.values().sum::<usize>() <= 32);
                             let fixed =
                                 Plan::build(&catalog, &json!(p.pools).to_string(), r).unwrap();
                             assert_eq!(p.specs, fixed.specs);
@@ -728,12 +820,17 @@ mod tests {
                         }
                         Err(e) => {
                             assert!(e.to_string().contains("insufficient memory"));
-                            rejected += 1;
+                            let n = catalog.catalog.as_object().unwrap().len() as u64;
+                            let saving = if mask & 3 == 3 {
+                                PROCESS_MIB - EXTRA_SLOT_MIB
+                            } else {
+                                0
+                            };
+                            assert!(SUPERVISOR_MIB + n * PROCESS_MIB - saving > ram * 80 / 100);
                         }
                     }
                 }
             }
         }
-        assert_eq!(rejected, 420);
     }
 }

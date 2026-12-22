@@ -13,7 +13,7 @@ services:
       QUEUECUMBER_DSN: ${WORKER_DSN:?}
       QUEUECUMBER_LISTEN_DSN: ${WORKER_DSN:?}
       QUEUECUMBER_HTTP: 0.0.0.0:8080
-      QUEUECUMBER_POOLS: ${QUEUECUMBER_POOLS:?}
+      QUEUECUMBER_POOLS: ${QUEUECUMBER_POOLS-auto}
       FAIL_WARM: ${FAIL_WARM:-no}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/readyz',timeout=2)"]

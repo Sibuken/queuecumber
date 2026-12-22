@@ -4,10 +4,10 @@ Start with the [reason for queueing](../guides/queues.md). If eligible work is w
 
 ## Plan capacity automatically
 
-Available in the source tree after 0.4.1. Once you have [installed the journal and catalog](../backend/migrations.md), use the same environment and container limits as the worker.
+Available in the source tree after 0.4.1. Once you have [installed the journal and catalog](../backend/migrations.md), use the same environment and container limits as the worker. With no `QUEUECUMBER_POOLS` variable the worker chooses a layout from the registered handlers, CPU and available memory. Setting it to `auto` has the same effect. Set it to `'{}'` to restore one dedicated process per pool and disable automatic adjustments.
 
 ```bash
-export QUEUECUMBER_POOLS=auto
+unset QUEUECUMBER_POOLS
 queuecumber worker plan
 queuecumber worker plan --json
 queuecumber worker start
@@ -29,17 +29,37 @@ This example tunes only the compute pool. In a partial JSON configuration, omitt
 
 On Linux the supervisor checks CPU affinity, cpusets, fractional quotas and remaining memory in visible cgroup v1 or v2 ancestors. The estimate discounts inactive file cache using the local cgroup’s `inactive_file` (v2) or `total_inactive_file` (v1). The supervisor compares the full charge with `memory.high` and also checks available host memory. On macOS it uses available parallelism and free plus inactive pages. A CPU cap is a planning input. Use container or OS limits to enforce resource isolation.
 
-The worker reserves 20% of available memory. It estimates 64 MiB for supervisor growth, 128 MiB per Python process including the first slot and 32 MiB for each additional slot. With all four pools, four available CPUs and 2 GiB available, the initial plan is one workflow process, three isolated processes, four async processes with two slots each and two blocking I/O processes. The estimate is 1,472 MiB for ten Python processes and fourteen slots.
+The worker reserves 20% of available memory. It estimates 64 MiB for supervisor growth, 128 MiB per Python process including the first slot and 32 MiB for each additional slot. A shared process counts once. With all four pools, four CPUs and 2 GiB available, the plan uses seven Python processes and 17 slots. Its estimate is 1,280 MiB.
 
-The planner reserves the minimum for every registered pool. When compute and async I/O both use automatic sizing, it first fits up to four async slots on one event loop within the CPU and memory budgets. This leaves room for I/O on hosts with many cores and little memory. It then expands compute up to 75% of CPU capacity and async I/O up to two slots per available CPU (eight total). With enough memory it spreads four, six or eight slots over two, three or four processes respectively. Finally it allows up to two blocking I/O processes. The workflow pool keeps one process. It tries smaller layouts when space is tight. Unknown memory or a cgroup memory pressure signal keeps automatic pools at the minimum. If the estimated minimum exceeds a known budget, startup reports the shortfall before registration. Check imports, payload peaks and any native thread pools against real measurements.
+| Processes | Slots per process | Total slots |
+|---|---|---:|
+| 2 shared | 1 workflow and 4 async I/O | 10 |
+| 2 blocking I/O | 2 threads | 4 |
+| 3 isolated | 1 | 3 |
+
+When both `workflow` and `async_io` are automatic, they share event loops unless the configuration already specifies a `shared` group. Each loop has one workflow slot. The planner aims for up to two async slots per CPU, capped at eight. It uses up to one loop per two cores rounded up, with at most four loops. It tries fewer processes with the same async capacity before reducing concurrency. Pin either pool to keep them separate. A partial JSON layout never pulls a fixed, omitted or lazy pool into an automatic group.
+
+The planner reserves the minimum for all pools and up to four async slots before expanding `isolated` to 75% of CPU capacity, rounded down with a minimum of one and a maximum of 16 processes. Each isolated slot always has its own process. Blocking I/O uses up to two dedicated processes with up to two threads each. Unknown memory or a cgroup memory pressure signal keeps automatic pools at the minimum. Startup reports a shortfall if the minimum exceeds a known budget.
 
 Concurrent async activities share one event loop and process resources. Give each task a separate database session. Pin one slot per process when a handler can block the loop or needs exclusive state. A batch of ten orders can start ten external requests **per slot**. Limit external requests and application connections separately. Compare the [eight-slot measurements](../guides/order-load.md) before scaling up.
+
+### What the default costs
+
+We ran three rounds with a single worker, PostgreSQL 15, CPython 3.15 and a 4 CPU, 3 GiB limit per container. This application uses three pools and has no isolated activities. Each workflow calls an async activity and a blocking activity, each waiting 10 ms. The table shows medians at up to 64 concurrent workflows.
+
+| Policy | Python processes | Slots | Workflows/s | p95 ms | Peak worker PSS MiB |
+|---|---:|---:|---:|---:|---:|
+| Previous default, equivalent to `{}` | 3 | 3 | 61.56 | 1,020 | 158 |
+| Previous `auto` | 7 | 11 | 68.75 | 1,009 | 343 |
+| Current default | 4 | 14 | 109.33 | 651 | 206 |
+
+The smallest fixed layout used less memory. The new default reduced memory relative to the previous automatic plan and completed more workflows per second. CPU costs depend on the workload. For the CPU case, PostgreSQL used 24.9% more CPU time per completion than with the previous automatic plan. See `bench/memory.md` for all four workloads and reproduction commands.
 
 ### What changes while running
 
 The supervisor samples its own and executor CPU time and resident memory about every five seconds. Two consecutive samples near the CPU or memory limit halve the affected automatic targets, with a floor of one. In-flight work keeps its lease. The worker waits for capacity before taking more work. Under sustained memory pressure, the supervisor also drains surplus idle processes even when other processes in the pool are busy.
 
-After about a minute without tasks in a pool, the worker keeps one active slot and drains surplus idle processes. When demand returns, three consecutive saturated samples with enough resources and a responsive journal double the target up to the initial ceiling. Growing from one to eight slots takes nine such samples, roughly 45 seconds plus startup and scheduling time. After a reduction due to resource pressure, growth is limited to one slot per three healthy saturated samples. Starting executors count toward the target and receive work only after warm-up. Check `queuecumber_paused_slots`, `queuecumber_busy_slots` and `queuecumber_available_slots` together.
+After about a minute without tasks in a pool, the worker keeps one active slot and drains surplus idle processes. A shared process can drain only when every slot is idle and the other warm processes can cover both pools. Demand in either pool can wake the whole process. Each pool still has its own admission limit. When demand returns, three consecutive saturated samples with enough resources and a responsive journal double the target up to the initial ceiling. Growing from one to eight slots takes nine such samples, roughly 45 seconds plus startup and scheduling time. After a reduction due to resource pressure, growth is limited to one slot per three healthy saturated samples. Starting executors count toward the target and receive work only after warm-up. Check `queuecumber_paused_slots`, `queuecumber_busy_slots` and `queuecumber_available_slots` together.
 
 In a local Docker test with four CPUs, 2 GiB and PostgreSQL 15, we let the async pool shrink to one slot, then submitted eight workflows whose activities waited for a shared release signal. We measured from the first submission until all eight activities were running. Doubling the target took 45.9 seconds. Adding one slot at a time took 106.5 seconds on the same setup. Each policy was tested once. Short tasks can finish before the pool reaches its ceiling.
 
@@ -57,13 +77,13 @@ export QUEUECUMBER_POOLS='{"workflow":1,"async_io":2,"blocking_io":1,"isolated":
 
 One worker now has five executor processes, one slot each. Three replicas offer six asynchronous activity slots and three isolated slots. The remaining slots handle workflows and blocking I/O. Tasks cannot borrow a different pool's free slots. The number of connections inside a Redis pool does not increase this concurrency.
 
-- Omitted pools used by the catalog get one process. Only name pools used by registered handlers.
+- In a JSON layout, omitted pools used by the catalog get one process. Only name pools used by registered handlers.
 - A count of zero creates one lazy slot. Its first job starts the executor. A live supervisor is still required.
 - Fixed layouts allow 32 slots per named pool across all processes and 64 slots per worker, including lazy slots. Automatic expansion stops at 32 total slots.
 
 If five slots in the same pool stay busy and each attempt takes 0.2 seconds on average, that pool can finish about 25 attempts per second before overhead. Measure tail latency, retries and CPU saturation under your workload. For CPU work, start with the available core budget. For I/O, measure downstream connection waits.
 
-## Share a process to reduce memory use
+## Configure a shared process manually
 
 For a catalog with three pools, this layout offers 20 slots in nine Python processes. One process runs four workflow slots and eight async slots. Eight independent processes handle blocking activities.
 
@@ -71,7 +91,7 @@ For a catalog with three pools, this layout offers 20 slots in nine Python proce
 export QUEUECUMBER_POOLS='{"shared":{"processes":1,"pools":{"workflow":4,"async_io":8}},"blocking_io":8}'
 ```
 
-Each entry in `shared.pools` sets the number of slots **per process**. Multiply by `processes` to check the pool limit. Zero processes schedules one lazy process. Omit the shared pools from the top level and keep `isolated` separate. Sharing is opt-in. The worker keeps each pool's capacity separate even when its handlers share an event loop.
+Each entry in `shared.pools` sets the number of slots **per process**. Multiply by `processes` to check the pool limit. Zero processes schedules one lazy process. Omit the shared pools from the top level and keep `isolated` separate. The worker keeps each pool's capacity separate even when its handlers share an event loop.
 
 If a handler blocks the loop, sibling slots can miss heartbeats. A crash or forced exit interrupts every slot in that process. Use separate processes for CPU-heavy Python code and activities that need fault isolation. More threads in one interpreter can help with blocking I/O. They cannot provide the same CPU parallelism on standard CPython.
 

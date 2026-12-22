@@ -79,55 +79,68 @@ impl Limit {
             self.busy = 0;
         }
     }
-    // Each process owns consecutive slots of equal width. Reserve capacity
-    // while starting, but only let warm processes replace other warm ones.
-    fn resize(&self, pool: &str, slots: &mut [Slot]) {
-        let Some(start) = slots.iter().position(|s| s.pool == pool) else {
-            return;
-        };
-        let len = slots[start..].iter().take_while(|s| s.pool == pool).count();
-        let slots = &mut slots[start..start + len];
-        let width = slots[0].width;
-        let mut warm = slots
-            .iter()
-            .filter(|s| s.busy() || (s.state == SlotState::Warm && s.offered()))
-            .count();
-        if self.reclaim {
-            // Prefer the earlier processes used first by the scheduler. A
-            // busy process anywhere in the pool keeps all its leases.
-            for group in slots.rchunks_exact_mut(width) {
-                if warm < self.target + width {
-                    break;
-                }
-                if group
-                    .iter()
-                    .all(|s| s.state == SlotState::Warm && s.offered())
-                {
-                    for slot in group.iter_mut() {
-                        slot.state = SlotState::Parked;
-                    }
-                    // Retain offer senders until the executor starts draining.
-                    group[0].stop.send_replace(true);
-                    warm -= width;
-                }
-            }
+}
+
+// Count each pool independently. A process can own slots from multiple pools
+// and consecutive processes can repeat the same set of pools.
+#[derive(Default)]
+struct Capacity {
+    warm: usize,
+    pending: usize,
+}
+
+fn resize(pools: &BTreeMap<String, Limit>, slots: &mut [Slot]) {
+    let mut counts = BTreeMap::<String, Capacity>::new();
+    for s in slots.iter() {
+        let c = counts.entry(s.pool.clone()).or_default();
+        if s.state == SlotState::Warm && (s.busy() || s.offered()) {
+            c.warm += 1;
+        } else if matches!(s.state, SlotState::Starting | SlotState::Waking) {
+            c.pending += 1;
         }
-        let pending = slots
+    }
+
+    // The supervisor gives every slot in one executor the same stop channel.
+    // Drain in reverse scheduling order. A starting replacement cannot count
+    // towards the warm floor, and no active lease may be interrupted.
+    let same_process = |a: &Slot, b: &Slot| a.stop.same_channel(&b.stop);
+    for group in slots.chunk_by_mut(same_process).rev() {
+        if !group
             .iter()
-            .filter(|s| matches!(s.state, SlotState::Starting | SlotState::Waking))
-            .count();
-        let mut needed = self.target.saturating_sub(warm + pending);
-        for group in slots.chunks_exact_mut(width) {
-            if needed == 0 {
-                break;
+            .all(|s| s.state == SlotState::Warm && s.offered() && pools.contains_key(&s.pool))
+            || !group.iter().any(|s| pools[&s.pool].reclaim)
+        {
+            continue;
+        }
+        // Within each executor the planner emits consecutive slots per pool.
+        if group.chunk_by(|a, b| a.pool == b.pool).all(|part| {
+            let name = &part[0].pool;
+            counts[name].warm >= pools[name].target + part.len()
+        }) {
+            for s in group.iter_mut() {
+                counts.get_mut(&s.pool).unwrap().warm -= 1;
+                s.state = SlotState::Parked;
             }
-            if group[0].state == SlotState::Parked {
-                for slot in group.iter_mut() {
-                    slot.state = SlotState::Waking;
-                }
-                group[0].stop.send_replace(false);
-                needed = needed.saturating_sub(width);
+            group[0].stop.send_replace(true);
+        }
+    }
+
+    // Either pool may wake the whole process. Reserve all its capacity while
+    // warming up so a slow start cannot trigger redundant launches.
+    for group in slots.chunk_by_mut(same_process) {
+        if group[0].state == SlotState::Parked
+            && group.iter().any(|s| {
+                let c = &counts[&s.pool];
+                pools
+                    .get(&s.pool)
+                    .is_some_and(|p| p.target > c.warm + c.pending)
+            })
+        {
+            for s in group.iter_mut() {
+                counts.get_mut(&s.pool).unwrap().pending += 1;
+                s.state = SlotState::Waking;
             }
+            group[0].stop.send_replace(false);
         }
     }
 }
@@ -197,8 +210,8 @@ impl Controller {
                     limit.target
                 );
             }
-            limit.resize(pool, slots);
         }
+        resize(&self.pools, slots);
     }
 
     pub fn apply(&self, slots: &mut [Slot]) {
@@ -241,7 +254,7 @@ mod tests {
             })
             .collect();
         let limit = Limit::new(1);
-        limit.resize("blocking_io", &mut slots);
+        resize(&BTreeMap::from([("blocking_io".into(), limit)]), &mut slots);
         assert!(!*slots[1].stop.borrow());
     }
     #[test]
@@ -432,6 +445,67 @@ mod tests {
         c.apply(&mut slots);
         assert!(!slots[1].ready() && !slots[1].paused() && !slots[1].available());
         assert_eq!(slots[2].state, SlotState::Waking);
+    }
+
+    #[test]
+    fn ac202_shared_process_follows_both_pools() {
+        let (mut c, mut slots, _rx) = setup(6);
+        c.pools = BTreeMap::from([
+            ("async_io".into(), Limit::new(4)),
+            ("workflow".into(), Limit::new(2)),
+        ]);
+        for group in slots.chunks_mut(3) {
+            let stop = watch::channel(false).0;
+            for (slot, name) in group.iter_mut().zip(["async_io", "async_io", "workflow"]) {
+                slot.pool = name.into();
+                slot.width = 3;
+                slot.stop = stop.clone();
+            }
+        }
+        // Async goes idle but workflow still needs both event loops.
+        for _ in 0..IDLE_WINDOWS {
+            c.claimed("workflow", true);
+            c.observe(Sample::idle(false), &mut slots, true);
+        }
+        c.apply(&mut slots);
+        assert!(slots.iter().all(|s| s.state == SlotState::Warm));
+        assert_eq!(slots.iter().filter(|s| s.available()).count(), 3);
+        for _ in 0..IDLE_WINDOWS {
+            c.observe(Sample::idle(false), &mut slots, true);
+        }
+        assert!(
+            slots[3..]
+                .iter()
+                .all(|s| s.state == SlotState::Parked && *s.stop.borrow())
+        );
+        for _ in 0..3 {
+            c.claimed("workflow", true);
+            c.observe(Sample::idle(false), &mut slots, true);
+        }
+        c.apply(&mut slots);
+        assert!(
+            slots[3..]
+                .iter()
+                .all(|s| s.state == SlotState::Waking && !*s.stop.borrow() && !s.available())
+        );
+        for s in &mut slots[3..] {
+            s.state = SlotState::Warm;
+        }
+        // Busy work at the end prevents draining this process, even at the floor.
+        slots[5].offer.take();
+        for _ in 0..4 {
+            c.observe(Sample::idle(true), &mut slots, true);
+        }
+        c.apply(&mut slots);
+        assert!(slots[..3].iter().all(|s| *s.stop.borrow()));
+        assert!(slots[3..].iter().all(|s| !*s.stop.borrow()));
+        assert!(slots[5].busy() && slots[5].allowed);
+        assert!(slots[3].available() && !slots[4].available());
+        for _ in 0..6 {
+            c.claimed("async_io", true);
+            c.observe(Sample::idle(false), &mut slots, true);
+        }
+        assert!(slots[..3].iter().all(|s| s.state == SlotState::Waking));
     }
 
     #[test]

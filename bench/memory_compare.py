@@ -53,12 +53,13 @@ METRICS = ("runs_s", "p95_ms", "pss_mib", "worker_ms", "pg_ms")
 
 @dataclass(frozen=True)
 class Layout:
-    """A fixed process topology with an expected number of Python executors."""
+    """Pool setting and expected executor count under the trial limits."""
 
     name: str
     image: str
-    pools: dict
+    pools: dict | str | None
     processes: int
+    capacity: dict[str, int] | None = None
 
 
 @contextmanager
@@ -181,9 +182,14 @@ def _trial(layout: Layout) -> Iterator[dict]:
             "QUEUECUMBER_DSN": lab.worker_dsn,
             "QUEUECUMBER_LISTEN_DSN": lab.worker_dsn,
             "QUEUECUMBER_HTTP": "0.0.0.0:8080",
-            "QUEUECUMBER_POOLS": json.dumps(layout.pools),
             "MEMLOAD_HEAVY": "1",
         }
+        if layout.pools is not None:
+            env["QUEUECUMBER_POOLS"] = (
+                layout.pools
+                if isinstance(layout.pools, str)
+                else json.dumps(layout.pools)
+            )
         _run(
             "docker",
             "run",
@@ -203,13 +209,16 @@ def _trial(layout: Layout) -> Iterator[dict]:
             env=lab.env | env,
         )
         stack.callback(_run, "docker", "stop", "-t", "8", worker, check=False)
-        wait(
+        (capacity,) = wait(
             lambda: db.execute(
-                "select 1 from worker_sessions where ready "
+                "select slots from worker_sessions where ready "
                 "and mode='SERVING' and expires_at>now()",
             ).fetchone(),
             seconds=45,
         )
+        if layout.capacity is not None and capacity != layout.capacity:
+            msg = f"Expected {layout.capacity}, worker advertised {capacity}"
+            raise RuntimeError(msg)
         db.execute(
             "select runtime('activate', %s)",
             (
@@ -230,7 +239,7 @@ def _trial(layout: Layout) -> Iterator[dict]:
                 if row["samples"][0]["pids"] != idle["pids"]:
                     msg = "Executor restart between measurements"
                     raise RuntimeError(msg)
-                yield row | {"idle_mib": idle["pss_mib"]}
+                yield row | {"idle_mib": idle["pss_mib"], "capacity": capacity}
 
 
 def main() -> None:
@@ -245,13 +254,42 @@ def main() -> None:
         action="store_true",
         help="Compare two shared event loops against fresh baseline trials",
     )
+    experiment.add_argument(
+        "--automatic",
+        action="store_true",
+        help="Compare the old and new defaults with the previous auto policy",
+    )
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     layouts = [Layout("master", args.baseline, DEDICATED, 14)]
-    if args.balanced:
+    if args.automatic:
+        layouts = [
+            Layout(
+                "old-default",
+                args.baseline,
+                None,
+                3,
+                {"workflow": 1, "async_io": 1, "blocking_io": 1},
+            ),
+            Layout(
+                "old-auto",
+                args.baseline,
+                "auto",
+                7,
+                {"workflow": 1, "async_io": 8, "blocking_io": 2},
+            ),
+            Layout(
+                "default",
+                args.candidate,
+                None,
+                4,
+                {"workflow": 2, "async_io": 8, "blocking_io": 4},
+            ),
+        ]
+    elif args.balanced:
         layouts.append(Layout("balanced", args.candidate, BALANCED, 10))
     else:
         layouts.extend(

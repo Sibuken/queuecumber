@@ -2,7 +2,7 @@
 
 Accepted for PostgreSQL on December 20, 2026.
 
-By default each warm Python process serves one slot. Synchronous handlers use a dedicated executor thread. Explicit layouts can multiplex workflow, async I/O and blocking I/O slots. Isolated activities always have their own process. Each attempt keeps its own correlation ID, lease, heartbeat deadline and acknowledgement. Failure of an event loop can affect every slot in that process. Routing follows the registered pool.
+The default plan can run workflow and async I/O slots on the same event loop. Synchronous activities run in executor threads in separate processes. Isolated activities always have their own process. Each attempt keeps its own correlation ID, lease, heartbeat deadline and acknowledgement. Failure of an event loop can affect every slot in that process. Routing follows the registered pool.
 
 Rust tracks attempts per slot and restarts executors per process. After three restarts in a minute, another failure disables its slots until worker replacement. If heartbeats fail during activation, check the lease and recover under the recorded policy. Test whether other pools continue serving separately from readiness for a build switch.
 
@@ -18,8 +18,16 @@ A fixed multiplier per CPU missed memory limits and nested request concurrency. 
 
 ## Process sharing and local IPC
 
-The explicit `shared` layout loads application imports once per process. The scheduler accounts for each named pool separately. A failure, blocking event loop or forced exit affects every pool in that process. Keep CPU-bound Python activities in separate processes to retain parallelism. A queued blocking call can lose the race to cancellation before it starts. A running thread retains its slot through cancellation until it returns or the grace period expires.
+The `shared` layout loads application imports once per process. The scheduler accounts for each named pool separately. A failure, blocking event loop or forced exit affects every pool in that process. Keep CPU-bound Python activities in separate processes to retain parallelism. A queued blocking call can lose the race to cancellation before it starts. A running thread retains its slot through cancellation until it returns or the grace period expires.
 
 The worker and its child use a private, length-prefixed Protobuf stream. The Python SDK implements the subset of `contracts/executor.proto` used on this stream. It discards unknown fields with supported wire types and rejects groups and mismatched wire types. It is unsuitable as a transparent relay. The supervisor and application code run in the same trust domain. Do not expose this IPC channel to external clients.
 
 Each frame is limited to 8 MiB before reading its body. The Python decoder additionally limits nesting to 16 levels and counts up to 65,536 field occurrences across the entire frame, including unknown fields. These local limits bound work and object allocation. They are stricter than the general wire format. Malformed input terminates the channel before dispatch. The reference Protobuf library remains a development dependency. Regenerate from the schema and run `tests/recovery/test_wire.py` on every codec change.
+
+## Default layout · 22 December 2026
+
+An unset `QUEUECUMBER_POOLS` selects `auto`. The previous implicit one-process-per-pool layout remains available as `{}`. A partial JSON object leaves omitted pools fixed. A manually declared shared group takes precedence. The planner packs automatic workflow and async slots together before checking the minimum memory budget. It charges the interpreter once, then charges each additional slot. Workflow capacity grows with the number of event loops. Blocking I/O gets up to two threads per process. Isolated activities retain process isolation.
+
+A separate process per pool duplicates imports, while one event loop for all work couples unrelated failures and limits CPU parallelism. Start with up to one event loop per two cores, rounded up and capped at four. Prefer denser packing when the estimated memory is insufficient. We retain independent per-pool offer targets. Reclaim a process only when all its slots are idle and every pool has enough warm capacity elsewhere. Either pool can request a wake-up. Pending starts reserve capacity but cannot replace warm capacity for draining.
+
+Review the policy when thread contention, CPU latency, downstream connection counts or correlated restarts increase. Pin a pool explicitly for isolation. A restart with `QUEUECUMBER_POOLS='{}'` restores the previous default without changing the catalog or journal.

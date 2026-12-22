@@ -32,6 +32,7 @@ def test_ac206_parent_death_and_reaping() -> None:
         os.environ,
         QUEUECUMBER_BUILD="probe",
         NODE="orphan",
+        QUEUECUMBER_POOLS="{}",  # Exercise four independent restart domains.
         QUEUECUMBER_HTTP="127.0.0.1:0",
     )
     with (
@@ -73,13 +74,13 @@ def test_ac202_auto_plan_and_start() -> None:
     """Preview uses the registered catalog and never opens a worker session."""
     env = dict(
         os.environ,
-        QUEUECUMBER_POOLS="auto",
         QUEUECUMBER_CPU_LIMIT="1.5",
         QUEUECUMBER_MEMORY_LIMIT="1GiB",
         QUEUECUMBER_BUILD="probe",
         QUEUECUMBER_HTTP="127.0.0.1:0",
         NODE="sizing",
     )
+    env.pop("QUEUECUMBER_POOLS", None)
     with connect() as db:
         plan = json.loads(
             subprocess.check_output(
@@ -93,6 +94,18 @@ def test_ac202_auto_plan_and_start() -> None:
         slots = plan["capacity"]
         assert set(slots) == {"workflow", "isolated", "blocking_io", "async_io"}
         assert slots["async_io"] <= 3
+        assert plan["pools"]["shared"] == {
+            "processes": 1,
+            "pools": {"workflow": 1, "async_io": slots["async_io"]},
+        }
+        explicit = json.loads(
+            subprocess.check_output(
+                ["queuecumber", "worker", "plan", "--json"],
+                env=dict(env, QUEUECUMBER_POOLS="auto"),
+                timeout=10,
+            ),
+        )
+        assert explicit["pools"] == plan["pools"]
         assert not db.execute(
             "select 1 from worker_sessions where node='sizing'",
         ).fetchone()
@@ -115,6 +128,8 @@ def test_ac202_auto_plan_and_start() -> None:
                     ).fetchone(),
                 )
                 assert actual[0] == slots
+                children = Path(f"/proc/{worker.pid}/task/{worker.pid}/children")
+                assert len(children.read_text().split()) == 3
             finally:
                 worker.terminate()
                 assert worker.wait(timeout=12) == 0

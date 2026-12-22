@@ -146,5 +146,73 @@ database costs varied between the two experiments.
 
 For this application, use the single shared event loop for mixed I/O when
 memory is scarce. Start with dedicated executors for CPU-sensitive work.
-Keep sharing opt-in and measure each application's latency and CPU costs
-before changing its layout.
+These fixed layouts predate the automatic policy below. Measure latency and
+CPU costs before changing an application's layout.
+
+## Automatic pool selection
+
+The previous default and previous `auto` policy both come from `71c6cdf`.
+The candidate runs with `QUEUECUMBER_POOLS` unset. The workload and Docker limits
+match the earlier comparison. Here the number of slots is an output of the
+planner. Each case runs three times with rotating layout order. The driver
+checks the capacities advertised in PostgreSQL and the number of Python processes.
+This catalog has no isolated pool. The CPU activity uses `blocking_io`.
+
+| Layout | Configuration | Processes | Workflow | Async I/O | Blocking I/O |
+|---|---|---:|---:|---:|---:|
+| old-default | Unset, previous worker | 3 | 1 | 1 | 1 |
+| old-auto | `auto`, previous worker | 7 | 1 | 8 | 2 |
+| default | Unset, current worker | 4 | 2 | 8 | 4 |
+
+```bash
+mkdir -p reports
+baseline=$(mktemp -d reports/auto-baseline.XXXXXX)
+git archive 71c6cdf1a76ba9a8ad25c595612613607f13d6b3 | tar -x -C "$baseline"
+docker build --target runtime -t qc:previous "$baseline"
+docker build --target runtime -t qc:current .
+.venv/bin/python -m bench.memory_compare --automatic \
+    --baseline qc:previous --candidate qc:current \
+    --rounds 3 --output reports/automatic.jsonl
+```
+
+The [36 measurements](memory-automatic.csv) cover 32,256 workflows and 96,768
+completed attempts. Metrics are medians, with CPU in milliseconds per workflow.
+
+| Case | Layout | Workflows/s | p95 ms | Peak PSS MiB | Worker CPU ms | PG CPU ms |
+|---|---|---:|---:|---:|---:|---:|
+| mixed | old-default | 61.56 | 1019.78 | 157.90 | 3.06 | 6.86 |
+| mixed | old-auto | 68.75 | 1009.40 | 343.03 | 3.67 | 8.45 |
+| mixed | default | 109.33 | 650.87 | 205.69 | 2.94 | 7.85 |
+| empty | old-default | 305.09 | 207.99 | 157.88 | 0.35 | 1.30 |
+| empty | old-auto | 359.21 | 198.69 | 343.02 | 0.35 | 1.35 |
+| empty | default | 454.01 | 144.21 | 205.70 | 0.38 | 1.51 |
+| cpu | old-default | 71.09 | 881.00 | 158.33 | 11.29 | 4.50 |
+| cpu | old-auto | 120.83 | 560.55 | 343.39 | 11.88 | 5.86 |
+| cpu | default | 164.61 | 371.06 | 206.49 | 11.66 | 7.32 |
+| large | old-default | 53.54 | 1273.12 | 158.95 | 5.33 | 13.32 |
+| large | old-auto | 54.62 | 1267.99 | 343.92 | 4.39 | 11.41 |
+| large | default | 79.06 | 861.11 | 207.09 | 5.08 | 11.40 |
+
+Relative to the previous automatic policy, mixed throughput increased 59.0%,
+p95 fell 35.5% and worker PSS fell 40.0%. The previous unset policy was smaller.
+It used about 48 MiB less worker memory while completing 61.56 workflows/s
+versus 109.33 for the new default. The difference includes both process
+placement and concurrency changes.
+
+CPU cost varied. Compared with the previous automatic policy, PostgreSQL CPU
+per CPU-bound workflow increased 24.9% and worker CPU per large workflow
+increased 15.6%. Three local trials are useful for choosing a starting point.
+Recheck the application, its database and any downstream connection limits
+before increasing the number of replicas.
+
+## Idle and renewed demand
+
+In a separate trial on the same limits, the current worker began with four
+Python processes and a combined worker PSS of 201 MiB. After 61 seconds idle,
+two Python processes remained and worker PSS was 107 MiB. The journal showed
+one available slot per pool. We submitted 160 workflows, each awaiting a
+600 ms async activity, with a window of 16. A second shared process was visible
+17 seconds after submission. The worker kept the same session and completed
+all 160 workflows in 45 seconds with 480 completed attempts. The blocking
+pool stayed at one process. This single trial checks the transition and
+does not establish a wake-up deadline.
