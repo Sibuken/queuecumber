@@ -1,8 +1,19 @@
 # Client и RunHandle
 
-`Client(app, namespace, tenant_id, engine=None, *, backend=None, authorize=None)`
+```text
+Client(
+    app, namespace, tenant_id, engine=None, *,
+    backend=None, authorize=None, listen_dsn=None, listen=True
+)
+```
 
 Выберите один асинхронный `engine` SQLAlchemy или [backend](../backend/client.md). При передаче обоих или отсутствии обоих возникает `TypeError`. Пока используются объекты RunHandle, держите пул открытым. Клиент работает в рамках одного пространства имён и одного клиента системы. Синхронная функция `authorize(namespace, tenant, action, target)` проверяет доступ. При ложном результате возникает `PermissionError`. Без неё вызывающая сторона считается доверенной.
+
+При работе с PostgreSQL `result()` сразу читает журнал. Все ожидающие задачи одного бэкенда используют общее выделенное соединение `LISTEN`. Пока оно недоступно, задачи периодически читают журнал. Перед закрытием движка вызовите `await client.aclose()`, чтобы освободить соединение подписки.
+
+Если пулер работает в режиме транзакций, передайте прямой `listen_dsn` для той же базы или укажите `listen=False`. При передаче движка задайте эти параметры в конструкторе `Client`, а при использовании `backend=Postgres(...)` — в конструкторе `Postgres`.
+
+Если PgBouncer работает в режиме транзакций с `max_prepared_statements=0`, отключите автоматическую подготовку запросов в psycopg при создании движка через `create_async_engine(url, connect_args={"prepare_threshold": None})`.
 
 ## Отправка и повторное подключение
 
@@ -15,11 +26,14 @@ from queuecumber import Client
 
 async def print_label(engine) -> str:
     client = Client(app, "cloud", "shop", engine)
-    handle = await client.start(
-        pack, "box-17", workflow_id="box-17", idempotency_key="pack-box-17"
-    )
-    recovered = await client.get_run(handle.run_id)
-    return await recovered.result(timeout=30)
+    try:
+        handle = await client.start(
+            pack, "box-17", workflow_id="box-17", idempotency_key="pack-box-17"
+        )
+        recovered = await client.get_run(handle.run_id)
+        return await recovered.result(timeout=30)
+    finally:
+        await client.aclose()
 ```
 
 ```text

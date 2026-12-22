@@ -29,9 +29,16 @@ from examples.snapshot import (
 )
 from queuecumber import ActivityContext, Client, EffectAbsent
 from tests.support.postgres import call, claim, connect, finish, race, session
+from tests.support.queries import one
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+_JOURNAL_MIGRATIONS = [
+    (1, "journal"),
+    (2, "result_notify"),
+    (4, "timer_lease_batches"),
+]
 
 
 @pytest.fixture
@@ -70,10 +77,7 @@ def test_ac102(db: psycopg.Connection) -> None:
         "order by version"
     )
     rows = db.execute(history).fetchall()
-    assert [(version, name) for version, name, _ in rows] == [
-        (1, "journal"),
-        (2, "result_notify"),
-    ]
+    assert [(version, name) for version, name, _ in rows] == _JOURNAL_MIGRATIONS
     checksum = rows[0][2]
     db.execute("insert into sentinel values (42)")
     db.execute("update queuecumber.schema_migrations set checksum='0' where version=1")
@@ -230,6 +234,131 @@ def test_ac109(db: psycopg.Connection) -> None:
     finish(db, claim(db, sid), success="done")
 
 
+@pytest.mark.parametrize(
+    ("work", "locked"),
+    [("timer", table) for table in ("runs", "steps", "workflow_step", "timers", None)]
+    + [("lease", table) for table in ("runs", "steps", "commands", "attempts", None)],
+)
+def test_tick_batch(
+    db: psycopg.Connection,
+    work: str,
+    locked: str | None,
+) -> None:
+    sid = session(db)
+    runs: list[str] = []
+
+    def ready() -> list[str]:
+        rows = db.execute(
+            "select run_id::text from commands where run_id=any(%s::uuid[]) "
+            "and state='READY' order by run_id",
+            (runs,),
+        )
+        return [row[0] for row in rows]
+
+    try:
+        for _ in range(17):
+            runs.append(start(db))
+            job = claim(db, sid)
+            assert job["token"]["run_id"] == runs[-1]
+            if work == "timer":
+                finish(
+                    db,
+                    job,
+                    command={"kind": "sleep", "duration_ms": 60000, "step_id": "s1"},
+                )
+        runs.sort()
+        db.execute(
+            "update timers set due_at=now() where run_id=any(%s::uuid[])"
+            if work == "timer"
+            else "update attempts set lease_until=now() where run_id=any(%s::uuid[])",
+            (runs,),
+        )
+        with connect() as blocker, blocker.transaction():
+            if locked == "workflow_step":
+                blocker.execute(
+                    "select run_id from steps where run_id=any(%s::uuid[]) "
+                    "and step_id='' for update",
+                    (runs[:16],),
+                )
+            elif locked:
+                blocker.execute(
+                    sql.SQL(
+                        "select run_id from {} where run_id=any(%s::uuid[]) for update",
+                    ).format(sql.Identifier(locked)),
+                    (runs[:16],),
+                )
+            with db.transaction():
+                db.execute("set local lock_timeout='500ms'")
+                delay = call(db, "tick")
+                if locked and locked != "runs":
+                    # A busy step, command, attempt or timer must not leave
+                    # the skipped run locked until the maintenance commit.
+                    unlocked = blocker.execute(
+                        "select run_id from runs where run_id=any(%s::uuid[]) "
+                        "for update skip locked",
+                        (runs[:16],),
+                    )
+                    assert unlocked.rowcount == 16
+            assert ready() == (runs[16:] if locked else runs[:16])
+            if locked:
+                assert 1 < delay <= 25
+                assert call(db, "delay", session=sid, free=[]) == 1
+            else:
+                assert delay == 1
+
+        call(db, "tick")
+        assert ready() == runs
+        call(db, "tick")
+        assert ready() == runs
+        rows = db.execute(
+            "select run_id::text from history where run_id=any(%s::uuid[]) "
+            "and data->>'event'='TimerFired' order by run_id"
+            if work == "timer"
+            else "select run_id::text from attempts where run_id=any(%s::uuid[]) "
+            "and state='LOST' order by run_id",
+            (runs,),
+        )
+        assert [row[0] for row in rows] == runs
+    finally:
+        for run in runs:
+            call(db, "cancel", run=run)
+
+
+def test_tick_renew_in_flight(db: psycopg.Connection) -> None:
+    sid = session(db)
+    run = start(db)
+    job = claim(db, sid)
+    with connect() as worker, worker.transaction():
+        expires = one(
+            db,
+            "update attempts set lease_until=clock_timestamp()+interval '500 ms' "
+            "where run_id=%s returning lease_until",
+            run,
+        )
+        assert call(worker, "renew", session=sid, token=job["token"])
+        # Only the old deadline is visible until the renewal commits.
+        db.execute("select pg_sleep_until(%s)", (expires,))
+        assert 1 < call(db, "tick") <= 25
+    call(db, "tick")
+    assert finish(db, job, success="ok")["status"] == "COMMITTED"
+
+
+def test_tick_cancel_in_flight(db: psycopg.Connection) -> None:
+    sid = session(db)
+    run = start(db)
+    finish(
+        db,
+        claim(db, sid),
+        command={"kind": "sleep", "duration_ms": 0, "step_id": "s1"},
+    )
+    with connect() as other, other.transaction():
+        assert call(other, "cancel", run=run)
+        assert 1 < call(db, "tick") <= 25
+    call(db, "tick")
+    assert one(db, "select state from timers where run_id=%s", run) == "CANCELLED"
+    assert not claim(db, sid)
+
+
 def test_ac110(db: psycopg.Connection) -> None:
     r = start(db)
     a = session(db)
@@ -354,6 +483,32 @@ def test_ac110_reconcile(db: psycopg.Connection, proof: dict) -> None:
         return
     assert not claim(db, a, "async_io")
     finish(db, claim(db, a), success="snap")
+
+
+def test_tick_expired_reconciliation(db: psycopg.Connection) -> None:
+    run, sid = schedule(db, "cloud.checked.v1")
+    finish(db, claim(db, sid, "async_io"), unknown="disconnect")
+    finish(db, claim(db, sid, "async_io"), unknown="NETWORK")
+    db.execute(
+        "update commands set due_at=now() where run_id=%s and state='READY'",
+        (run,),
+    )
+    last = claim(db, sid, "async_io")
+    assert last["reconcile"]
+    db.execute(
+        "update attempts set lease_until=now() where attempt_id=%s",
+        (last["token"]["attempt_id"],),
+    )
+    with connect() as other, other.transaction(), db.transaction():
+        other.execute(
+            "select run_id from steps where run_id=%s and step_id='s1' for update",
+            (run,),
+        )
+        db.execute("set local lock_timeout='500ms'")
+        assert 1 < call(db, "tick") <= 25
+        assert one(db, "select status from runs where run_id=%s", run) == "RUNNING"
+    call(db, "tick")
+    assert one(db, "select status from runs where run_id=%s", run) == "NEEDS_REVIEW"
 
 
 @pytest.mark.parametrize("winner", ["cancel", "claim"])
@@ -654,10 +809,11 @@ def test_ac102_native_installation(db: psycopg.Connection, tmp_path: Path) -> No
                 check=True,
                 timeout=10,
             )
-            assert isolated.execute(
+            migrations = isolated.execute(
                 "select version, name from queuecumber.schema_migrations "
                 "order by version",
-            ).fetchall() == [(1, "journal"), (2, "result_notify")]
+            ).fetchall()
+            assert migrations == _JOURNAL_MIGRATIONS
             assert isolated.execute(
                 "select * from public.alembic_version",
             ).fetchall() == [("app",)]

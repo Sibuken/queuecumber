@@ -7,6 +7,7 @@ use queuecumber_core::{
     journal::{Ack, Claim, FinishStatus, LeasePolicy, Session},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
     io::{Error, Result},
@@ -42,14 +43,25 @@ fn unpack(p: Payload, schema: &Value) -> Result<Value> {
     check(p.codec.as_deref() == Some("json") && p.schema_id.as_deref() == schema.as_str())?;
     Ok(serde_json::from_slice(&required(p.inline_data)?)?)
 }
-async fn receive(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Envelope> {
+struct Incoming {
+    env: Envelope,
+    completion: Option<[u8; 32]>,
+}
+async fn read_frame(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Incoming> {
     let n = reader.read_u32().await? as usize;
     check((1..=MAX).contains(&n))?;
     let mut b = vec![0; n];
     reader.read_exact(&mut b).await?;
     let env = Envelope::parse(&b)?;
     env.validate()?;
-    Ok(env)
+    // Include the token and the complete wire outcome before journal decoding
+    // normalizes it. Never retain the (potentially 8 MiB) result for retries.
+    let completion = (env.activity_completion.is_some() || env.workflow_completion.is_some())
+        .then(|| Sha256::digest(&b).into());
+    Ok(Incoming { env, completion })
+}
+async fn receive(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Envelope> {
+    Ok(read_frame(reader).await?.env)
 }
 
 impl From<&queuecumber_core::journal::Token> for Token {
@@ -94,11 +106,7 @@ enum TaskEvent {
     Timeout(String),
     GraceExpired(String, Error),
     CancelCheck(String, bool),
-    Finished {
-        corr: String,
-        token: Token,
-        answer: Ack,
-    },
+    Finished { corr: String, answer: Ack },
 }
 fn ack_status(answer: &Ack) -> u32 {
     match answer.status {
@@ -550,12 +558,12 @@ impl Executor {
         let id = self.id.clone();
         let reader_task = tokio::spawn(async move {
             loop {
-                let msg = receive(&mut reader).await.and_then(|env| {
+                let msg = read_frame(&mut reader).await.and_then(|msg| {
                     check(
-                        env.executor_id.as_ref() == Some(&id)
-                            && env.worker_session_id.as_ref() == Some(&session),
+                        msg.env.executor_id.as_ref() == Some(&id)
+                            && msg.env.worker_session_id.as_ref() == Some(&session),
                     )?;
-                    Ok(env)
+                    Ok(msg)
                 });
                 let failed = msg.is_err();
                 if rx_tx.send(msg).await.is_err() || failed {
@@ -571,10 +579,79 @@ impl Executor {
         result
     }
 }
+// The Python executor sends at most three times with a ten-second ACK timeout.
+const ACK_WINDOW: Duration = Duration::from_secs(30);
+const MAX_RECENT_ACKS: usize = 64;
+
+struct PendingCommit {
+    slot_idx: usize,
+    token: Token,
+    completion: [u8; 32],
+}
+
+struct RecentAck {
+    corr: String,
+    completion: [u8; 32],
+    frame: Vec<u8>,
+    sent: Instant,
+    reported_active: bool,
+}
+
+#[derive(Default)]
 struct ServeState {
     in_flight: HashMap<String, InFlight>,
-    committing: HashMap<String, (usize, Token)>,
+    committing: HashMap<String, PendingCommit>,
+    recent: VecDeque<RecentAck>,
     tasks: JoinSet<TaskEvent>,
+}
+impl ServeState {
+    fn remember_ack(&mut self, ack: RecentAck) {
+        while self
+            .recent
+            .front()
+            .is_some_and(|old| old.sent.elapsed() >= ACK_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        // A busy sibling must not evict an ACK the executor is still waiting for.
+        if self.recent.len() >= MAX_RECENT_ACKS {
+            let index = self
+                .recent
+                .iter()
+                .position(|old| !old.reported_active)
+                .unwrap_or_default();
+            self.recent.remove(index);
+        }
+        self.recent.push_back(ack);
+    }
+
+    fn recent_ack(&mut self, corr: &str) -> Option<&mut RecentAck> {
+        self.recent
+            .iter_mut()
+            .rev()
+            .find(|ack| ack.corr == corr && ack.sent.elapsed() < ACK_WINDOW)
+    }
+
+    fn observe_active(&mut self, active: &[Token]) -> Result<()> {
+        for ack in &mut self.recent {
+            ack.reported_active = false;
+        }
+        for token in active {
+            let id = required(token.attempt_id.as_deref())?;
+            if !self.in_flight.contains_key(id) && !self.committing.contains_key(id) {
+                required(self.recent_ack(id))?.reported_active = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn replay_ack(&mut self, corr: &str, completion: [u8; 32]) -> Result<&[u8]> {
+        let ack = self
+            .recent_ack(corr)
+            .ok_or_else(|| Error::other("unexpected completion"))?;
+        check(ack.completion == completion)?;
+        Ok(&ack.frame)
+    }
 }
 impl Executor {
     async fn serve_loop(
@@ -584,19 +661,14 @@ impl Executor {
         events: &mpsc::Sender<Event>,
         stop: &mut watch::Receiver<bool>,
         writer: &mut tokio::net::unix::OwnedWriteHalf,
-        rx: &mut mpsc::Receiver<Result<Envelope>>,
+        rx: &mut mpsc::Receiver<Result<Incoming>>,
     ) -> Result<()> {
         let mut offers: FuturesUnordered<BoxFuture<'static, (usize, Result<Job>)>> =
             FuturesUnordered::new();
         for &slot_idx in slot_indices {
             Self::offer_slot(slot_idx, events, &mut offers).await?;
         }
-        let mut state = ServeState {
-            in_flight: HashMap::new(),
-            committing: HashMap::new(),
-            tasks: JoinSet::new(),
-        };
-        let mut recently_acked: VecDeque<(String, Instant)> = VecDeque::new();
+        let mut state = ServeState::default();
         let mut permits = permits::MuxPermits::default();
         let mut stopping = *stop.borrow();
         let mut sequence = 0u64;
@@ -610,13 +682,22 @@ impl Executor {
                 msg.drain = Some(Drain::default());
                 writer.write_all(&msg.frame()?).await?;
                 let drain_id = self.id.clone();
-                timeout(Duration::from_secs(10), async {
+                // An ACK lost just before Drain can take two retries to reach Python.
+                timeout(ACK_WINDOW, async {
                     loop {
-                        let reply = rx
+                        let Incoming {
+                            env: reply,
+                            completion,
+                        } = rx
                             .recv()
                             .await
                             .ok_or_else(|| Error::other("executor EOF"))??;
                         if reply.heartbeat.is_some() {
+                            continue;
+                        }
+                        if let Some(digest) = completion {
+                            let corr = required(reply.correlation_id)?;
+                            writer.write_all(state.replay_ack(&corr, digest)?).await?;
                             continue;
                         }
                         check(
@@ -751,38 +832,34 @@ impl Executor {
                                 }
                             }
                         }
-                        TaskEvent::Finished { corr, token, answer } => {
-                            let (slot_idx, expected_token) = state
+                        TaskEvent::Finished { corr, answer } => {
+                            let pending = state
                                 .committing
                                 .remove(&corr)
                                 .ok_or_else(|| Error::other("unknown completion"))?;
-                            check(expected_token == token)?;
                             let mut ack_env = self.envelope(&corr);
                             ack_env.completion_ack = Some(CompletionAck {
-                                token: Some(token),
+                                token: Some(pending.token),
                                 status: Some(ack_status(&answer)),
                                 revision: answer.revision,
                             });
-                            writer.write_all(&ack_env.frame()?).await?;
-                            let now = Instant::now();
-                            while recently_acked
-                                .front()
-                                .is_some_and(|(_, at)| now.duration_since(*at) > Duration::from_secs(5))
-                            {
-                                recently_acked.pop_front();
-                            }
-                            if recently_acked.len() >= 64 {
-                                recently_acked.pop_front();
-                            }
-                            recently_acked.push_back((corr, now));
+                            let frame = ack_env.frame()?;
+                            writer.write_all(&frame).await?;
+                            state.remember_ack(RecentAck {
+                                corr,
+                                completion: pending.completion,
+                                frame,
+                                sent: Instant::now(),
+                                reported_active: false,
+                            });
                             if !stopping {
-                                Self::offer_slot(slot_idx, events, &mut offers).await?;
+                                Self::offer_slot(pending.slot_idx, events, &mut offers).await?;
                             }
                         }
                     }
                 }
                 msg = rx.recv() => {
-                    let reply = msg.ok_or_else(|| Error::other("executor EOF"))??;
+                    let Incoming { env: reply, completion } = msg.ok_or_else(|| Error::other("executor EOF"))??;
                     if let Some(req) = reply.permit_request {
                         let attempt_id = required(req.token.as_ref().and_then(|t| t.attempt_id.as_deref()))?;
                         let entry = state
@@ -805,14 +882,8 @@ impl Executor {
                         let seq = h.sequence.unwrap_or_default();
                         check(seq > sequence)?;
                         check(h.free_slots.is_none_or(|f| f <= self.slots as u32))?;
-                        for t in &h.active {
-                            let id = t.attempt_id.as_deref().unwrap_or_default();
-                            check(
-                                state.in_flight.contains_key(id)
-                                    || state.committing.contains_key(id)
-                                    || recently_acked.iter().any(|(a, _)| a == id),
-                            )?;
-                        }
+                        check(h.active.len() <= self.slots)?;
+                        state.observe_active(&h.active)?;
                         for t in &h.reported_by_handler {
                             check(h.active.iter().any(|a| a == t))?;
                         }
@@ -843,14 +914,17 @@ impl Executor {
                                 );
                             }
                         }
-                    } else if reply.workflow_completion.is_some()
-                        || reply.activity_completion.is_some()
-                    {
+                    } else if let Some(completion) = completion {
                         let corr = required(reply.correlation_id.clone())?;
-                        let entry = state
-                            .in_flight
-                            .remove(&corr)
-                            .ok_or_else(|| Error::other("unexpected completion"))?;
+                        let Some(entry) = state.in_flight.remove(&corr) else {
+                            if let Some(pending) = state.committing.get(&corr) {
+                                // The original write will acknowledge this attempt.
+                                check(pending.completion == completion)?;
+                            } else {
+                                writer.write_all(state.replay_ack(&corr, completion)?).await?;
+                            }
+                            continue;
+                        };
                         permits.cancel_for(&corr);
                         let out = self.decode_completion(
                             &entry.job,
@@ -860,11 +934,12 @@ impl Executor {
                             reply,
                         )?;
                         let job = entry.job;
-                        let token = entry.token;
                         let commit_db = db.clone();
-                        state
-                            .committing
-                            .insert(corr.clone(), (entry.slot_idx, token.clone()));
+                        state.committing.insert(corr.clone(), PendingCommit {
+                            slot_idx: entry.slot_idx,
+                            token: entry.token,
+                            completion,
+                        });
                         state.tasks.spawn(async move {
                             let mut answer = loop {
                                 match timeout(Duration::from_secs(4), async {
@@ -884,11 +959,7 @@ impl Executor {
                                 answer = dup;
                             }
                             println!("ack {} {}", json!(job.owner.token), json!(answer));
-                            TaskEvent::Finished {
-                                corr,
-                                token,
-                                answer,
-                            }
+                            TaskEvent::Finished { corr, answer }
                         });
                         last_rx = tokio::time::Instant::now();
                     } else {
@@ -975,10 +1046,12 @@ mod tests {
     use super::*;
     use queuecumber_core::journal::{Mode, Owner, Permit, Scan, WorkerInfo};
     use std::sync::Mutex;
+    use tokio::sync::Notify;
 
     struct FakeJournal {
         cancel_attempt: Mutex<Option<String>>,
         finished: Mutex<Vec<(String, Value)>>,
+        hold: Option<(&'static str, Notify)>,
     }
 
     impl FakeJournal {
@@ -986,6 +1059,7 @@ mod tests {
             Self {
                 cancel_attempt: Mutex::new(None),
                 finished: Mutex::new(Vec::new()),
+                hold: None,
             }
         }
     }
@@ -1039,6 +1113,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((owner.token.attempt_id.clone(), outcome.clone()));
+            if let Some((attempt, release)) = &self.hold
+                && owner.token.attempt_id == *attempt
+            {
+                release.notified().await;
+            }
             Ok(Ack {
                 status: FinishStatus::Committed,
                 revision: Some(2),
@@ -1132,6 +1211,146 @@ mod tests {
             executor_id: Some(id.into()),
             correlation_id: Some(corr.into()),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn completion_retries_are_bounded_by_age_and_count() {
+        let mut state = ServeState::default();
+        for n in 0..=MAX_RECENT_ACKS {
+            state.remember_ack(RecentAck {
+                corr: n.to_string(),
+                completion: [1; 32],
+                frame: vec![2],
+                sent: Instant::now(),
+                reported_active: false,
+            });
+            if n == 0 {
+                state
+                    .observe_active(&[Token {
+                        attempt_id: Some("0".into()),
+                        ..Default::default()
+                    }])
+                    .unwrap();
+            }
+        }
+        assert_eq!(state.recent.len(), MAX_RECENT_ACKS);
+        assert!(state.recent_ack("1").is_none());
+        assert_eq!(state.replay_ack("0", [1; 32]).unwrap(), &[2]);
+        state.recent.front_mut().unwrap().sent -= ACK_WINDOW;
+        assert!(state.replay_ack("0", [1; 32]).is_err());
+    }
+
+    async fn dispatch_activity(
+        rx: &mut mpsc::Receiver<Event>,
+        peer: &mut UnixStream,
+        session: &str,
+        id: &str,
+        attempt: &str,
+    ) -> Envelope {
+        let Event::Available(_, offer) = rx.recv().await.unwrap() else {
+            panic!("expected Available");
+        };
+        offer.send(make_job(session, attempt)).unwrap();
+        let task = receive(peer)
+            .await
+            .unwrap()
+            .activity_task
+            .unwrap()
+            .task
+            .unwrap();
+        let mut reply = peer_env(session, id, attempt);
+        reply.activity_completion = Some(ActivityCompletion {
+            token: task.token,
+            success: Some(payload(&json!("ok"), &json!("str")).unwrap()),
+            ..Default::default()
+        });
+        reply
+    }
+
+    #[tokio::test]
+    async fn completion_retries_during_commit_after_ack_and_during_drain() {
+        timeout(Duration::from_secs(3), exercise_completion_retries())
+            .await
+            .expect("expected both completions, replayed ACKs and drain");
+    }
+
+    async fn exercise_completion_retries() {
+        let (mut ex, mut peer, session, id) = make_executor(2);
+        let slow = "00000000-0000-4000-8000-000000000301";
+        let fast = "00000000-0000-4000-8000-000000000302";
+        let db = Arc::new(FakeJournal {
+            hold: Some((slow, Notify::new())),
+            ..FakeJournal::new()
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let journal = db.clone();
+        let mut serve =
+            tokio::spawn(async move { ex.serve(journal, &[0, 1], &tx, &mut stop_rx).await });
+        let first = dispatch_activity(&mut rx, &mut peer, &session, &id, slow).await;
+        let sibling = dispatch_activity(&mut rx, &mut peer, &session, &id, fast).await;
+        let frame = first.frame().unwrap();
+        peer.write_all(&frame).await.unwrap();
+        peer.write_all(&frame).await.unwrap();
+        peer.write_all(&sibling.frame().unwrap()).await.unwrap();
+
+        // The sibling's ACK shows the retry was processed while the first write was held.
+        let ack = tokio::select! {
+            biased;
+            result = &mut serve => panic!("executor stopped during retry: {result:?}"),
+            ack = receive(&mut peer) => ack.unwrap(),
+        };
+        assert_eq!(ack.correlation_id.as_deref(), Some(fast));
+        db.hold.as_ref().unwrap().1.notify_one();
+        let original = receive(&mut peer).await.unwrap();
+        assert_eq!(original.correlation_id.as_deref(), Some(slow));
+        let ack = original.completion_ack.as_ref().unwrap();
+        assert_eq!(ack.status, Some(1));
+        assert_eq!(ack.revision, Some(2));
+
+        // Simulate losing the ACK, then another retry crossing the drain request.
+        peer.write_all(&frame).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap(), original);
+        stop_tx.send_replace(true);
+        assert!(receive(&mut peer).await.unwrap().drain.is_some());
+        peer.write_all(&frame).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap(), original);
+        let mut drained = peer_env(&session, &id, &id);
+        drained.drained = Some(Drained::default());
+        peer.write_all(&drained.frame().unwrap()).await.unwrap();
+        serve.await.unwrap().unwrap();
+        assert_eq!(db.finished.lock().unwrap().len(), 2);
+        assert_eq!(rx.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn completion_retries_reject_changed_token_or_payload() {
+        for change_token in [false, true] {
+            let (mut ex, mut peer, session, id) = make_executor(1);
+            let db = Arc::new(FakeJournal::new());
+            let (tx, mut rx) = mpsc::channel(4);
+            let (_stop_tx, mut stop_rx) = watch::channel(false);
+            let journal = db.clone();
+            let serve =
+                tokio::spawn(async move { ex.serve(journal, &[0], &tx, &mut stop_rx).await });
+            let attempt = "00000000-0000-4000-8000-000000000303";
+            let mut reply = dispatch_activity(&mut rx, &mut peer, &session, &id, attempt).await;
+            peer.write_all(&reply.frame().unwrap()).await.unwrap();
+            assert!(receive(&mut peer).await.unwrap().completion_ack.is_some());
+            let completion = reply.activity_completion.as_mut().unwrap();
+            if change_token {
+                completion.token.as_mut().unwrap().epoch = Some(2);
+            } else {
+                completion.success = Some(payload(&json!("other"), &json!("str")).unwrap());
+            }
+            peer.write_all(&reply.frame().unwrap()).await.unwrap();
+            timeout(Duration::from_secs(1), serve)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(db.finished.lock().unwrap().len(), 1);
         }
     }
 

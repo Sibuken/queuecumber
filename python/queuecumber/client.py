@@ -109,11 +109,14 @@ class RunHandle[T]:
                             if state == "SUCCEEDED":
                                 return typed(self.output, value, decode=True)
                             self._raise_if_failed(state, value)
+                            # Poll through connection setup and reconnect gaps.
+                            interval = (
+                                _LISTEN_FALLBACK_SECONDS
+                                if getattr(backend, "_listen_connected", True)
+                                else _SLOW_POLL_SECONDS
+                            )
                             with suppress(TimeoutError):
-                                await asyncio.wait_for(
-                                    event.wait(),
-                                    timeout=_LISTEN_FALLBACK_SECONDS,
-                                )
+                                await asyncio.wait_for(event.wait(), timeout=interval)
                             self.client.check("read", self.run_id)
                 return await self._poll(key, already_checked=True)
             return await self._poll(key)
