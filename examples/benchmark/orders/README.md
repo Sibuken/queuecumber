@@ -44,3 +44,15 @@ make bench-orders BENCH_ARGS="--processes 4"
 These runs submit only to Queuecumber. Each pool size gets fresh databases, a single Rust worker container, one workflow process and one isolated process. Only the number of Python processes serving the `async_io` pool changes (1, 2, 4 or 8). The launcher writes the Compose override in the report directory and checks the registered slots. Sixteen warmup orders are excluded. Both the single and batch scenarios use the same workload as the comparison. Both `--processes` and `--queuecumber-only` skip Prefect Server, its database and its Process worker. The API rejects Prefect requests before saving orders in these modes.
 
 The report counts distinct PIDs that committed prices. Compare `orders_by_process` with the configured capacity and `components.worker` with the full stack totals. Increasing concurrency can raise PostgreSQL costs and memory use without a proportional improvement in throughput.
+
+## Compare layouts with eight slots
+
+Use `--slots-per-process` to change concurrency within each async executor. The total must fit the 16-slot pool limit. The benchmark checks the advertised capacity before submitting work and records processes and slots separately. To repeat [the recorded trials](slot-results.json), run the following from the repository root.
+
+```sh
+for n in 8 4 2 1; do
+    make bench-orders BENCH_ARGS="--processes $n --slots-per-process $((8 / n)) --count 200 --repeats 2"
+done
+```
+
+These trials use fixed layouts to compare memory and throughput. They do not measure adjustments during a running workload.

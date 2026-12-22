@@ -106,3 +106,22 @@ uv run --project examples --locked python -m examples.benchmark.orders.report re
 Omit `--queuecumber-only` to run both engines. The repeat (`qcordersfd49224a52fc`) used a locally modified 0.3.0 binary. Its summary is in `examples/benchmark/orders/queuecumber-results.json`. The original Queuecumber 0.2.0 and Prefect 3.9.8 comparison (`qcorders5bf1b3f8fe32`) is in `examples/benchmark/orders/results.json`. The repeat used `http.client` for the carrier request. The original used `urllib.request`. Background load also differed, so these runs cannot isolate the effect of PostgreSQL optimizations.
 
 The API commits before submitting work so that both backends use the same handoff. A crash in that gap can leave an order without a run. For production delivery across databases, see the [transactional outbox](../backend/outbox.md).
+
+## Eight slots in one worker
+
+To calibrate [automatic sizing](../deployment/scaling.md), we compared four fixed layouts at the same `async_io` capacity. Each scenario ran twice with 200 orders per burst on ARM64 Docker with 10 logical CPUs and 11.7 GiB of RAM. The carrier waited 100 ms. The workflow and isolated pools kept one process each. We excluded warmup and reconciled 3,200 orders and 1,760 runs without gaps or duplicates.
+
+| Processes × slots | Single orders/s | Orders/s in batches of 10 | Worker peak MiB |
+| --- | ---: | ---: | ---: |
+| 8 × 1 | 66.60 | 361.30 | 600.8 |
+| 4 × 2 | 65.09 | 341.13 | 357.4 |
+| 2 × 4 | 64.36 | 195.12 | 239.4 |
+| 1 × 8 | 64.67 | 112.16 | 180.0 |
+
+Moving from 8 × 1 to 4 × 2 reduced the worker container's peak memory by 40% and batch throughput by 6%. The planner therefore prefers 4 × 2 for eight slots when memory permits. These are short trials on a local build after 0.4.1. Each batch fans out up to ten requests through a thread pool. Other handlers may perform differently. Reproduce the measurements from the project root and compare with `examples/benchmark/orders/slot-results.json`.
+
+```bash
+for n in 8 4 2 1; do
+    make bench-orders BENCH_ARGS="--processes $n --slots-per-process $((8 / n)) --count 200 --repeats 2"
+done
+```

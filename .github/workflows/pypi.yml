@@ -3,16 +3,11 @@ on:
   pull_request:
   push:
     branches: [master]
+    tags: ['v*.*.*']
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version from pyproject.toml (e.g. 0.4.1). Leave empty for build only."
-        type: string
-        required: false
-        default: ''
 
 concurrency:
-  group: python-package-${{ inputs.version || github.run_id }}
+  group: python-package-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -30,8 +25,6 @@ jobs:
             platform: manylinux_2_28_aarch64
           - runner: macos-15
             platform: macosx_arm64
-          - runner: macos-15-intel
-            platform: macosx_x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -48,20 +41,17 @@ jobs:
         with:
           version: '0.7.2'
       - name: Require successful master checks for the exact release commit
-        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/master
           test "$GITHUB_REPOSITORY" = Sibuken/queuecumber
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '.[].ref')
-          if grep -Fxq "refs/tags/v$VERSION" <<< "$existing"; then
-            echo "Tag v$VERSION already exists" >&2
-            exit 1
-          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          compare_status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...master" --jq '.status')
+          echo "compare $GITHUB_SHA...master: $compare_status"
+          [[ "$compare_status" == behind || "$compare_status" == identical ]]
           for workflow in recovery.yml supply.yml; do
             result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&branch=master&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].conclusion')
             echo "$workflow $result"
@@ -69,13 +59,13 @@ jobs:
           done
       - name: Build the native wheel and verify offline installation
         env:
-          VERSION: ${{ inputs.version }}
+          TAG: ${{ github.ref_name }}
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
           args=(--platform "$PLATFORM" --dist-dir dist --wheelhouse wheelhouse)
-          if [[ -n "$VERSION" ]]; then
-            args+=(--release-tag "v$VERSION")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            args+=(--release-tag "$TAG")
           fi
           python tools/check_package.py "${args[@]}"
           uvx --from twine~=7.0.0 twine check --strict dist/*.whl
@@ -96,7 +86,7 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.version != '' && github.ref == 'refs/heads/master' && github.repository == 'Sibuken/queuecumber'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'Sibuken/queuecumber'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -133,14 +123,20 @@ jobs:
           pattern: python-package-*
           merge-multiple: true
           path: dist/
-      - name: Tag the published commit and attach the verified distributions
+      - name: Create the GitHub release and attach the verified distributions
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
           notes=(--generate-notes)
           if [[ -f "docs/releases/$VERSION.md" ]]; then
             notes=(--notes-file "docs/releases/$VERSION.md")
           fi
-          gh release create "v$VERSION" dist/*.whl --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Queuecumber $VERSION" "${notes[@]}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.whl --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/*.whl --repo "$GITHUB_REPOSITORY" \
+              --title "Queuecumber $VERSION" "${notes[@]}"
+          fi
