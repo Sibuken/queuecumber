@@ -12,10 +12,10 @@ A backend is the part of the Python client that sends commands and reads run sta
 | Commit an order and start together in one database | [Share a SQLAlchemy session](../integrations/sqlalchemy.md) |
 | Keep the journal in a different database | [Transactional outbox](outbox.md) |
 
-Install the PostgreSQL extra in each Python environment that uses the database. It includes SQLAlchemy and psycopg. Use the first command for an installed package or the second from the repository root.
+Install the PostgreSQL extra in each Python environment that uses the database. It includes psycopg and supports SQLAlchemy 2.0 from 2.0.44 and the 2.1 series. Use the first command for an installed package or the second for development from the repository root with Rust installed.
 
 ```bash
-uv pip install 'queuecumber[postgres]'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.4.1'
 uv sync --locked --extra postgres
 ```
 

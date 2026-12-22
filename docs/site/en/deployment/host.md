@@ -1,24 +1,59 @@
 # Run a worker under systemd
 
-On a Linux host, place a checkout in `/opt/queuecumber`. Install uv, Python 3.14 and the project's pinned Rust toolchain. Build as an unprivileged user. The worker looks for `python` on its PATH.
+The 0.4.1 Linux wheel contains the CLI, worker, Python SDK and embedded migrations. Use CPython 3.14 on x86-64 or ARM64 with glibc 2.28 or newer. You can check the host with `uname -m` and `getconf GNU_LIBC_VERSION`. Rust and Cargo are only needed when building from source.
+
+Place your application in `/opt/queuecumber`. To follow the example, copy [labels.py](https://github.com/Sibuken/queuecumber/blob/master/examples/labels.py) there. The examples live outside the wheel. Create the environment as an unprivileged user.
 
 ```bash
 cd /opt/queuecumber
-uv sync --locked --no-dev --extra postgres
-cargo build --release --locked
-export PATH="$PWD/.venv/bin:$PWD/target/release:$PATH"
+python3.14 -m venv .venv
+. .venv/bin/activate
+```
+
+## Install from a package index
+
+For an offline host, skip this command and use the next section.
+
+```bash
+python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.4.1'
+```
+
+## Install offline
+
+Use the `offline-cp314-manylinux_2_28_x86_64` artifact from the [Python package workflow](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) for an x86-64 deployment. Select the matching commit and extract the ZIP into `wheelhouse/`. For ARM64 choose the artifact ending in `aarch64`.
+
+You can also prepare an empty directory on a connected host with the same Python version, architecture and glibc. Download all wheels including the PostgreSQL dependencies.
+
+```bash
+python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.4.1'
+(cd wheelhouse && sha256sum *.whl > SHA256SUMS)
+```
+
+Transfer the directory to `/opt/queuecumber/wheelhouse`. On the target, verify the checksums and install locally.
+
+```bash
+(cd wheelhouse && sha256sum -c SHA256SUMS)
+python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.4.1'
+```
+
+## Verify the installation
+
+Run these checks in the activated environment. Expect `queuecumber 0.4.1` and a catalog containing `orders.pack.v1`. If pip cannot find a compatible wheel, check the package named in the error. An internal mirror also needs native dependencies such as `pydantic-core` for the target platform. Keep `--only-binary=:all:` to prevent a source build.
+
+```bash
+python -m pip check
 queuecumber --version
-python -c "from examples.labels import app"
+QUEUECUMBER_APP=labels:app queuecumber catalog export
 ```
 
 ## Register the handlers
 
-Use `QUEUECUMBER_APP=examples.labels:app` and `QUEUECUMBER_BUILD=001` for the [label example](../tutorial/first-workflow.md). Export both variables and a direct migration `QUEUECUMBER_LISTEN_DSN` in the migration shell. Run `queuecumber db migrate` and [assign runtime roles](production.md). Keep the migration login out of the service.
+Use `QUEUECUMBER_APP=labels:app` and `QUEUECUMBER_BUILD=001` for the [label example](../tutorial/first-workflow.md). Export both variables and a direct migration `QUEUECUMBER_LISTEN_DSN` in the migration shell. Run `queuecumber db migrate` and [assign runtime roles](production.md). Keep the migration login out of the service.
 
-Create a system user `queuecumber` with read and execute access to the checkout and virtual environment. Store these settings in a protected `/etc/queuecumber/worker.env`. Replace both example URLs with runtime connections. The sample assumes a local PostgreSQL endpoint.
+Create a system user `queuecumber` with read and execute access to the application directory and virtual environment. Store these settings in a protected `/etc/queuecumber/worker.env`. Replace both example URLs with runtime connections. The sample assumes a local PostgreSQL endpoint.
 
 ```ini
-QUEUECUMBER_APP=examples.labels:app
+QUEUECUMBER_APP=labels:app
 QUEUECUMBER_BUILD=001
 QUEUECUMBER_DSN=postgresql://worker@127.0.0.1/qc
 QUEUECUMBER_LISTEN_DSN=postgresql://worker@127.0.0.1/qc
@@ -41,7 +76,7 @@ User=queuecumber
 WorkingDirectory=/opt/queuecumber
 Environment=PATH=/opt/queuecumber/.venv/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/queuecumber/worker.env
-ExecStart=/opt/queuecumber/target/release/queuecumber worker start
+ExecStart=/opt/queuecumber/.venv/bin/queuecumber worker start
 Restart=on-failure
 KillMode=mixed
 TimeoutStopSec=60s
@@ -56,4 +91,4 @@ sudo systemctl enable --now queuecumber
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/readyz
 ```
 
-Expect HTTP 200. If startup fails, check `journalctl -u queuecumber` for an import error, missing Python executable or database connection failure. Run `python -m examples.labels` from the same checkout with the client connection in `QUEUECUMBER_DSN` to submit a test order. Use `systemctl stop queuecumber` for a [graceful stop](shutdown.md).
+Expect HTTP 200. If startup fails, check `journalctl -u queuecumber` for an import error, missing Python executable or database connection failure. Run `python labels.py` from the same directory with the client connection in `QUEUECUMBER_DSN` to submit a test order. Use `systemctl stop queuecumber` for a [graceful stop](shutdown.md).

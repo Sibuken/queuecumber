@@ -339,7 +339,7 @@ wheels = [
 
 [[package]]
 name = "queuecumber"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "." }
 dependencies = [
     { name = "protobuf" },
@@ -371,7 +371,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = "~=3.3.10" },
     { name = "pydantic", specifier = "~=2.14.4" },
     { name = "pydantic-settings", specifier = "~=2.16.4" },
-    { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'postgres'", specifier = "~=2.1.10" },
+    { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'postgres'", specifier = ">=2.0.44,<2.2" },
 ]
 provides-extras = ["postgres"]
 

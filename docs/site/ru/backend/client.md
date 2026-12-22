@@ -12,10 +12,10 @@
 | Записать заказ и запуск одной транзакцией | [Общая сессия SQLAlchemy](../integrations/sqlalchemy.md) |
 | Хранить журнал в другой базе | [Транзакционный outbox](outbox.md) |
 
-В каждом Python-окружении, которое работает с базой, установите зависимости PostgreSQL. В них входят SQLAlchemy и psycopg. Для установки пакета используйте первую команду, для работы из корня репозитория — вторую.
+В каждом Python-окружении, которое работает с базой, установите зависимости PostgreSQL. В них входят psycopg и SQLAlchemy. Поддерживаются ветки SQLAlchemy 2.0 начиная с 2.0.44 и 2.1. Для установки пакета используйте первую команду, для разработки из корня репозитория с установленным Rust — вторую.
 
 ```bash
-uv pip install 'queuecumber[postgres]'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.4.1'
 uv sync --locked --extra postgres
 ```
 

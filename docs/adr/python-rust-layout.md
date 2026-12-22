@@ -2,7 +2,9 @@
 
 We compared [uv](https://github.com/astral-sh/uv), [Ruff](https://github.com/astral-sh/ruff), [Temporal Python SDK](https://github.com/temporalio/sdk-python) and [Dagster](https://github.com/dagster-io/dagster). We kept crates and python at the root and grouped verification by domain under tests with shared helpers in tests/support. Each area has a verification module or acceptance scenario. Module invocation replaces sys.path manipulation.
 
-A standalone Rust binary and pure Python wheel communicate through Protobuf. PyO3 would introduce an ABI and platform builds without an in-process consumer. Revisit this if Rust needs to run inside the interpreter.
+The Rust supervisor and Python executors communicate through Protobuf in separate processes. Maturin packages the executable as a wheel script with `bindings = "bin"`. The platform wheel installs the CLI, worker and SDK together without a Python extension ABI. Revisit PyO3 if Rust needs to run inside the interpreter.
+
+Through 0.4.0 the universal wheel shipped only the SDK. Operators had to match it to a separate Rust build. Publishing platform wheels alone avoids starting a source build on a restricted host. Additional targets require a matching runner and binary dependencies. Use the offline artifact to carry all pinned dependencies into a restricted network.
 
 ## Public and private modules
 
@@ -20,4 +22,4 @@ The application database receives only `qc_starts` and its indexes. Its installe
 
 ## Verification and rollback
 
-Install the wheel built from the sdist outside the repository. Check the base package without PostgreSQL dependencies, then the extra with a caller-owned session. Test the binary separately with an empty PATH. New journal installations start with the native baseline. Keep previous deployments with their matching database and binary. Restore a backup before reverting incompatible schema changes.
+Install the platform wheel outside the repository from a directory of local wheels. Check the base package without PostgreSQL dependencies, then the extra with a caller-owned session. Keep only the virtual environment on PATH and check the binary version and catalog export. New journal installations start with the native baseline. Keep previous deployments with their matching database and binary. Restore a backup before reverting incompatible schema changes.

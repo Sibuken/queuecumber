@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Проверка | Ожидаемый результат |
 | --- | --- |
-| `queuecumber.schema_migrations` | Базовая ревизия `1`, имя `journal` |
+| `queuecumber.schema_migrations` | Версия 0.4.1 устанавливает `1 journal`, `2 result_notify` и `4 timer_lease_batches` |
 | `queuecumber.schema_version` | Версия протокола хранения воркера `1` |
 | `queuecumber.catalog` | В этом примере оба обработчика этикеток |
 

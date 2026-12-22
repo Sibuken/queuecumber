@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version from pyproject.toml (e.g. 0.4.0). Leave empty for build only."
+        description: "Release version from pyproject.toml (e.g. 0.4.1). Leave empty for build only."
         type: string
         required: false
         default: ''
@@ -20,8 +20,20 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: manylinux_2_28_x86_64
+          - runner: ubuntu-24.04-arm
+            platform: manylinux_2_28_aarch64
+          - runner: macos-15
+            platform: macosx_arm64
+          - runner: macos-15-intel
+            platform: macosx_x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
@@ -55,22 +67,30 @@ jobs:
             echo "$workflow $result"
             test "$result" = success
           done
-      - name: Build and verify the source distribution and wheel
+      - name: Build the native wheel and verify offline installation
         env:
           VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          args=()
+          args=(--platform "$PLATFORM" --dist-dir dist --wheelhouse wheelhouse)
           if [[ -n "$VERSION" ]]; then
             args+=(--release-tag "v$VERSION")
           fi
-          python tools/check_package.py --dist-dir dist "${args[@]}"
-          uvx --from twine~=7.0.0 twine check --strict dist/*
-          sha256sum dist/* >> "$GITHUB_STEP_SUMMARY"
+          python tools/check_package.py "${args[@]}"
+          uvx --from twine~=7.0.0 twine check --strict dist/*.whl
+          (cd wheelhouse && shasum -a 256 *.whl > SHA256SUMS)
+          cat wheelhouse/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: python-package
-          path: dist/
+          name: offline-cp314-${{ matrix.platform }}
+          path: wheelhouse/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: python-package-${{ matrix.platform }}
+          path: dist/*.whl
           if-no-files-found: error
           retention-days: 14
 
@@ -91,10 +111,11 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: python-package
+          pattern: python-package-*
+          merge-multiple: true
           path: dist/
       - name: Publish the verified distributions using PyPI Trusted Publishing
-        run: uv publish --trusted-publishing always dist/*.whl dist/*.tar.gz
+        run: uv publish --trusted-publishing always dist/*.whl
 
   release:
     needs: publish
@@ -109,7 +130,8 @@ jobs:
           sparse-checkout: docs/releases
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: python-package
+          pattern: python-package-*
+          merge-multiple: true
           path: dist/
       - name: Tag the published commit and attach the verified distributions
         env:
@@ -120,5 +142,5 @@ jobs:
           if [[ -f "docs/releases/$VERSION.md" ]]; then
             notes=(--notes-file "docs/releases/$VERSION.md")
           fi
-          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" \
+          gh release create "v$VERSION" dist/*.whl --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Queuecumber $VERSION" "${notes[@]}"

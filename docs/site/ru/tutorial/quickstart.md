@@ -4,7 +4,8 @@
 
 ```bash
 uv venv --python 3.14
-uv pip install queuecumber
+uv pip install --only-binary=:all: 'queuecumber>=0.4.1'
+.venv/bin/queuecumber --version
 ```
 
 Сохраните код в `label.py`.

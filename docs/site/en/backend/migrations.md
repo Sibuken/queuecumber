@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Check | Expected result |
 | --- | --- |
-| `queuecumber.schema_migrations` | Baseline revision `1`, name `journal` |
+| `queuecumber.schema_migrations` | 0.4.1 installs `1 journal`, `2 result_notify` and `4 timer_lease_batches` |
 | `queuecumber.schema_version` | Worker storage protocol `1` |
 | `queuecumber.catalog` | Both label handlers for this example |
 

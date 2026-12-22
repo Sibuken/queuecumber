@@ -1,6 +1,6 @@
 # Command line
 
-The `queuecumber` binary is built by Cargo and included in the Docker image. The Python wheel supplies the SDK. Run local commands with [the environment for their role](configuration.md).
+The Docker image and platform wheels from 0.4.1 include the `queuecumber` executable. Follow the [installation guide](../deployment/host.md) and use [the environment for each role](configuration.md).
 
 ## Local processes
 

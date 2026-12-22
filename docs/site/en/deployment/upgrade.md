@@ -2,6 +2,8 @@
 
 A release can change the Python SDK, Rust worker and PostgreSQL journal independently. Treat the application build ID as a separate value. A successful package install tells you nothing about replaying open orders.
 
+**Upgrading from 0.4.0 to 0.4.1 requires a fresh journal.** The V1 migration changed after the 0.4.0 tag. Refinery checks its checksum. Drain the previous deployment and keep its journal with its original binary. A fresh journal has no record of previous idempotency keys.
+
 ## Record the running combination
 
 For a packaged installation, run these checks inside the worker environment. For a source checkout, record the source revision and container digest too. Package metadata may be absent when importing from a source directory.
@@ -22,7 +24,7 @@ Refinery tracks schema revisions. The worker checks the storage protocol. The ac
 
 ## Rehearse on a copy
 
-1. Build the SDK and worker from the same release. Pin dependencies and choose a new `QUEUECUMBER_BUILD`. Preserve the previous image and back up the journal.
+1. Install the worker and SDK together from the [same wheel](host.md). Pin dependencies and choose a new `QUEUECUMBER_BUILD`. Preserve the previous image and back up the journal.
 2. Isolate the copy from live workers and external services. Redirect activities to test providers. Run [migrations and registration](../backend/migrations.md) with the incoming build. Resolve catalog conflicts before starting it.
 3. Check old and new clients, an open signal wait, a retry, an old input and a new start. Confirm [replay compatibility](../guides/evolution.md). If both builds cannot safely share the upgraded journal, plan a maintenance window and drain incompatible work first.
 

@@ -1,9 +1,12 @@
 # SPDX-FileCopyrightText: Queuecumber contributors
 
-"""Install the wheel from the sdist and verify the API outside the checkout."""
+"""Build a native wheel and test offline installs outside the checkout."""
 
 import argparse
+import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -20,11 +23,102 @@ def validate_tag(tag: str, version: str) -> None:
         raise ValueError(msg)
 
 
+def validate_wheel(wheel: Path, version: str, target: str) -> None:
+    """Check that the wheel contains the CLI, SDK and types for one platform."""
+    if target.startswith("macosx_"):
+        arch = re.escape(target.removeprefix("macosx_"))
+        tag = rf"macosx_\d+_\d+_{arch}"
+    elif target.startswith("manylinux_2_28_"):
+        tag = re.escape(target)
+    else:
+        msg = f"Unsupported wheel platform: {target}"
+        raise ValueError(msg)
+    if not re.fullmatch(
+        rf"queuecumber-{re.escape(version)}-py3-none-{tag}\.whl",
+        wheel.name,
+    ):
+        msg = f"Unexpected wheel for {target}: {wheel.name}"
+        raise ValueError(msg)
+    with ZipFile(wheel) as package:
+        info = f"queuecumber-{version}.dist-info"
+        package.getinfo(f"{info}/licenses/LICENSE")
+        script = package.getinfo(f"queuecumber-{version}.data/scripts/queuecumber")
+        if not script.external_attr >> 16 & 0o111:
+            msg = "The packaged worker is not executable"
+            raise ValueError(msg)
+        for name in (
+            "__init__.py",
+            "py.typed",
+            "_runtime/executor_pb2.pyi",
+            "outbox.py",
+        ):
+            package.getinfo("queuecumber/" + name)
+        if any(
+            name.endswith(".sql") or "/migrations/" in name
+            for name in package.namelist()
+        ):
+            msg = "Database migrations must ship in the Rust binary"
+            raise ValueError(msg)
+
+
+def build_wheel(root: Path, output: Path, env: dict[str, str]) -> Path:
+    """Build the release binary with the project's locked Cargo dependencies."""
+    config = tomllib.loads((root / "pyproject.toml").read_text())
+    (maturin,) = config["build-system"]["requires"]
+    command = ["uvx", "--python", sys.executable, "--from", maturin]
+    options = []
+    if sys.platform == "linux":
+        command.extend(["--with", "ziglang~=0.15.2"])
+        options.extend(["--zig", "--compatibility", "manylinux_2_28"])
+    subprocess.run(
+        [
+            *command,
+            "maturin",
+            "build",
+            "--release",
+            "--locked",
+            *options,
+            "--out",
+            output,
+        ],
+        check=True,
+        env=env,
+        cwd=root,
+    )
+    (wheel,) = output.glob("*.whl")
+    return wheel
+
+
+def check_cli(root: Path, tmp: Path, version: str, env: dict[str, str]) -> None:
+    """Verify the installed worker runs its matching SDK in a fresh directory."""
+    cli = tmp / "venv/bin/queuecumber"
+    reported = subprocess.check_output(
+        [cli, "--version"],
+        env=env,
+        cwd=tmp,
+        text=True,
+    )
+    if reported.strip() != f"queuecumber {version}":
+        msg = f"Worker version mismatch: {reported}"
+        raise ValueError(msg)
+    shutil.copyfile(root / "examples/hello/basic.py", tmp / "basic.py")
+    catalog = subprocess.check_output(
+        [cli, "catalog", "export"],
+        env={**env, "QUEUECUMBER_APP": "basic:app"},
+        cwd=tmp,
+    )
+    if "demo.label.v1" not in json.loads(catalog)["handlers"]:
+        msg = "The installed CLI could not load the application"
+        raise ValueError(msg)
+
+
 def main() -> None:
-    """Build the distributions and verify both minimal and PostgreSQL installs."""
+    """Check both minimal and PostgreSQL installs with no compiler on PATH."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--release-tag")
     parser.add_argument("--dist-dir", type=Path)
+    parser.add_argument("--wheelhouse", type=Path)
+    parser.add_argument("--platform")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
@@ -36,50 +130,50 @@ def main() -> None:
         env.pop(key, None)
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
+        wheels = tmp / "wheelhouse"
+        wheels.mkdir()
+        target = "macosx" if sys.platform == "darwin" else "manylinux_2_28"
+        wheel = build_wheel(root, wheels, env)
+        validate_wheel(
+            wheel,
+            version,
+            args.platform or f"{target}_{platform.machine()}",
+        )
 
         def run(*cmd: str | Path) -> None:
             subprocess.run(cmd, check=True, env=env, cwd=tmp)
 
-        run("uv", "build", root, "--python", sys.executable, "--out-dir", tmp)
-        (wheel,) = tmp.glob("*.whl")
-        (sdist,) = tmp.glob("*.tar.gz")
-        if (
-            sdist.name != f"queuecumber-{version}.tar.gz"
-            or wheel.name != f"queuecumber-{version}-py3-none-any.whl"
-        ):
-            msg = "Unexpected distribution name or version"
-            raise ValueError(msg)
-        with ZipFile(wheel) as package:
-            package.getinfo(f"queuecumber-{version}.dist-info/licenses/LICENSE")
-            for name in [
-                "py.typed",
-                "_runtime/executor_pb2.pyi",
-                "outbox.py",
-            ]:
-                package.getinfo("queuecumber/" + name)
-            if any(
-                name.endswith(".sql") or "/migrations/" in name
-                for name in package.namelist()
-            ):
-                msg = "Database migrations must ship in the Rust binary"
-                raise ValueError(msg)
-        run("uv", "venv", "--python", sys.executable, tmp / "venv")
-        python = tmp / "venv/bin/python"
+        run(sys.executable, "-I", "-m", "venv", tmp / "venv")
+        binary = tmp / "venv/bin"
+        python = binary / "python"
+        pip = (python, "-I", "-m", "pip", "--disable-pip-version-check")
+        run(
+            *pip,
+            "download",
+            "--only-binary=:all:",
+            "--require-hashes",
+            "--dest",
+            wheels,
+            "-r",
+            root / "requirements-runtime.lock",
+        )
+        env["PATH"] = str(binary)
 
-        def install(requirement: str | Path) -> None:
+        def install(requirement: str) -> None:
             run(
-                "uv",
-                "pip",
+                *pip,
                 "install",
-                "--python",
-                python,
-                "--constraint",
-                root / "requirements-runtime.lock",
+                "--no-index",
+                "--no-cache-dir",
+                "--only-binary=:all:",
+                "--find-links",
+                wheels,
                 requirement,
             )
+            run(*pip, "check")
 
-        install(wheel)
-        run("uv", "pip", "check", "--python", python)
+        install(f"queuecumber=={version}")
+        check_cli(root, tmp, version, env)
         run(
             python,
             "-I",
@@ -98,8 +192,7 @@ assert all(find_spec(name) is None for name in ('alembic', 'psycopg', 'sqlalchem
 """,
         )
         run(python, "-I", root / "examples/hello/basic.py")
-        install(f"{wheel}[postgres]")
-        run("uv", "pip", "check", "--python", python)
+        install(f"queuecumber[postgres]=={version}")
         run(
             python,
             "-I",
@@ -128,8 +221,9 @@ assert callable(manual.start)
         )
         if args.dist_dir:
             args.dist_dir.mkdir(parents=True)
-            for artifact in (wheel, sdist):
-                shutil.copyfile(artifact, args.dist_dir / artifact.name)
+            shutil.copyfile(wheel, args.dist_dir / wheel.name)
+        if args.wheelhouse:
+            shutil.copytree(wheels, args.wheelhouse)
 
 
 if __name__ == "__main__":

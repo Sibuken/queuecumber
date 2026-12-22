@@ -71,22 +71,20 @@ handle = await client.start(pack, "box-17", idempotency_key="pack-box-17")
 docker compose -f examples/labels.compose.yaml down -v
 ```
 
-## Install the Python SDK
+## Install Queuecumber
 
-To [try the SDK in one process](docs/site/en/tutorial/quickstart.md), create a Python 3.14 environment in an empty directory with uv.
+The 0.4.1 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Intel or Apple Silicon). The target host needs no Rust toolchain.
 
 ```sh
 uv venv --python 3.14
-uv pip install queuecumber
+. .venv/bin/activate
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.4.1'
+queuecumber --version
 ```
 
-For persistent workflows, install the PostgreSQL extra and [run a compatible Rust worker](docs/site/en/deployment/host.md). The wheel includes the Python executors and SQLAlchemy integration. The Rust binary ships separately and embeds the database migrations.
+For [one local workflow](docs/site/en/tutorial/quickstart.md), omit `[postgres]`. For a restricted network, [prepare the wheels on a connected host](docs/site/en/deployment/host.md) and install them offline. Keep the environment active so the worker can launch the same Python interpreter.
 
-```sh
-uv pip install 'queuecumber[postgres]'
-```
-
-**Queuecumber 0.4.0 is an Alpha release.** It requires a fresh PostgreSQL journal. Keep existing runs on their original worker and journal. Read the [0.4.0 release notes](docs/releases/0.4.0.md) before switching.
+**Queuecumber is in Alpha.** The 0.4.0 wheel and earlier releases contain only the Python side. Review the [upgrade procedure](docs/site/en/deployment/upgrade.md) before migrating a journal or switching workers.
 
 ## Build a workflow for your application
 

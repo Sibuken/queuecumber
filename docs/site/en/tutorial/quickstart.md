@@ -4,7 +4,8 @@ Use Python 3.14 and uv. For a local calculation you only need the Python package
 
 ```bash
 uv venv --python 3.14
-uv pip install queuecumber
+uv pip install --only-binary=:all: 'queuecumber>=0.4.1'
+.venv/bin/queuecumber --version
 ```
 
 Save this as `label.py`.

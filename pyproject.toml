@@ -1,7 +1,7 @@
 [project]
 name = "queuecumber"
-version = "0.4.0"
-description = "Python SDK and executors for durable Queuecumber workflows on PostgreSQL"
+version = "0.4.1"
+description = "Python SDK, CLI and worker for durable Queuecumber workflows on PostgreSQL"
 readme = "python/README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -22,7 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 postgres = [
     "psycopg[binary]~=3.3.10",
-    "sqlalchemy[asyncio]~=2.1.10",
+    "sqlalchemy[asyncio]>=2.0.44,<2.2",
 ]
 
 [project.urls]
@@ -60,22 +60,19 @@ project-excludes = ["examples/benchmark/api.py", "examples/benchmark/orders/api.
 search-path = ["python", "."]
 
 [build-system]
-requires = ["setuptools>=84.2.1"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin~=1.16.0"]
+build-backend = "maturin"
 
-[tool.setuptools]
-include-package-data = false
-packages = [
-    "queuecumber",
-    "queuecumber._runtime",
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/queuecumber/Cargo.toml"
+python-source = "python"
+locked = true
+strip = true
+include = [
+    { path = "contracts/openapi.yaml", format = "sdist" },
+    { path = "rust-toolchain.toml", format = "sdist" },
 ]
-
-[tool.setuptools.package-dir]
-queuecumber = "python/queuecumber"
-
-[tool.setuptools.package-data]
-queuecumber = ["py.typed"]
-"queuecumber._runtime" = ["*.pyi"]
 
 [tool.ruff.lint]
 select = ["ALL"]
