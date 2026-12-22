@@ -20,7 +20,7 @@ jobs:
           cache-dependency-path: docs/package-lock.json
       - run: npm --prefix docs ci --ignore-scripts
       - run: make docs
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: docs/dist
   deploy:
