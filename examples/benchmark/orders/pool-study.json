@@ -1,0 +1,4640 @@
+{
+  "passed": true,
+  "failures": [],
+  "targets": {
+    "profile": {
+      "count": 400,
+      "batch": 10,
+      "concurrency": 12,
+      "delay_ms": 100,
+      "repeats": 3
+    },
+    "connections_per_executor": 4,
+    "max_order_sessions_ratio": 0.25,
+    "min_orders_s_ratio": 0.9,
+    "max_task_wait_p99_us": 5000,
+    "max_discarded": 0,
+    "max_deadlocks": 0,
+    "max_temp_bytes": 0
+  },
+  "environment": {
+    "docker": "aarch64 10 12599537664",
+    "postgres": "15.20 (Debian 15.20-1.pgdg13+1)",
+    "versions": "3.14.11 (main, Dec 19 2026, 03:07:29) [GCC 14.2.0] {'fastapi': '0.165.2', 'prefect': '3.9.8', 'sqlalchemy': '2.1.10', 'psycopg': '3.3.10'}",
+    "worker": "queuecumber 0.4.1",
+    "worker_python": "Python 3.15.3",
+    "revision": null
+  },
+  "ratios": [
+    {
+      "batch": 1,
+      "order_sessions_ratio": 0.07852193995381063,
+      "orders_s_ratio": 1.1065184984415233
+    },
+    {
+      "batch": 10,
+      "order_sessions_ratio": 0.03225806451612903,
+      "orders_s_ratio": 1.1490883706266934
+    }
+  ],
+  "results": [
+    {
+      "run": "qcorders89d01a02e99e",
+      "workers": 1,
+      "processes": 2,
+      "order_pool_size": 0,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        600,
+        600
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 81.311,
+      "orders_s": 14.758,
+      "rounds_orders_s": [
+        14.586,
+        14.91,
+        14.783
+      ],
+      "http_ms": {
+        "p50": 16.88,
+        "p95": 37.09,
+        "p99": 67.46
+      },
+      "commit_ms": {
+        "p50": 13102.71,
+        "p95": 25159.19,
+        "p99": 26206.03
+      },
+      "carrier_ms": {
+        "p50": 104.69,
+        "p95": 107.88,
+        "p99": 108.44
+      },
+      "worker_pids": 2,
+      "cpu_ms_per_order": 45.036,
+      "avg_cores": 0.634,
+      "resource_seconds": 85.309,
+      "peak_mib": 515.42,
+      "resource_samples": 171,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 2.677,
+          "avg_cores": 0.0377,
+          "peak_mib": 122.19
+        },
+        "orders": {
+          "cpu_ms_per_order": 10.745,
+          "avg_cores": 0.1511,
+          "peak_mib": 36.05
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.845,
+          "avg_cores": 0.0119,
+          "peak_mib": 14.55
+        },
+        "worker": {
+          "cpu_ms_per_order": 17.693,
+          "avg_cores": 0.2489,
+          "peak_mib": 249.3
+        },
+        "journal": {
+          "cpu_ms_per_order": 13.076,
+          "avg_cores": 0.1839,
+          "peak_mib": 105.52
+        }
+      },
+      "completed": 1200,
+      "peak_open": 398,
+      "max_sample_gap_s": 0.548,
+      "workflows_s": 14.74940536098685,
+      "queue_ms": {
+        "p50": 565.6,
+        "p95": 1007.8,
+        "p99": 1066.47
+      },
+      "workflow_ms": {
+        "p50": 13114.92,
+        "p95": 25177.36,
+        "p99": 26223.08
+      },
+      "postgres": {
+        "orders": {
+          "wal": 898672,
+          "xact_commit": 5229,
+          "xact_rollback": 1201,
+          "blks_read": 126,
+          "blks_hit": 601208,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 2598,
+          "peak": {
+            "connections": 7,
+            "active": 2,
+            "waiting": 0
+          },
+          "hit_pct": 99.979,
+          "wal_kib_s": 10.287,
+          "wal_kib_per_workflow": 0.7313411458333333,
+          "wal_kib_per_order": 0.7313411458333333
+        },
+        "backend": {
+          "wal": 34449592,
+          "xact_commit": 19513,
+          "xact_rollback": 0,
+          "blks_read": 1911,
+          "blks_hit": 2458387,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 189,
+          "peak": {
+            "connections": 17,
+            "active": 8,
+            "waiting": 0
+          },
+          "hit_pct": 99.922,
+          "wal_kib_s": 394.358,
+          "wal_kib_per_workflow": 28.035149739583332,
+          "wal_kib_per_order": 28.035149739583332
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 8045,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 8045,
+            "mean_us": 0.15,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 1,
+          "reused_total": 3599,
+          "discarded_total": 0,
+          "peak_active": 2,
+          "peak_idle": 3,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 3600,
+            "mean_us": 0.099,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 1591,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 1591,
+            "mean_us": 646.293,
+            "p50_us": 2,
+            "p95_us": 5000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 3562,
+          "mean_us": 2412.175,
+          "p50_us": 5000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 3600,
+          "mean_us": 2560.249,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 1591,
+          "mean_us": 1331.958,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 4483,
+          "mean_us": 354.299,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 2000
+        }
+      },
+      "finish_calls_by_worker": [
+        3600
+      ]
+    },
+    {
+      "run": "qcorders89d01a02e99e",
+      "workers": 1,
+      "processes": 2,
+      "order_pool_size": 0,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        600,
+        600
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 9.007,
+      "orders_s": 133.223,
+      "rounds_orders_s": [
+        136.588,
+        137.598,
+        126.106
+      ],
+      "http_ms": {
+        "p50": 26.78,
+        "p95": 77.99,
+        "p99": 91.19
+      },
+      "commit_ms": {
+        "p50": 1530.54,
+        "p95": 2794.0,
+        "p99": 3060.6
+      },
+      "carrier_ms": {
+        "p50": 104.26,
+        "p95": 108.9,
+        "p99": 110.33
+      },
+      "worker_pids": 2,
+      "cpu_ms_per_order": 8.638,
+      "avg_cores": 0.798,
+      "resource_seconds": 12.985,
+      "peak_mib": 529.61,
+      "resource_samples": 31,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.364,
+          "avg_cores": 0.0336,
+          "peak_mib": 119.68
+        },
+        "orders": {
+          "cpu_ms_per_order": 3.054,
+          "avg_cores": 0.2822,
+          "peak_mib": 53.18
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.312,
+          "avg_cores": 0.0288,
+          "peak_mib": 14.98
+        },
+        "worker": {
+          "cpu_ms_per_order": 3.767,
+          "avg_cores": 0.3481,
+          "peak_mib": 246.21
+        },
+        "journal": {
+          "cpu_ms_per_order": 1.142,
+          "avg_cores": 0.1055,
+          "peak_mib": 105.26
+        }
+      },
+      "completed": 120,
+      "peak_open": 40,
+      "max_sample_gap_s": 0.533,
+      "workflows_s": 13.282477860776691,
+      "queue_ms": {
+        "p50": 57.71,
+        "p95": 100.57,
+        "p99": 120.71
+      },
+      "workflow_ms": {
+        "p50": 1534.76,
+        "p95": 2787.75,
+        "p99": 3060.97
+      },
+      "postgres": {
+        "orders": {
+          "wal": 513760,
+          "xact_commit": 2662,
+          "xact_rollback": 120,
+          "blks_read": 6,
+          "blks_hit": 314455,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 1364,
+          "peak": {
+            "connections": 15,
+            "active": 4,
+            "waiting": 0
+          },
+          "hit_pct": 99.998,
+          "wal_kib_s": 38.637,
+          "wal_kib_per_workflow": 4.180989583333333,
+          "wal_kib_per_order": 0.4180989583333333
+        },
+        "backend": {
+          "wal": 3852384,
+          "xact_commit": 1977,
+          "xact_rollback": 0,
+          "blks_read": 155,
+          "blks_hit": 212883,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 36,
+          "peak": {
+            "connections": 14,
+            "active": 1,
+            "waiting": 0
+          },
+          "hit_pct": 99.927,
+          "wal_kib_s": 289.719,
+          "wal_kib_per_workflow": 31.35078125,
+          "wal_kib_per_order": 3.135078125
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 825,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 825,
+            "mean_us": 0.213,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 360,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 3,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 360,
+            "mean_us": 0.075,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 181,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 181,
+            "mean_us": 292.092,
+            "p50_us": 1,
+            "p95_us": 2000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 357,
+          "mean_us": 2037.733,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 360,
+          "mean_us": 2082.725,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 181,
+          "mean_us": 755.88,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 5000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 468,
+          "mean_us": 370.562,
+          "p50_us": 500,
+          "p95_us": 1000,
+          "p99_us": 2000
+        }
+      },
+      "finish_calls_by_worker": [
+        360
+      ]
+    },
+    {
+      "run": "qcorders3c620cbc068d",
+      "workers": 1,
+      "processes": 2,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        600,
+        600
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 73.483,
+      "orders_s": 16.33,
+      "rounds_orders_s": [
+        16.369,
+        16.192,
+        16.432
+      ],
+      "http_ms": {
+        "p50": 19.88,
+        "p95": 45.35,
+        "p99": 82.88
+      },
+      "commit_ms": {
+        "p50": 11900.17,
+        "p95": 22562.93,
+        "p99": 23503.75
+      },
+      "carrier_ms": {
+        "p50": 104.74,
+        "p95": 108.13,
+        "p99": 108.77
+      },
+      "worker_pids": 2,
+      "cpu_ms_per_order": 34.071,
+      "avg_cores": 0.527,
+      "resource_seconds": 77.535,
+      "peak_mib": 526.43,
+      "resource_samples": 156,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 2.97,
+          "avg_cores": 0.046,
+          "peak_mib": 121.27
+        },
+        "orders": {
+          "cpu_ms_per_order": 3.558,
+          "avg_cores": 0.0551,
+          "peak_mib": 45.23
+        },
+        "carrier": {
+          "cpu_ms_per_order": 1.064,
+          "avg_cores": 0.0165,
+          "peak_mib": 14.41
+        },
+        "worker": {
+          "cpu_ms_per_order": 10.456,
+          "avg_cores": 0.1618,
+          "peak_mib": 251.02
+        },
+        "journal": {
+          "cpu_ms_per_order": 16.022,
+          "avg_cores": 0.248,
+          "peak_mib": 106.88
+        }
+      },
+      "completed": 1200,
+      "peak_open": 398,
+      "max_sample_gap_s": 0.535,
+      "workflows_s": 16.317915205564567,
+      "queue_ms": {
+        "p50": 638.64,
+        "p95": 1136.01,
+        "p99": 1245.18
+      },
+      "workflow_ms": {
+        "p50": 11929.27,
+        "p95": 22583.26,
+        "p99": 23513.21
+      },
+      "postgres": {
+        "orders": {
+          "wal": 801008,
+          "xact_commit": 2965,
+          "xact_rollback": 1202,
+          "blks_read": 108,
+          "blks_hit": 42775,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 204,
+          "peak": {
+            "connections": 14,
+            "active": 1,
+            "waiting": 0
+          },
+          "hit_pct": 99.748,
+          "wal_kib_s": 10.089,
+          "wal_kib_per_workflow": 0.6518619791666667,
+          "wal_kib_per_order": 0.6518619791666667
+        },
+        "backend": {
+          "wal": 34461912,
+          "xact_commit": 19526,
+          "xact_rollback": 1,
+          "blks_read": 1949,
+          "blks_hit": 2350776,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 205,
+          "peak": {
+            "connections": 16,
+            "active": 2,
+            "waiting": 1
+          },
+          "hit_pct": 99.917,
+          "wal_kib_s": 434.052,
+          "wal_kib_per_workflow": 28.04517578125,
+          "wal_kib_per_order": 28.04517578125
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 8117,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 8117,
+            "mean_us": 0.238,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 2
+          }
+        },
+        "tasks": {
+          "created_total": 1,
+          "reused_total": 3599,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 3,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 3600,
+            "mean_us": 0.12,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 1434,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 1434,
+            "mean_us": 607.226,
+            "p50_us": 1,
+            "p95_us": 5000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 3591,
+          "mean_us": 2740.662,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 3600,
+          "mean_us": 2888.441,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 1434,
+          "mean_us": 1665.0,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 4526,
+          "mean_us": 464.439,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        3600
+      ]
+    },
+    {
+      "run": "qcorders3c620cbc068d",
+      "workers": 1,
+      "processes": 2,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 2,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        600,
+        600
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 7.839,
+      "orders_s": 153.085,
+      "rounds_orders_s": [
+        153.454,
+        154.848,
+        151.004
+      ],
+      "http_ms": {
+        "p50": 32.8,
+        "p95": 106.75,
+        "p99": 110.97
+      },
+      "commit_ms": {
+        "p50": 1276.54,
+        "p95": 2388.17,
+        "p99": 2503.22
+      },
+      "carrier_ms": {
+        "p50": 106.23,
+        "p95": 111.57,
+        "p99": 114.77
+      },
+      "worker_pids": 2,
+      "cpu_ms_per_order": 5.362,
+      "avg_cores": 0.582,
+      "resource_seconds": 11.053,
+      "peak_mib": 518.75,
+      "resource_samples": 27,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.468,
+          "avg_cores": 0.0508,
+          "peak_mib": 114.57
+        },
+        "orders": {
+          "cpu_ms_per_order": 0.837,
+          "avg_cores": 0.0909,
+          "peak_mib": 46.52
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.525,
+          "avg_cores": 0.057,
+          "peak_mib": 14.94
+        },
+        "worker": {
+          "cpu_ms_per_order": 1.921,
+          "avg_cores": 0.2085,
+          "peak_mib": 240.34
+        },
+        "journal": {
+          "cpu_ms_per_order": 1.611,
+          "avg_cores": 0.1749,
+          "peak_mib": 106.61
+        }
+      },
+      "completed": 120,
+      "peak_open": 40,
+      "max_sample_gap_s": 0.516,
+      "workflows_s": 15.25577671245109,
+      "queue_ms": {
+        "p50": 70.16,
+        "p95": 118.68,
+        "p99": 126.43
+      },
+      "workflow_ms": {
+        "p50": 1288.54,
+        "p95": 2395.52,
+        "p99": 2499.69
+      },
+      "postgres": {
+        "orders": {
+          "wal": 515792,
+          "xact_commit": 1199,
+          "xact_rollback": 131,
+          "blks_read": 2,
+          "blks_hit": 18264,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 44,
+          "peak": {
+            "connections": 13,
+            "active": 4,
+            "waiting": 0
+          },
+          "hit_pct": 99.989,
+          "wal_kib_s": 45.571,
+          "wal_kib_per_workflow": 4.197526041666666,
+          "wal_kib_per_order": 0.41975260416666665
+        },
+        "backend": {
+          "wal": 3855000,
+          "xact_commit": 1979,
+          "xact_rollback": 0,
+          "blks_read": 131,
+          "blks_hit": 208083,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 31,
+          "peak": {
+            "connections": 14,
+            "active": 1,
+            "waiting": 0
+          },
+          "hit_pct": 99.937,
+          "wal_kib_s": 340.594,
+          "wal_kib_per_workflow": 31.3720703125,
+          "wal_kib_per_order": 3.13720703125
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 842,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 842,
+            "mean_us": 0.211,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 2
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 360,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 3,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 360,
+            "mean_us": 0.115,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 158,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 158,
+            "mean_us": 488.913,
+            "p50_us": 1,
+            "p95_us": 5000,
+            "p99_us": 10000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 360,
+          "mean_us": 2333.571,
+          "p50_us": 5000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 360,
+          "mean_us": 2551.997,
+          "p50_us": 5000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 158,
+          "mean_us": 1364.65,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 483,
+          "mean_us": 470.316,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        360
+      ]
+    },
+    {
+      "run": "qcorders98daaec21f98",
+      "workers": 1,
+      "processes": 4,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        302,
+        300,
+        299,
+        299
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 36.511,
+      "orders_s": 32.867,
+      "rounds_orders_s": [
+        32.773,
+        32.879,
+        32.949
+      ],
+      "http_ms": {
+        "p50": 18.78,
+        "p95": 50.98,
+        "p99": 78.09
+      },
+      "commit_ms": {
+        "p50": 5544.64,
+        "p95": 10870.54,
+        "p99": 11354.46
+      },
+      "carrier_ms": {
+        "p50": 103.44,
+        "p95": 108.13,
+        "p99": 109.38
+      },
+      "worker_pids": 4,
+      "cpu_ms_per_order": 24.119,
+      "avg_cores": 0.72,
+      "resource_seconds": 40.199,
+      "peak_mib": 661.27,
+      "resource_samples": 82,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 2.312,
+          "avg_cores": 0.069,
+          "peak_mib": 124.12
+        },
+        "orders": {
+          "cpu_ms_per_order": 2.274,
+          "avg_cores": 0.0679,
+          "peak_mib": 58.62
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.747,
+          "avg_cores": 0.0223,
+          "peak_mib": 15.09
+        },
+        "worker": {
+          "cpu_ms_per_order": 7.752,
+          "avg_cores": 0.2314,
+          "peak_mib": 360.09
+        },
+        "journal": {
+          "cpu_ms_per_order": 11.033,
+          "avg_cores": 0.3294,
+          "peak_mib": 116.71
+        }
+      },
+      "completed": 1200,
+      "peak_open": 396,
+      "max_sample_gap_s": 0.532,
+      "workflows_s": 32.77987160610485,
+      "queue_ms": {
+        "p50": 725.82,
+        "p95": 1152.09,
+        "p99": 1237.28
+      },
+      "workflow_ms": {
+        "p50": 5573.45,
+        "p95": 10882.36,
+        "p99": 11356.68
+      },
+      "postgres": {
+        "orders": {
+          "wal": 834728,
+          "xact_commit": 2760,
+          "xact_rollback": 1167,
+          "blks_read": 95,
+          "blks_hit": 42170,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 168,
+          "peak": {
+            "connections": 23,
+            "active": 4,
+            "waiting": 0
+          },
+          "hit_pct": 99.775,
+          "wal_kib_s": 20.278,
+          "wal_kib_per_workflow": 0.6793033854166667,
+          "wal_kib_per_order": 0.6793033854166667
+        },
+        "backend": {
+          "wal": 34226416,
+          "xact_commit": 17527,
+          "xact_rollback": 0,
+          "blks_read": 1966,
+          "blks_hit": 2319441,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 162,
+          "peak": {
+            "connections": 17,
+            "active": 7,
+            "waiting": 1
+          },
+          "hit_pct": 99.915,
+          "wal_kib_s": 831.471,
+          "wal_kib_per_workflow": 27.853528645833332,
+          "wal_kib_per_order": 27.853528645833332
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 7233,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 7233,
+            "mean_us": 0.147,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 3600,
+          "discarded_total": 0,
+          "peak_active": 3,
+          "peak_idle": 4,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 3600,
+            "mean_us": 0.107,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 1193,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 1193,
+            "mean_us": 1071.346,
+            "p50_us": 2,
+            "p95_us": 5000,
+            "p99_us": 10000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 3285,
+          "mean_us": 2383.144,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 3600,
+          "mean_us": 2735.518,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 20000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 1193,
+          "mean_us": 1482.452,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 3948,
+          "mean_us": 346.745,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 2000
+        }
+      },
+      "finish_calls_by_worker": [
+        3600
+      ]
+    },
+    {
+      "run": "qcorders98daaec21f98",
+      "workers": 1,
+      "processes": 4,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        300,
+        300,
+        300,
+        300
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 3.83,
+      "orders_s": 313.308,
+      "rounds_orders_s": [
+        318.155,
+        309.071,
+        312.832
+      ],
+      "http_ms": {
+        "p50": 29.36,
+        "p95": 83.1,
+        "p99": 93.58
+      },
+      "commit_ms": {
+        "p50": 609.06,
+        "p95": 1137.99,
+        "p99": 1189.57
+      },
+      "carrier_ms": {
+        "p50": 103.95,
+        "p95": 110.62,
+        "p99": 118.55
+      },
+      "worker_pids": 4,
+      "cpu_ms_per_order": 3.429,
+      "avg_cores": 0.515,
+      "resource_seconds": 7.984,
+      "peak_mib": 657.86,
+      "resource_samples": 21,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.349,
+          "avg_cores": 0.0524,
+          "peak_mib": 114.9
+        },
+        "orders": {
+          "cpu_ms_per_order": 0.49,
+          "avg_cores": 0.0736,
+          "peak_mib": 57.45
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.318,
+          "avg_cores": 0.0478,
+          "peak_mib": 15.84
+        },
+        "worker": {
+          "cpu_ms_per_order": 1.217,
+          "avg_cores": 0.1829,
+          "peak_mib": 360.02
+        },
+        "journal": {
+          "cpu_ms_per_order": 1.056,
+          "avg_cores": 0.1587,
+          "peak_mib": 111.68
+        }
+      },
+      "completed": 120,
+      "peak_open": 40,
+      "max_sample_gap_s": 0.518,
+      "workflows_s": 31.06197750872953,
+      "queue_ms": {
+        "p50": 68.55,
+        "p95": 146.43,
+        "p99": 153.25
+      },
+      "workflow_ms": {
+        "p50": 597.44,
+        "p95": 1139.76,
+        "p99": 1184.75
+      },
+      "postgres": {
+        "orders": {
+          "wal": 531032,
+          "xact_commit": 1312,
+          "xact_rollback": 172,
+          "blks_read": 10,
+          "blks_hit": 20781,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 50,
+          "peak": {
+            "connections": 21,
+            "active": 4,
+            "waiting": 0
+          },
+          "hit_pct": 99.952,
+          "wal_kib_s": 64.954,
+          "wal_kib_per_workflow": 4.321549479166666,
+          "wal_kib_per_order": 0.43215494791666664
+        },
+        "backend": {
+          "wal": 3774496,
+          "xact_commit": 1885,
+          "xact_rollback": 0,
+          "blks_read": 184,
+          "blks_hit": 226290,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 33,
+          "peak": {
+            "connections": 15,
+            "active": 1,
+            "waiting": 0
+          },
+          "hit_pct": 99.919,
+          "wal_kib_s": 461.684,
+          "wal_kib_per_workflow": 30.716927083333335,
+          "wal_kib_per_order": 3.0716927083333334
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 817,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 817,
+            "mean_us": 0.092,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 360,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 4,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 360,
+            "mean_us": 0.061,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 133,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 133,
+            "mean_us": 735.934,
+            "p50_us": 2,
+            "p95_us": 5000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 353,
+          "mean_us": 1998.266,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 360,
+          "mean_us": 2189.133,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 133,
+          "mean_us": 864.994,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 5000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 464,
+          "mean_us": 320.568,
+          "p50_us": 200,
+          "p95_us": 2000,
+          "p99_us": 2000
+        }
+      },
+      "finish_calls_by_worker": [
+        360
+      ]
+    },
+    {
+      "run": "qcorders2e9b9b5c8272",
+      "workers": 1,
+      "processes": 8,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        152,
+        151,
+        151,
+        150,
+        149,
+        149,
+        149,
+        149
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 17.635,
+      "orders_s": 68.046,
+      "rounds_orders_s": [
+        66.592,
+        67.704,
+        69.927
+      ],
+      "http_ms": {
+        "p50": 26.48,
+        "p95": 59.21,
+        "p99": 77.27
+      },
+      "commit_ms": {
+        "p50": 2503.61,
+        "p95": 4634.43,
+        "p99": 5050.31
+      },
+      "carrier_ms": {
+        "p50": 102.09,
+        "p95": 105.5,
+        "p99": 106.55
+      },
+      "worker_pids": 8,
+      "cpu_ms_per_order": 19.486,
+      "avg_cores": 1.077,
+      "resource_seconds": 21.704,
+      "peak_mib": 935.07,
+      "resource_samples": 47,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 2.505,
+          "avg_cores": 0.1385,
+          "peak_mib": 120.19
+        },
+        "orders": {
+          "cpu_ms_per_order": 1.635,
+          "avg_cores": 0.0904,
+          "peak_mib": 80.07
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.534,
+          "avg_cores": 0.0295,
+          "peak_mib": 16.39
+        },
+        "worker": {
+          "cpu_ms_per_order": 5.426,
+          "avg_cores": 0.3,
+          "peak_mib": 600.98
+        },
+        "journal": {
+          "cpu_ms_per_order": 9.385,
+          "avg_cores": 0.5189,
+          "peak_mib": 120.57
+        }
+      },
+      "completed": 1200,
+      "peak_open": 398,
+      "max_sample_gap_s": 0.527,
+      "workflows_s": 67.89766283472702,
+      "queue_ms": {
+        "p50": 842.46,
+        "p95": 1605.02,
+        "p99": 1679.94
+      },
+      "workflow_ms": {
+        "p50": 2779.79,
+        "p95": 4633.86,
+        "p99": 5059.06
+      },
+      "postgres": {
+        "orders": {
+          "wal": 551496,
+          "xact_commit": 3120,
+          "xact_rollback": 1141,
+          "blks_read": 75,
+          "blks_hit": 48890,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 145,
+          "peak": {
+            "connections": 40,
+            "active": 5,
+            "waiting": 0
+          },
+          "hit_pct": 99.847,
+          "wal_kib_s": 24.814,
+          "wal_kib_per_workflow": 0.44880859375,
+          "wal_kib_per_order": 0.44880859375
+        },
+        "backend": {
+          "wal": 33448184,
+          "xact_commit": 17028,
+          "xact_rollback": 1,
+          "blks_read": 1780,
+          "blks_hit": 2788644,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 154,
+          "peak": {
+            "connections": 20,
+            "active": 10,
+            "waiting": 1
+          },
+          "hit_pct": 99.936,
+          "wal_kib_s": 1504.967,
+          "wal_kib_per_workflow": 27.220201822916668,
+          "wal_kib_per_order": 27.220201822916668
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 7356,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 7356,
+            "mean_us": 0.089,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 3,
+          "reused_total": 3597,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 6,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 3600,
+            "mean_us": 0.21,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 1034,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 1034,
+            "mean_us": 1958.616,
+            "p50_us": 100,
+            "p95_us": 10000,
+            "p99_us": 50000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 3384,
+          "mean_us": 1918.963,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 3600,
+          "mean_us": 2312.725,
+          "p50_us": 2000,
+          "p95_us": 10000,
+          "p99_us": 20000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 1034,
+          "mean_us": 1424.572,
+          "p50_us": 1000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 3972,
+          "mean_us": 346.813,
+          "p50_us": 200,
+          "p95_us": 2000,
+          "p99_us": 2000
+        }
+      },
+      "finish_calls_by_worker": [
+        3600
+      ]
+    },
+    {
+      "run": "qcorders2e9b9b5c8272",
+      "workers": 1,
+      "processes": 8,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 2.116,
+      "orders_s": 567.045,
+      "rounds_orders_s": [
+        532.747,
+        580.793,
+        591.108
+      ],
+      "http_ms": {
+        "p50": 34.14,
+        "p95": 97.67,
+        "p99": 129.91
+      },
+      "commit_ms": {
+        "p50": 362.58,
+        "p95": 561.87,
+        "p99": 604.19
+      },
+      "carrier_ms": {
+        "p50": 104.32,
+        "p95": 107.86,
+        "p99": 109.55
+      },
+      "worker_pids": 8,
+      "cpu_ms_per_order": 3.822,
+      "avg_cores": 0.704,
+      "resource_seconds": 6.51,
+      "peak_mib": 937.51,
+      "resource_samples": 18,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.43,
+          "avg_cores": 0.0793,
+          "peak_mib": 120.38
+        },
+        "orders": {
+          "cpu_ms_per_order": 0.544,
+          "avg_cores": 0.1003,
+          "peak_mib": 78.06
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.331,
+          "avg_cores": 0.061,
+          "peak_mib": 17.68
+        },
+        "worker": {
+          "cpu_ms_per_order": 1.26,
+          "avg_cores": 0.2323,
+          "peak_mib": 601.07
+        },
+        "journal": {
+          "cpu_ms_per_order": 1.256,
+          "avg_cores": 0.2315,
+          "peak_mib": 121.82
+        }
+      },
+      "completed": 120,
+      "peak_open": 40,
+      "max_sample_gap_s": 0.514,
+      "workflows_s": 55.980282417005526,
+      "queue_ms": {
+        "p50": 84.3,
+        "p95": 139.92,
+        "p99": 158.77
+      },
+      "workflow_ms": {
+        "p50": 340.06,
+        "p95": 560.58,
+        "p99": 608.68
+      },
+      "postgres": {
+        "orders": {
+          "wal": 514608,
+          "xact_commit": 543,
+          "xact_rollback": 172,
+          "blks_read": 14,
+          "blks_hit": 13817,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 59,
+          "peak": {
+            "connections": 37,
+            "active": 4,
+            "waiting": 0
+          },
+          "hit_pct": 99.899,
+          "wal_kib_s": 77.191,
+          "wal_kib_per_workflow": 4.187890625,
+          "wal_kib_per_order": 0.4187890625
+        },
+        "backend": {
+          "wal": 4328456,
+          "xact_commit": 1943,
+          "xact_rollback": 0,
+          "blks_read": 260,
+          "blks_hit": 253277,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 26,
+          "peak": {
+            "connections": 17,
+            "active": 0,
+            "waiting": 0
+          },
+          "hit_pct": 99.897,
+          "wal_kib_s": 649.265,
+          "wal_kib_per_workflow": 35.22506510416667,
+          "wal_kib_per_order": 3.5225065104166666
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 863,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 863,
+            "mean_us": 0.114,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 360,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 6,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 360,
+            "mean_us": 0.12,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 130,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 130,
+            "mean_us": 2820.123,
+            "p50_us": 2000,
+            "p95_us": 20000,
+            "p99_us": 20000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 360,
+          "mean_us": 1718.173,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 360,
+          "mean_us": 1899.009,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 130,
+          "mean_us": 1134.431,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 503,
+          "mean_us": 460.661,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 2000
+        }
+      },
+      "finish_calls_by_worker": [
+        360
+      ]
+    },
+    {
+      "run": "qcordersf1d3c7432b4f",
+      "workers": 2,
+      "processes": 1,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 73.147,
+      "orders_s": 16.405,
+      "rounds_orders_s": [
+        16.046,
+        16.778,
+        16.409
+      ],
+      "http_ms": {
+        "p50": 23.8,
+        "p95": 53.66,
+        "p99": 86.06
+      },
+      "commit_ms": {
+        "p50": 11722.87,
+        "p95": 22288.6,
+        "p99": 23400.1
+      },
+      "carrier_ms": {
+        "p50": 104.86,
+        "p95": 108.07,
+        "p99": 109.05
+      },
+      "cpu_ms_per_order": 38.698,
+      "avg_cores": 0.603,
+      "resource_seconds": 76.987,
+      "peak_mib": 663.59,
+      "resource_samples": 154,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 3.431,
+          "avg_cores": 0.0535,
+          "peak_mib": 124.84
+        },
+        "orders": {
+          "cpu_ms_per_order": 3.537,
+          "avg_cores": 0.0551,
+          "peak_mib": 48.42
+        },
+        "carrier": {
+          "cpu_ms_per_order": 1.014,
+          "avg_cores": 0.0158,
+          "peak_mib": 14.56
+        },
+        "worker": {
+          "cpu_ms_per_order": 12.82,
+          "avg_cores": 0.1998,
+          "peak_mib": 378.64
+        },
+        "journal": {
+          "cpu_ms_per_order": 17.896,
+          "avg_cores": 0.279,
+          "peak_mib": 131.71
+        }
+      },
+      "completed": 1200,
+      "peak_open": 394,
+      "max_sample_gap_s": 0.57,
+      "workflows_s": 16.395666327836164,
+      "queue_ms": {
+        "p50": 228.19,
+        "p95": 312.05,
+        "p99": 321.92
+      },
+      "workflow_ms": {
+        "p50": 11697.32,
+        "p95": 22300.48,
+        "p99": 23409.36
+      },
+      "postgres": {
+        "orders": {
+          "wal": 864008,
+          "xact_commit": 2934,
+          "xact_rollback": 1221,
+          "blks_read": 100,
+          "blks_hit": 41037,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 191,
+          "peak": {
+            "connections": 15,
+            "active": 1,
+            "waiting": 0
+          },
+          "hit_pct": 99.757,
+          "wal_kib_s": 10.96,
+          "wal_kib_per_workflow": 0.7031315104166667,
+          "wal_kib_per_order": 0.7031315104166667
+        },
+        "backend": {
+          "wal": 34673696,
+          "xact_commit": 20558,
+          "xact_rollback": 1,
+          "blks_read": 1918,
+          "blks_hit": 2389046,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 190,
+          "peak": {
+            "connections": 23,
+            "active": 4,
+            "waiting": 1
+          },
+          "hit_pct": 99.92,
+          "wal_kib_s": 439.829,
+          "wal_kib_per_workflow": 28.217526041666666,
+          "wal_kib_per_order": 28.217526041666666
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 8955,
+          "discarded_total": 0,
+          "peak_active": 2,
+          "peak_idle": 2,
+          "peak_capacity": 2,
+          "wait": {
+            "count": 8955,
+            "mean_us": 0.21,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 2,
+          "reused_total": 3598,
+          "discarded_total": 0,
+          "peak_active": 2,
+          "peak_idle": 4,
+          "peak_capacity": 12,
+          "wait": {
+            "count": 3600,
+            "mean_us": 0.155,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 2,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 1891,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 2,
+          "peak_capacity": 2,
+          "wait": {
+            "count": 1891,
+            "mean_us": 423.19,
+            "p50_us": 1,
+            "p95_us": 5000,
+            "p99_us": 10000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 3776,
+          "mean_us": 3046.417,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 3600,
+          "mean_us": 3060.563,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 1891,
+          "mean_us": 1543.415,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 5179,
+          "mean_us": 531.688,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        1801,
+        1799
+      ]
+    },
+    {
+      "run": "qcordersf1d3c7432b4f",
+      "workers": 2,
+      "processes": 1,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 7.802,
+      "orders_s": 153.799,
+      "rounds_orders_s": [
+        149.239,
+        157.594,
+        154.801
+      ],
+      "http_ms": {
+        "p50": 42.94,
+        "p95": 82.43,
+        "p99": 89.06
+      },
+      "commit_ms": {
+        "p50": 1250.43,
+        "p95": 2412.06,
+        "p99": 2553.99
+      },
+      "carrier_ms": {
+        "p50": 107.26,
+        "p95": 113.43,
+        "p99": 115.35
+      },
+      "cpu_ms_per_order": 5.625,
+      "avg_cores": 0.582,
+      "resource_seconds": 11.596,
+      "peak_mib": 652.35,
+      "resource_samples": 28,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.456,
+          "avg_cores": 0.0472,
+          "peak_mib": 123.98
+        },
+        "orders": {
+          "cpu_ms_per_order": 0.798,
+          "avg_cores": 0.0826,
+          "peak_mib": 44.11
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.526,
+          "avg_cores": 0.0544,
+          "peak_mib": 14.58
+        },
+        "worker": {
+          "cpu_ms_per_order": 2.17,
+          "avg_cores": 0.2245,
+          "peak_mib": 358.0
+        },
+        "journal": {
+          "cpu_ms_per_order": 1.675,
+          "avg_cores": 0.1733,
+          "peak_mib": 122.59
+        }
+      },
+      "completed": 120,
+      "peak_open": 40,
+      "max_sample_gap_s": 0.52,
+      "workflows_s": 15.32487037237485,
+      "queue_ms": {
+        "p50": 17.07,
+        "p95": 38.23,
+        "p99": 40.27
+      },
+      "workflow_ms": {
+        "p50": 1260.31,
+        "p95": 2372.54,
+        "p99": 2553.62
+      },
+      "postgres": {
+        "orders": {
+          "wal": 521456,
+          "xact_commit": 1234,
+          "xact_rollback": 112,
+          "blks_read": 21,
+          "blks_hit": 18477,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 51,
+          "peak": {
+            "connections": 13,
+            "active": 0,
+            "waiting": 0
+          },
+          "hit_pct": 99.886,
+          "wal_kib_s": 43.913,
+          "wal_kib_per_workflow": 4.243619791666666,
+          "wal_kib_per_order": 0.4243619791666667
+        },
+        "backend": {
+          "wal": 3865600,
+          "xact_commit": 2096,
+          "xact_rollback": 0,
+          "blks_read": 103,
+          "blks_hit": 234132,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 44,
+          "peak": {
+            "connections": 19,
+            "active": 2,
+            "waiting": 0
+          },
+          "hit_pct": 99.956,
+          "wal_kib_s": 325.531,
+          "wal_kib_per_workflow": 31.458333333333332,
+          "wal_kib_per_order": 3.1458333333333335
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 933,
+          "discarded_total": 0,
+          "peak_active": 2,
+          "peak_idle": 2,
+          "peak_capacity": 2,
+          "wait": {
+            "count": 933,
+            "mean_us": 0.187,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 360,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 4,
+          "peak_capacity": 12,
+          "wait": {
+            "count": 360,
+            "mean_us": 0.108,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 2,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 205,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 2,
+          "peak_capacity": 2,
+          "wait": {
+            "count": 205,
+            "mean_us": 508.026,
+            "p50_us": 1,
+            "p95_us": 5000,
+            "p99_us": 10000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 395,
+          "mean_us": 2409.705,
+          "p50_us": 5000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 360,
+          "mean_us": 2358.124,
+          "p50_us": 5000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 205,
+          "mean_us": 1188.427,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 538,
+          "mean_us": 452.262,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        180,
+        180
+      ]
+    },
+    {
+      "run": "qcordersdbed20c1dce3",
+      "workers": 4,
+      "processes": 1,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 35.979,
+      "orders_s": 33.353,
+      "rounds_orders_s": [
+        33.856,
+        33.8,
+        32.442
+      ],
+      "http_ms": {
+        "p50": 29.29,
+        "p95": 59.99,
+        "p99": 78.66
+      },
+      "commit_ms": {
+        "p50": 5544.8,
+        "p95": 10369.98,
+        "p99": 10915.93
+      },
+      "carrier_ms": {
+        "p50": 103.15,
+        "p95": 107.28,
+        "p99": 108.57
+      },
+      "cpu_ms_per_order": 32.506,
+      "avg_cores": 0.972,
+      "resource_seconds": 40.128,
+      "peak_mib": 1083.91,
+      "resource_samples": 82,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 2.946,
+          "avg_cores": 0.0881,
+          "peak_mib": 121.2
+        },
+        "orders": {
+          "cpu_ms_per_order": 2.288,
+          "avg_cores": 0.0684,
+          "peak_mib": 57.36
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.729,
+          "avg_cores": 0.0218,
+          "peak_mib": 15.68
+        },
+        "worker": {
+          "cpu_ms_per_order": 10.894,
+          "avg_cores": 0.3258,
+          "peak_mib": 724.74
+        },
+        "journal": {
+          "cpu_ms_per_order": 15.649,
+          "avg_cores": 0.468,
+          "peak_mib": 171.94
+        }
+      },
+      "completed": 1200,
+      "peak_open": 380,
+      "max_sample_gap_s": 0.551,
+      "workflows_s": 33.32183448799563,
+      "queue_ms": {
+        "p50": 60.05,
+        "p95": 191.71,
+        "p99": 210.93
+      },
+      "workflow_ms": {
+        "p50": 5538.95,
+        "p95": 10368.77,
+        "p99": 10908.85
+      },
+      "postgres": {
+        "orders": {
+          "wal": 786144,
+          "xact_commit": 2747,
+          "xact_rollback": 1187,
+          "blks_read": 56,
+          "blks_hit": 41260,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 165,
+          "peak": {
+            "connections": 23,
+            "active": 3,
+            "waiting": 0
+          },
+          "hit_pct": 99.864,
+          "wal_kib_s": 19.132,
+          "wal_kib_per_workflow": 0.639765625,
+          "wal_kib_per_order": 0.639765625
+        },
+        "backend": {
+          "wal": 34544304,
+          "xact_commit": 20543,
+          "xact_rollback": 1,
+          "blks_read": 2002,
+          "blks_hit": 2958591,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 194,
+          "peak": {
+            "connections": 35,
+            "active": 11,
+            "waiting": 4
+          },
+          "hit_pct": 99.932,
+          "wal_kib_s": 840.672,
+          "wal_kib_per_workflow": 28.1122265625,
+          "wal_kib_per_order": 28.1122265625
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 9724,
+          "discarded_total": 0,
+          "peak_active": 4,
+          "peak_idle": 4,
+          "peak_capacity": 4,
+          "wait": {
+            "count": 9724,
+            "mean_us": 0.197,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 3,
+          "reused_total": 3597,
+          "discarded_total": 0,
+          "peak_active": 3,
+          "peak_idle": 8,
+          "peak_capacity": 24,
+          "wait": {
+            "count": 3600,
+            "mean_us": 0.133,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 4,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 1813,
+          "discarded_total": 0,
+          "peak_active": 2,
+          "peak_idle": 4,
+          "peak_capacity": 4,
+          "wait": {
+            "count": 1813,
+            "mean_us": 132.386,
+            "p50_us": 1,
+            "p95_us": 1000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 4139,
+          "mean_us": 3198.51,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 3600,
+          "mean_us": 4031.214,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 20000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 1813,
+          "mean_us": 1402.743,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 5585,
+          "mean_us": 751.662,
+          "p50_us": 1000,
+          "p95_us": 2000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        893,
+        907,
+        904,
+        896
+      ]
+    },
+    {
+      "run": "qcordersdbed20c1dce3",
+      "workers": 4,
+      "processes": 1,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 3.769,
+      "orders_s": 318.379,
+      "rounds_orders_s": [
+        316.119,
+        321.731,
+        317.341
+      ],
+      "http_ms": {
+        "p50": 36.89,
+        "p95": 84.03,
+        "p99": 118.08
+      },
+      "commit_ms": {
+        "p50": 614.82,
+        "p95": 1093.83,
+        "p99": 1171.61
+      },
+      "carrier_ms": {
+        "p50": 104.73,
+        "p95": 108.44,
+        "p99": 113.67
+      },
+      "cpu_ms_per_order": 4.744,
+      "avg_cores": 0.706,
+      "resource_seconds": 8.058,
+      "peak_mib": 1075.97,
+      "resource_samples": 21,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.394,
+          "avg_cores": 0.0586,
+          "peak_mib": 121.17
+        },
+        "orders": {
+          "cpu_ms_per_order": 0.508,
+          "avg_cores": 0.0757,
+          "peak_mib": 55.39
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.339,
+          "avg_cores": 0.0505,
+          "peak_mib": 16.54
+        },
+        "worker": {
+          "cpu_ms_per_order": 2.043,
+          "avg_cores": 0.3042,
+          "peak_mib": 718.88
+        },
+        "journal": {
+          "cpu_ms_per_order": 1.46,
+          "avg_cores": 0.2175,
+          "peak_mib": 170.59
+        }
+      },
+      "completed": 120,
+      "peak_open": 40,
+      "max_sample_gap_s": 0.534,
+      "workflows_s": 31.6555864211352,
+      "queue_ms": {
+        "p50": 15.59,
+        "p95": 30.49,
+        "p99": 36.08
+      },
+      "workflow_ms": {
+        "p50": 601.56,
+        "p95": 1093.39,
+        "p99": 1167.44
+      },
+      "postgres": {
+        "orders": {
+          "wal": 516208,
+          "xact_commit": 1319,
+          "xact_rollback": 154,
+          "blks_read": 34,
+          "blks_hit": 18850,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 44,
+          "peak": {
+            "connections": 21,
+            "active": 2,
+            "waiting": 0
+          },
+          "hit_pct": 99.82,
+          "wal_kib_s": 62.558,
+          "wal_kib_per_workflow": 4.200911458333334,
+          "wal_kib_per_order": 0.42009114583333335
+        },
+        "backend": {
+          "wal": 3779016,
+          "xact_commit": 2319,
+          "xact_rollback": 0,
+          "blks_read": 214,
+          "blks_hit": 226840,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 26,
+          "peak": {
+            "connections": 31,
+            "active": 3,
+            "waiting": 1
+          },
+          "hit_pct": 99.906,
+          "wal_kib_s": 457.967,
+          "wal_kib_per_workflow": 30.7537109375,
+          "wal_kib_per_order": 3.07537109375
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 1102,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 4,
+          "peak_capacity": 4,
+          "wait": {
+            "count": 1102,
+            "mean_us": 0.216,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 360,
+          "discarded_total": 0,
+          "peak_active": 2,
+          "peak_idle": 8,
+          "peak_capacity": 24,
+          "wait": {
+            "count": 360,
+            "mean_us": 0.15,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 4,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 198,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 4,
+          "peak_capacity": 4,
+          "wait": {
+            "count": 198,
+            "mean_us": 133.805,
+            "p50_us": 1,
+            "p95_us": 1000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 461,
+          "mean_us": 2508.147,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 360,
+          "mean_us": 3029.978,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 20000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 198,
+          "mean_us": 867.403,
+          "p50_us": 1000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 642,
+          "mean_us": 689.252,
+          "p50_us": 1000,
+          "p95_us": 2000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        89,
+        91,
+        90,
+        90
+      ]
+    },
+    {
+      "run": "qcordersdf18bb157b32",
+      "workers": 8,
+      "processes": 1,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 17.622,
+      "orders_s": 68.098,
+      "rounds_orders_s": [
+        67.944,
+        68.192,
+        68.16
+      ],
+      "http_ms": {
+        "p50": 35.79,
+        "p95": 81.67,
+        "p99": 105.63
+      },
+      "commit_ms": {
+        "p50": 2405.92,
+        "p95": 4300.57,
+        "p99": 4522.8
+      },
+      "carrier_ms": {
+        "p50": 102.3,
+        "p95": 105.04,
+        "p99": 107.14
+      },
+      "cpu_ms_per_order": 29.396,
+      "avg_cores": 1.612,
+      "resource_seconds": 21.882,
+      "peak_mib": 1899.67,
+      "resource_samples": 45,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 3.141,
+          "avg_cores": 0.1723,
+          "peak_mib": 122.36
+        },
+        "orders": {
+          "cpu_ms_per_order": 1.711,
+          "avg_cores": 0.0939,
+          "peak_mib": 77.83
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.578,
+          "avg_cores": 0.0317,
+          "peak_mib": 16.89
+        },
+        "worker": {
+          "cpu_ms_per_order": 10.662,
+          "avg_cores": 0.5847,
+          "peak_mib": 1432.59
+        },
+        "journal": {
+          "cpu_ms_per_order": 13.304,
+          "avg_cores": 0.7296,
+          "peak_mib": 271.58
+        }
+      },
+      "completed": 1200,
+      "peak_open": 335,
+      "max_sample_gap_s": 0.578,
+      "workflows_s": 68.02227895229983,
+      "queue_ms": {
+        "p50": 20.12,
+        "p95": 129.37,
+        "p99": 184.44
+      },
+      "workflow_ms": {
+        "p50": 2404.69,
+        "p95": 4299.25,
+        "p99": 4518.48
+      },
+      "postgres": {
+        "orders": {
+          "wal": 601304,
+          "xact_commit": 3214,
+          "xact_rollback": 1206,
+          "blks_read": 82,
+          "blks_hit": 48596,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 126,
+          "peak": {
+            "connections": 38,
+            "active": 3,
+            "waiting": 0
+          },
+          "hit_pct": 99.832,
+          "wal_kib_s": 26.835,
+          "wal_kib_per_workflow": 0.48934244791666665,
+          "wal_kib_per_order": 0.48934244791666665
+        },
+        "backend": {
+          "wal": 34658728,
+          "xact_commit": 21923,
+          "xact_rollback": 0,
+          "blks_read": 1927,
+          "blks_hit": 2615990,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 171,
+          "peak": {
+            "connections": 59,
+            "active": 13,
+            "waiting": 6
+          },
+          "hit_pct": 99.926,
+          "wal_kib_s": 1546.756,
+          "wal_kib_per_workflow": 28.205345052083334,
+          "wal_kib_per_order": 28.205345052083334
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 11527,
+          "discarded_total": 0,
+          "peak_active": 5,
+          "peak_idle": 8,
+          "peak_capacity": 8,
+          "wait": {
+            "count": 11527,
+            "mean_us": 0.136,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 5,
+          "reused_total": 3595,
+          "discarded_total": 0,
+          "peak_active": 6,
+          "peak_idle": 16,
+          "peak_capacity": 48,
+          "wait": {
+            "count": 3600,
+            "mean_us": 0.174,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 8,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 1720,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 8,
+          "peak_capacity": 8,
+          "wait": {
+            "count": 1720,
+            "mean_us": 339.628,
+            "p50_us": 1,
+            "p95_us": 2000,
+            "p99_us": 10000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 5014,
+          "mean_us": 3072.948,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 20000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 3600,
+          "mean_us": 6078.506,
+          "p50_us": 5000,
+          "p95_us": 50000,
+          "p99_us": 50000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 1720,
+          "mean_us": 1828.975,
+          "p50_us": 1000,
+          "p95_us": 10000,
+          "p99_us": 50000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 6513,
+          "mean_us": 498.62,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        441,
+        433,
+        447,
+        446,
+        460,
+        451,
+        462,
+        460
+      ]
+    },
+    {
+      "run": "qcordersdf18bb157b32",
+      "workers": 8,
+      "processes": 1,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 2.256,
+      "orders_s": 531.921,
+      "rounds_orders_s": [
+        504.067,
+        522.751,
+        573.684
+      ],
+      "http_ms": {
+        "p50": 37.17,
+        "p95": 124.52,
+        "p99": 155.27
+      },
+      "commit_ms": {
+        "p50": 366.64,
+        "p95": 604.51,
+        "p99": 639.33
+      },
+      "carrier_ms": {
+        "p50": 104.95,
+        "p95": 120.66,
+        "p99": 128.72
+      },
+      "cpu_ms_per_order": 5.18,
+      "avg_cores": 0.94,
+      "resource_seconds": 6.615,
+      "peak_mib": 1892.89,
+      "resource_samples": 18,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.456,
+          "avg_cores": 0.0828,
+          "peak_mib": 114.36
+        },
+        "orders": {
+          "cpu_ms_per_order": 0.52,
+          "avg_cores": 0.0943,
+          "peak_mib": 77.5
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.347,
+          "avg_cores": 0.0629,
+          "peak_mib": 18.14
+        },
+        "worker": {
+          "cpu_ms_per_order": 2.46,
+          "avg_cores": 0.4462,
+          "peak_mib": 1431.01
+        },
+        "journal": {
+          "cpu_ms_per_order": 1.397,
+          "avg_cores": 0.2534,
+          "peak_mib": 260.89
+        }
+      },
+      "completed": 120,
+      "peak_open": 40,
+      "max_sample_gap_s": 0.547,
+      "workflows_s": 52.71881940525315,
+      "queue_ms": {
+        "p50": 11.44,
+        "p95": 27.9,
+        "p99": 50.82
+      },
+      "workflow_ms": {
+        "p50": 367.02,
+        "p95": 601.56,
+        "p99": 640.97
+      },
+      "postgres": {
+        "orders": {
+          "wal": 523968,
+          "xact_commit": 433,
+          "xact_rollback": 106,
+          "blks_read": 8,
+          "blks_hit": 11405,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 54,
+          "peak": {
+            "connections": 37,
+            "active": 6,
+            "waiting": 0
+          },
+          "hit_pct": 99.93,
+          "wal_kib_s": 77.348,
+          "wal_kib_per_workflow": 4.2640625,
+          "wal_kib_per_order": 0.42640625
+        },
+        "backend": {
+          "wal": 3933736,
+          "xact_commit": 2495,
+          "xact_rollback": 0,
+          "blks_read": 187,
+          "blks_hit": 237414,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 25,
+          "peak": {
+            "connections": 55,
+            "active": 0,
+            "waiting": 0
+          },
+          "hit_pct": 99.921,
+          "wal_kib_s": 580.7,
+          "wal_kib_per_workflow": 32.01282552083333,
+          "wal_kib_per_order": 3.2012825520833332
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 1291,
+          "discarded_total": 0,
+          "peak_active": 2,
+          "peak_idle": 8,
+          "peak_capacity": 8,
+          "wait": {
+            "count": 1291,
+            "mean_us": 0.221,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 360,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 16,
+          "peak_capacity": 48,
+          "wait": {
+            "count": 360,
+            "mean_us": 0.11,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 8,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 226,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 8,
+          "peak_capacity": 8,
+          "wait": {
+            "count": 226,
+            "mean_us": 116.685,
+            "p50_us": 1,
+            "p95_us": 1000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 548,
+          "mean_us": 3234.25,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 20000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 360,
+          "mean_us": 4363.147,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 50000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 226,
+          "mean_us": 1087.682,
+          "p50_us": 500,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 743,
+          "mean_us": 467.636,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        40,
+        43,
+        38,
+        51,
+        49,
+        43,
+        48,
+        48
+      ]
+    },
+    {
+      "run": "qcordersf1ed1ff70842",
+      "workers": 1,
+      "processes": 1,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        1200
+      ],
+      "engine": "queuecumber",
+      "batch": 1,
+      "orders": 1200,
+      "requests": 1200,
+      "seconds": 148.53,
+      "orders_s": 8.079,
+      "rounds_orders_s": [
+        8.017,
+        8.033,
+        8.189
+      ],
+      "http_ms": {
+        "p50": 15.52,
+        "p95": 39.99,
+        "p99": 65.79
+      },
+      "commit_ms": {
+        "p50": 24634.42,
+        "p95": 46513.45,
+        "p99": 48583.33
+      },
+      "carrier_ms": {
+        "p50": 106.51,
+        "p95": 108.94,
+        "p99": 109.81
+      },
+      "worker_pids": 1,
+      "cpu_ms_per_order": 45.365,
+      "avg_cores": 0.357,
+      "resource_seconds": 152.414,
+      "peak_mib": 451.47,
+      "resource_samples": 302,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 3.943,
+          "avg_cores": 0.031,
+          "peak_mib": 117.36
+        },
+        "orders": {
+          "cpu_ms_per_order": 5.585,
+          "avg_cores": 0.044,
+          "peak_mib": 41.14
+        },
+        "carrier": {
+          "cpu_ms_per_order": 1.326,
+          "avg_cores": 0.0104,
+          "peak_mib": 14.27
+        },
+        "worker": {
+          "cpu_ms_per_order": 13.899,
+          "avg_cores": 0.1094,
+          "peak_mib": 189.39
+        },
+        "journal": {
+          "cpu_ms_per_order": 20.611,
+          "avg_cores": 0.1623,
+          "peak_mib": 101.56
+        }
+      },
+      "completed": 1200,
+      "peak_open": 399,
+      "max_sample_gap_s": 0.542,
+      "workflows_s": 8.077105786309621,
+      "queue_ms": {
+        "p50": 525.85,
+        "p95": 915.89,
+        "p99": 952.6
+      },
+      "workflow_ms": {
+        "p50": 24640.38,
+        "p95": 46512.61,
+        "p99": 48593.89
+      },
+      "postgres": {
+        "orders": {
+          "wal": 848616,
+          "xact_commit": 3133,
+          "xact_rollback": 1208,
+          "blks_read": 127,
+          "blks_hit": 41451,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 254,
+          "peak": {
+            "connections": 11,
+            "active": 1,
+            "waiting": 0
+          },
+          "hit_pct": 99.695,
+          "wal_kib_s": 5.437,
+          "wal_kib_per_workflow": 0.69060546875,
+          "wal_kib_per_order": 0.69060546875
+        },
+        "backend": {
+          "wal": 34483608,
+          "xact_commit": 21837,
+          "xact_rollback": 1,
+          "blks_read": 1868,
+          "blks_hit": 2296284,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 248,
+          "peak": {
+            "connections": 16,
+            "active": 4,
+            "waiting": 1
+          },
+          "hit_pct": 99.919,
+          "wal_kib_s": 220.948,
+          "wal_kib_per_workflow": 28.06283203125,
+          "wal_kib_per_order": 28.06283203125
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 8639,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 8639,
+            "mean_us": 0.249,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 2
+          }
+        },
+        "tasks": {
+          "created_total": 1,
+          "reused_total": 3599,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 2,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 3600,
+            "mean_us": 0.144,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 1929,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 1929,
+            "mean_us": 611.936,
+            "p50_us": 2,
+            "p95_us": 5000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 3600,
+          "mean_us": 2918.029,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 3600,
+          "mean_us": 2965.008,
+          "p50_us": 5000,
+          "p95_us": 10000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 1929,
+          "mean_us": 1536.711,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 5039,
+          "mean_us": 516.238,
+          "p50_us": 500,
+          "p95_us": 2000,
+          "p99_us": 2000
+        }
+      },
+      "finish_calls_by_worker": [
+        3600
+      ]
+    },
+    {
+      "run": "qcordersf1ed1ff70842",
+      "workers": 1,
+      "processes": 1,
+      "order_pool_size": 4,
+      "limits_by_round": [
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        },
+        {
+          "task_wait_p99_us": 1,
+          "discarded": 0,
+          "deadlocks": 0,
+          "temp_bytes": 0
+        }
+      ],
+      "orders_by_process": [
+        1200
+      ],
+      "engine": "queuecumber",
+      "batch": 10,
+      "orders": 1200,
+      "requests": 120,
+      "seconds": 15.331,
+      "orders_s": 78.275,
+      "rounds_orders_s": [
+        74.447,
+        80.91,
+        79.778
+      ],
+      "http_ms": {
+        "p50": 29.86,
+        "p95": 93.04,
+        "p99": 101.4
+      },
+      "commit_ms": {
+        "p50": 2516.39,
+        "p95": 4769.96,
+        "p99": 5093.47
+      },
+      "carrier_ms": {
+        "p50": 108.05,
+        "p95": 112.41,
+        "p99": 114.3
+      },
+      "worker_pids": 1,
+      "cpu_ms_per_order": 6.197,
+      "avg_cores": 0.391,
+      "resource_seconds": 19.023,
+      "peak_mib": 450.75,
+      "resource_samples": 43,
+      "components": {
+        "intake": {
+          "cpu_ms_per_order": 0.528,
+          "avg_cores": 0.0333,
+          "peak_mib": 117.16
+        },
+        "orders": {
+          "cpu_ms_per_order": 0.964,
+          "avg_cores": 0.0608,
+          "peak_mib": 40.57
+        },
+        "carrier": {
+          "cpu_ms_per_order": 0.647,
+          "avg_cores": 0.0408,
+          "peak_mib": 14.25
+        },
+        "worker": {
+          "cpu_ms_per_order": 2.31,
+          "avg_cores": 0.1457,
+          "peak_mib": 189.72
+        },
+        "journal": {
+          "cpu_ms_per_order": 1.748,
+          "avg_cores": 0.1102,
+          "peak_mib": 102.56
+        }
+      },
+      "completed": 120,
+      "peak_open": 40,
+      "max_sample_gap_s": 0.524,
+      "workflows_s": 7.810399442995386,
+      "queue_ms": {
+        "p50": 47.38,
+        "p95": 86.21,
+        "p99": 94.18
+      },
+      "workflow_ms": {
+        "p50": 2507.5,
+        "p95": 4775.32,
+        "p99": 5108.1
+      },
+      "postgres": {
+        "orders": {
+          "wal": 503552,
+          "xact_commit": 1230,
+          "xact_rollback": 114,
+          "blks_read": 2,
+          "blks_hit": 15791,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 45,
+          "peak": {
+            "connections": 9,
+            "active": 0,
+            "waiting": 0
+          },
+          "hit_pct": 99.987,
+          "wal_kib_s": 25.851,
+          "wal_kib_per_workflow": 4.097916666666666,
+          "wal_kib_per_order": 0.40979166666666667
+        },
+        "backend": {
+          "wal": 3718536,
+          "xact_commit": 2153,
+          "xact_rollback": 0,
+          "blks_read": 125,
+          "blks_hit": 184401,
+          "temp_bytes": 0,
+          "deadlocks": 0,
+          "sessions": 33,
+          "peak": {
+            "connections": 13,
+            "active": 1,
+            "waiting": 0
+          },
+          "hit_pct": 99.932,
+          "wal_kib_s": 190.898,
+          "wal_kib_per_workflow": 30.2615234375,
+          "wal_kib_per_order": 3.02615234375
+        }
+      },
+      "pools": {
+        "scheduler": {
+          "created_total": 0,
+          "reused_total": 875,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 875,
+            "mean_us": 0.153,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "tasks": {
+          "created_total": 0,
+          "reused_total": 360,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 2,
+          "peak_capacity": 6,
+          "wait": {
+            "count": 360,
+            "mean_us": 0.115,
+            "p50_us": 1,
+            "p95_us": 1,
+            "p99_us": 1
+          }
+        },
+        "renewals": {
+          "created_total": 0,
+          "reused_total": 0,
+          "discarded_total": 0,
+          "peak_active": 0,
+          "peak_idle": 0,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 0,
+            "mean_us": null,
+            "p50_us": null,
+            "p95_us": null,
+            "p99_us": null
+          }
+        },
+        "logs": {
+          "created_total": 0,
+          "reused_total": 205,
+          "discarded_total": 0,
+          "peak_active": 1,
+          "peak_idle": 1,
+          "peak_capacity": 1,
+          "wait": {
+            "count": 205,
+            "mean_us": 287.368,
+            "p50_us": 1,
+            "p95_us": 2000,
+            "p99_us": 5000
+          }
+        }
+      },
+      "sql": {
+        "cancel_requested": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "claim_batch": {
+          "count": 360,
+          "mean_us": 1898.414,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "demand": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drain": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "drained": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "finish": {
+          "count": 360,
+          "mean_us": 2131.935,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 10000
+        },
+        "init": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "log_batch": {
+          "count": 205,
+          "mean_us": 1296.282,
+          "p50_us": 2000,
+          "p95_us": 5000,
+          "p99_us": 5000
+        },
+        "permit": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "renew": {
+          "count": 0,
+          "mean_us": null,
+          "p50_us": null,
+          "p95_us": null,
+          "p99_us": null
+        },
+        "scan": {
+          "count": 515,
+          "mean_us": 417.732,
+          "p50_us": 500,
+          "p95_us": 1000,
+          "p99_us": 5000
+        }
+      },
+      "finish_calls_by_worker": [
+        360
+      ]
+    }
+  ]
+}

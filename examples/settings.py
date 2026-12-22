@@ -47,6 +47,12 @@ class LabSettings(Settings):
 class OrderBenchmarkSettings(Settings):
     """Select the active order orchestrators."""
 
+    order_pool_size: int | None = Field(
+        default=None,
+        ge=0,
+        le=8,
+        validation_alias="DEMO_ORDER_POOL_SIZE",
+    )
     queuecumber_only: bool = Field(
         default=False,
         validation_alias="DEMO_QUEUECUMBER_ONLY",

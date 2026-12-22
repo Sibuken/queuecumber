@@ -15,6 +15,7 @@ impl LogSink for Postgres {
             return Ok(());
         }
         let mut c = self.logs.get().await?;
+        let _timer = self.sql["log_batch"].timer();
         let tx = c.transaction().await.map_err(Error::other)?;
         // Logs are best-effort: batch dirty attempts into one transaction with
         // synchronous_commit=off so flushes do not wait on WAL fsync.

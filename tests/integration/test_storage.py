@@ -208,6 +208,74 @@ def activity() -> dict:
     }
 
 
+def test_ac104_finish_races_log_insert(db: psycopg.Connection) -> None:
+    """Both transactions must commit without losing the log or the result."""
+    run = start(db)
+    job = claim(db, session(db))
+    attempt = job["token"]["attempt_id"]
+
+    def log(writer: psycopg.Connection) -> None:
+        writer.execute(
+            "insert into log_buffers(attempt_id,entries) values(%s,'[]')",
+            (attempt,),
+        )
+
+    reply, _ = race(lambda c: finish(c, job, success=42), log)
+    assert reply == {"status": "COMMITTED", "revision": 2}
+    assert db.execute(
+        "select a.state,a.ended_at is not null,a.ack,b.entries "
+        "from attempts a join log_buffers b using(attempt_id) where a.run_id=%s",
+        (run,),
+    ).fetchone() == ("DONE", True, reply, [])
+
+
+def test_ac104_finish_respects_lease_writer(db: psycopg.Connection) -> None:
+    """A concurrent lease change must still fence completion."""
+    start(db)
+    sid = session(db)
+    job = claim(db, sid)
+    with connect() as writer, writer.transaction(), db.transaction():
+        writer.execute(
+            "update attempts set lease_until=clock_timestamp() where attempt_id=%s",
+            (job["token"]["attempt_id"],),
+        )
+        db.execute("set local lock_timeout='200ms'")
+        with pytest.raises(psycopg.errors.LockNotAvailable), db.transaction():
+            finish(db, job, success="late")
+    assert finish(db, job, success="late")["status"] == "STALE"
+    call(db, "tick")
+    assert finish(db, claim(db, sid), success=42)["status"] == "COMMITTED"
+
+
+def test_ac104_duplicate_finish_race(db: psycopg.Connection) -> None:
+    run = start(db)
+    job = claim(db, session(db))
+    replies = race(*(lambda c: finish(c, job, success=42) for _ in range(4)))
+    assert sorted(r["status"] for r in replies) == ["COMMITTED"] + ["DUPLICATE"] * 3
+    assert {r["revision"] for r in replies} == {2}
+    assert finish(db, job, success=43)["status"] == "CONFLICT"
+    assert one(db, "select count(*) from history where run_id=%s", run) == 2
+
+
+def test_ac104_requeue_wakes_released_slot(db: psycopg.Connection) -> None:
+    """A revision conflict must wake even the worker that just freed its slot."""
+    run = start(db)
+    sid = session(db)
+    job = claim(db, sid)
+    db.execute("select emit(%s,'{}')", (run,))
+    db.execute(
+        "update worker_sessions set slots='{\"workflow\":1}',ready=true where id=%s",
+        (sid,),
+    )
+    with connect() as observer:
+        channel = "qc_" + sid.replace("-", "")
+        observer.execute(sql.SQL("listen {}").format(sql.Identifier(channel)))
+        assert finish(db, job, success=42)["status"] == "REVISION_CONFLICT"
+        assert next(observer.notifies(timeout=1)).channel == channel
+    assert finish(db, claim(db, sid), success=42)["status"] == "COMMITTED"
+    db.execute("update worker_sessions set ready=false where id=%s", (sid,))
+
+
 def test_ac104_revision(db: psycopg.Connection) -> None:
     start(db)
     sid = session(db)

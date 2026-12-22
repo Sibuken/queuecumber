@@ -1,8 +1,12 @@
-use crate::tls::Tls;
+use crate::{metrics::Histogram, tls::Tls};
 use std::{
+    fmt::Write,
     io::{Error, Result},
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{Semaphore, SemaphorePermit},
@@ -28,37 +32,96 @@ pub(crate) struct Pool {
     application: Option<&'static str>,
     idle: Mutex<Vec<Connection>>,
     slots: Semaphore,
+    capacity: usize,
+    active: AtomicU64,
+    created: AtomicU64,
+    reused: AtomicU64,
+    discarded: AtomicU64,
+    wait: Histogram,
 }
 pub(crate) struct Lease<'a> {
     pool: &'a Pool,
-    connection: Connection,
+    connection: Option<Connection>,
     _permit: SemaphorePermit<'a>,
 }
 impl std::ops::Deref for Lease<'_> {
     type Target = Client;
     fn deref(&self) -> &Client {
-        &self.connection.client
+        &self.connection.as_ref().unwrap().client
     }
 }
 impl std::ops::DerefMut for Lease<'_> {
     fn deref_mut(&mut self) -> &mut Client {
-        &mut self.connection.client
+        &mut self.connection.as_mut().unwrap().client
     }
 }
 impl Lease<'_> {
-    pub fn recycle(self) {
+    pub fn recycle(mut self) {
         if !self.is_closed() {
-            self.pool.idle.lock().unwrap().push(self.connection);
+            self.pool
+                .idle
+                .lock()
+                .unwrap()
+                .push(self.connection.take().unwrap());
         }
     }
 }
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        self.pool.active.fetch_sub(1, Ordering::Relaxed);
+        if self.connection.is_some() {
+            self.pool.discarded.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Pool {
+    pub fn metrics(out: &mut String, pools: &[(&str, &Self)]) {
+        // Prometheus requires all samples in a metric family to be contiguous.
+        type Read = fn(&Pool) -> u64;
+        let series: [(&str, Read); 6] = [
+            ("capacity", |p| p.capacity as u64),
+            ("idle", |p| p.idle.lock().unwrap().len() as u64),
+            ("active", |p| p.active.load(Ordering::Relaxed)),
+            ("created_total", |p| p.created.load(Ordering::Relaxed)),
+            ("reused_total", |p| p.reused.load(Ordering::Relaxed)),
+            ("discarded_total", |p| p.discarded.load(Ordering::Relaxed)),
+        ];
+        for (suffix, read) in series {
+            let kind = if suffix.ends_with("_total") {
+                "counter"
+            } else {
+                "gauge"
+            };
+            writeln!(out, "# TYPE queuecumber_postgres_pool_{suffix} {kind}").unwrap();
+            for (name, pool) in pools {
+                writeln!(
+                    out,
+                    "queuecumber_postgres_pool_{suffix}{{pool=\"{name}\"}} {}",
+                    read(pool)
+                )
+                .unwrap();
+            }
+        }
+        out.push_str("# TYPE queuecumber_postgres_pool_wait_seconds histogram\n");
+        for (name, pool) in pools {
+            pool.wait
+                .render(out, "queuecumber_postgres_pool_wait_seconds", "pool", name);
+        }
+    }
+
     pub fn new(dsn: Arc<str>, size: usize) -> Self {
         Self {
             dsn,
             application: None,
             idle: Mutex::new(Vec::new()),
             slots: Semaphore::new(size),
+            capacity: size,
+            active: AtomicU64::default(),
+            created: AtomicU64::default(),
+            reused: AtomicU64::default(),
+            discarded: AtomicU64::default(),
+            wait: Histogram::default(),
         }
     }
     pub fn named(mut self, application: &'static str) -> Self {
@@ -66,15 +129,21 @@ impl Pool {
         self
     }
     pub async fn get(&self) -> Result<Lease<'_>> {
+        let start = Instant::now();
         let permit = self.slots.acquire().await.map_err(Error::other)?;
-        let cached = self
-            .idle
-            .lock()
-            .unwrap()
-            .pop()
-            .filter(|c| !c.client.is_closed());
+        self.wait.record(start.elapsed());
+        let cached = self.idle.lock().unwrap().pop().filter(|c| {
+            if c.client.is_closed() {
+                self.discarded.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            true
+        });
         let connection = match cached {
-            Some(c) => c,
+            Some(c) => {
+                self.reused.fetch_add(1, Ordering::Relaxed);
+                c
+            }
             None => {
                 let mut config = self
                     .dsn
@@ -89,12 +158,14 @@ impl Pool {
                 let driver = tokio::spawn(async move {
                     let _ = conn.await;
                 });
+                self.created.fetch_add(1, Ordering::Relaxed);
                 Connection { client, driver }
             }
         };
+        self.active.fetch_add(1, Ordering::Relaxed);
         Ok(Lease {
             pool: self,
-            connection,
+            connection: Some(connection),
             _permit: permit,
         })
     }
@@ -135,7 +206,10 @@ mod tests {
         pool.idle.lock().unwrap().push(connection);
         let lease = pool.get().await.unwrap();
         assert_eq!(pool.slots.available_permits(), 0);
+        assert_eq!(pool.active.load(Ordering::Relaxed), 1);
         lease.recycle();
+        assert_eq!(pool.active.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.idle.lock().unwrap().len(), 1);
         let lease = pool.get().await.unwrap();
         let query = async move { lease.simple_query("SELECT 1").await };
         {
@@ -152,5 +226,12 @@ mod tests {
             .unwrap();
         assert!(pool.idle.lock().unwrap().is_empty());
         assert_eq!(pool.slots.available_permits(), 1);
+        assert_eq!(pool.active.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.discarded.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.reused.load(Ordering::Relaxed), 2);
+        let mut text = String::new();
+        Pool::metrics(&mut text, &[("tasks", &pool)]);
+        assert!(text.contains("queuecumber_postgres_pool_wait_seconds_count{pool=\"tasks\"} 2\n"));
+        assert!(!text.contains("invalid"));
     }
 }

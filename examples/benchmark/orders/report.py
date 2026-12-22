@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Queuecumber contributors
 
-"""Recompute the four comparisons from raw bursts, checking summary consistency."""
+"""Recompute the comparisons from raw bursts, checking summary consistency."""
 
 import argparse
 import json
@@ -8,36 +8,36 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from examples.benchmark.orders.observations import observations
+from examples.benchmark.orders.pool_stats import worker_metrics
 from examples.benchmark.orders.stats import percentiles, summarize
 
 
-def aggregate(rows: list[dict]) -> dict:
+def aggregate(rows: list[dict], workers: int | None = None) -> dict:
     """Combine results from repeated trials."""
     results = [summarize(row) for row in rows]
     seconds = sum(r["seconds"] for r in results)
     requests = [item for row in rows for item in row["requests"]]
     orders = [item for row in rows for item in row["orders"]]
     windows = [r["resources"] for r in results]
+    wall = sum(w["seconds"] for w in windows)
     cpu_ms = sum(r["resources"]["cpu_ms_per_order"] * r["count"] for r in results)
     components = {}
     for service in windows[0]["components"]:
+        service_cpu = sum(
+            r["resources"]["components"][service]["cpu_ms_per_order"] * r["count"]
+            for r in results
+        )
         components[service] = {
-            "cpu_ms_per_order": round(
-                sum(
-                    r["resources"]["components"][service]["cpu_ms_per_order"]
-                    * r["count"]
-                    for r in results
-                )
-                / len(orders),
-                3,
-            ),
+            "cpu_ms_per_order": round(service_cpu / len(orders), 3),
+            "avg_cores": round(service_cpu / 1000 / wall, 4),
             "peak_mib": round(
                 max(w["components"][service]["peak_mib"] for w in windows),
                 2,
             ),
         }
     counts = Counter(r["worker_pid"] for r in orders)
-    return {
+    result = {
         "orders_by_process": sorted(counts.values(), reverse=True)
         if rows[0]["engine"] == "queuecumber"
         else [],
@@ -55,11 +55,21 @@ def aggregate(rows: list[dict]) -> dict:
         "carrier_ms": percentiles([r["carrier_ms"] for r in orders]),
         "worker_pids": len({r["worker_pid"] for r in orders}),
         "cpu_ms_per_order": round(cpu_ms / len(orders), 3),
-        "avg_cores": round(cpu_ms / 1000 / sum(w["seconds"] for w in windows), 3),
+        "avg_cores": round(cpu_ms / 1000 / wall, 3),
+        "resource_seconds": round(wall, 3),
         "peak_mib": round(max(w["peak_mib"] for w in windows), 2),
         "resource_samples": sum(w["samples"] for w in windows),
         "components": components,
     }
+    if "runs" in rows[0]:
+        result.update(observations(rows))
+    if workers and workers > 1:
+        # Different container PID namespaces can assign identical process IDs.
+        result.pop("worker_pids")
+        result.pop("orders_by_process")
+    if workers:
+        result.update(worker_metrics(rows, workers))
+    return result
 
 
 def _add_ids(seen: set[str], values: list[str]) -> None:
@@ -82,6 +92,8 @@ def compare(folder: Path) -> dict:
     results = []
     only = cfg.get("queuecumber_only") or cfg.get("processes")
     engines = ["queuecumber"] if only else ["queuecumber", "prefect"]
+    if cfg.get("prefect_only"):
+        engines = ["prefect"]
     for batch in (1, cfg["batch"]):
         for engine in engines:
             rows = []
@@ -100,7 +112,12 @@ def compare(folder: Path) -> dict:
                 _add_ids(ids, [item["id"] for item in row["orders"]])
                 _add_ids(runs, [item["run_id"] for item in row["requests"]])
                 rows.append(row)
-            results.append(aggregate(rows))
+            result = aggregate(rows, cfg.get("workers"))
+            if "targets" in cfg:
+                result["rounds"] = [
+                    aggregate([row], cfg.get("workers")) for row in rows
+                ]
+            results.append(result)
     if (
         remaining
         or len(list(folder.glob("round-*.json"))) != len(engines) * 2 * cfg["repeats"]

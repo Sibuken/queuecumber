@@ -1,6 +1,6 @@
 # Background order processing under load
 
-See the [measured comparison](../../../docs/site/en/guides/order-load.md), [original comparison](results.json), [Queuecumber repeat](queuecumber-results.json) and [process scaling data](scale-results.json).
+See the [measured comparison](../../../docs/site/en/guides/order-load.md), [release comparison](release-comparison.json), [original comparison](results.json), [Queuecumber repeat](queuecumber-results.json) and [process scaling data](scale-results.json).
 
 Run from the repository root with Python 3.14, uv and Docker Compose v2 on a local Docker context with a Unix socket. Use a disposable machine with enough space for the images and PostgreSQL volumes. All published ports bind to localhost. The resource sampler reads only the benchmark containers through the host Docker API.
 
@@ -19,7 +19,34 @@ make bench-orders BENCH_ARGS="--count 10 --batch 5 --concurrency 4 --repeats 1"
 - Both call the [same implementation](jobs.py). It reads the saved quantities, issues one HTTP POST per order to the [carrier](carrier.py), waits for a quote and commits the price and `quoted` status together. A batch performs the calls concurrently. This allows up to 20 outstanding carrier calls for batches of ten and two for singles.
 - The carrier runs in its own container. It waits 100 ms per request by default. Change the simulated service time with `--delay-ms`.
 
-The [driver](run.py) warms up each backend with two orders. It runs each of the four cases three times with 400 orders and at most 12 outstanding HTTP submissions. The order of the engines alternates. A new request can start as soon as another returns 202. Each case drains before the next case starts.
+The [driver](run.py) warms up each backend with two orders. It runs each of the four cases three times with 400 orders and at most 12 outstanding HTTP submissions. The default two-engine mode alternates the order of the engines. A new request can start as soon as another returns 202. Each case drains before the next case starts.
+
+## Check a candidate against a release
+
+Use two trusted local Git revisions. The driver archives the committed sources and builds each stack from its own snapshot. Local edits to the applications are excluded. The same driver measures the release, candidate and Prefect Process sequentially in three separate Compose projects, each with fresh databases. The Prefect services use the candidate's application code. The comparison needs no PyPI release.
+
+```sh
+make bench-orders BENCH_ARGS="--compare-to v0.4.1 --revision f89cd3a"
+```
+
+Omit `--revision` to use the current commit. Set the workload and budgets in [targets.json](targets.json) **before** launching. Arrays list the single-order limit first and the batch limit second. The three reports must agree on the profile, targets, Docker capacity, API dependencies and PostgreSQL version. Changing a limit after a run invalidates the comparison. The check applies to Queuecumber. Prefect is a measured reference.
+
+- Every round must pass the absolute limits. The report shows the worst round for each metric. The CPU budget uses CPU time per order and mean cores across the active stack. The memory budget uses its largest simultaneous sampled total.
+- Relative limits compare the pooled candidate results with the release. Throughput must reach at least 90% of the release. CPU per order, peak memory, commit p95 and journal WAL per workflow may increase by at most 20%.
+- Submission errors, missing terminal records, incorrect orders or duplicate calls invalidate the run. A completed comparison writes `comparison.json` in the candidate report directory and returns a nonzero exit code for a failed budget. Docker does not enforce these limits as runtime quotas.
+
+To collect the three inputs separately, use `--queuecumber-only --revision v0.4.1`, `--queuecumber-only --revision f89cd3a` and `--prefect-only --revision f89cd3a`. To recheck the original measurements without running containers, supply the directories in the order shown below.
+
+```sh
+uv run --project examples --locked python -m examples.benchmark.orders.check \
+  reports/CANDIDATE reports/RELEASE reports/PREFECT > comparison.json
+```
+
+### Reading the counters
+
+One workflow represents one accepted HTTP request. Workflow throughput uses the time from the start of each burst to the last terminal timestamp. `peak_open` reconstructs accepted but unfinished runs from submission and completion timestamps. `queue_ms` measures submission to the engine's first start timestamp. Queuecumber may subsequently wait for an activity slot. Order latency uses the business commit instead.
+
+The sampler reads each PostgreSQL instance independently. It uses WAL insertion positions, cumulative database counters and client activity snapshots. Deltas exclude idle gaps between rounds. The report divides WAL bytes and CPU time by the full sampling window (including the final second) for KiB/s and mean cores. Compare these with the per-order values to distinguish database load over time from the cost of processing one order. WAL includes all writes on the dedicated instance. Transaction and session counters can include health checks, probes and connection cleanup. A rollback is not evidence of a failed workflow. Database counters can lag recent activity. Lock waiters and concurrent sessions are sampled peaks excluding the sampler. Short waits can fall between samples. Deadlocks and temporary file bytes use cumulative counters.
 
 ## Verify the results
 
@@ -32,6 +59,32 @@ uv run --project examples --locked python -m examples.benchmark.orders.report re
 The [report](report.py) rejects incomplete runs, missing or duplicate IDs and discrepancies between the raw rounds and summary. The driver requires every orchestrator run to succeed. It checks every price, status and carrier call count. Each raw round includes HTTP samples, committed rows and [container measurements](resources.py). Percentiles pool observations across rounds. Throughput divides the number of orders by the sum of burst durations, from the database clock immediately before sending requests to the last status commit. Latency from insertion to commit uses PostgreSQL timestamps on the orders database. HTTP latency uses the client monotonic clock.
 
 CPU time includes all processes in the active containers, including the Prefect subprocesses. The driver samples memory every 500 ms plus Docker API overhead, subtracts inactive file pages and reports the largest observed simultaneous total. The resource window ends one second after every workflow reaches its terminal state. The client, Docker daemon and inactive backend are excluded. Look at each service separately in the component breakdown. PostgreSQL shared buffers and cache growth can affect memory results.
+
+## Measure the PostgreSQL pools
+
+Run the [pool study](pool-study.json) from a working tree containing the instrumented worker. The driver creates a fresh Compose project for each layout. It runs eight layouts in sequence, collects three bursts per request size and exits with a nonzero status if a [limit](pool-targets.json) fails.
+
+```sh
+make bench-orders BENCH_ARGS="--pool-study"
+# Run a single layout with four async executors in one Rust worker
+make bench-orders BENCH_ARGS="--workers 1 --processes 4"
+# Keep four slots and spread them across four workers
+make bench-orders BENCH_ARGS="--workers 4 --processes 1"
+# Disable application pool reuse in the two-process control
+make bench-orders BENCH_ARGS="--workers 1 --processes 2 --order-pool-size 0"
+```
+
+The [application code](jobs.py) uses a SQLAlchemy async engine with psycopg. Each Queuecumber executor opens its engine in the [pool lifespan](workflow.py) and disposes it at shutdown. Each Prefect Process task creates and disposes an engine in its own event loop. Both release the read connection before waiting on HTTP. The default engine retains up to four connections with no overflow. A zero limit selects SQLAlchemy `NullPool` for the control. FastAPI has its own engine. The earlier release comparison used the committed application versions with direct psycopg connections.
+
+`--workers` enables [per-worker metrics](../../../docs/site/en/observability/metrics.md) and Queuecumber-only mode. Each sampler reads the worker's local HTTP endpoint via a randomly assigned loopback port. CPU and memory include all worker containers. The report sums per-worker counter differences and cumulative bucket counts across bursts before computing percentiles. Values in `p50_us`, `p95_us` and `p99_us` are upper bounds in microseconds. A null value means no samples or a percentile above the last finite bucket. SQL timings include client and network time. `finish_calls_by_worker` counts SQL calls, including activity completions. Process IDs can repeat across containers.
+
+The final `pool-study.json` is written in the control directory. To recheck the measurements without Docker, pass the eight printed report directories in any order.
+
+```sh
+uv run --project examples --locked python -m examples.benchmark.orders.pool_study \
+  reports/CONTROL reports/P1 reports/P2 reports/P4 reports/P8 \
+  reports/W2 reports/W4 reports/W8
+```
 
 ## Scale the activity pool inside one worker
 
