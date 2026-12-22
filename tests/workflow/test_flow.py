@@ -18,6 +18,7 @@ from examples.vm_batch import (
     app,
     approval,
     batch,
+    compensated_parent,
     delete,
     saga,
     spawn,
@@ -100,6 +101,220 @@ async def test_ac302_reverse(lab: tuple[psycopg.Connection, Client]) -> None:
     finish(db, j, **out)
     assert await c.summary(r) == {"SUCCEEDED": 2, "FAILED": 1}
     print("reverse", await h.result(1))
+
+
+async def spawn_with_compensation(
+    db: psycopg.Connection,
+    sid: str,
+    run: str,
+) -> tuple[dict, dict, dict]:
+    """Claim two children and their parent's continuation in a controlled order."""
+    parent = claim(db, sid)
+    jobs = []
+    for _ in range(2):
+        out = await activate(
+            compensated_parent,
+            parent["input"],
+            parent["history"],
+            run,
+        )
+        assert finish(db, parent, **out)["status"] == "COMMITTED"
+        child, parent = claim(db, sid), claim(db, sid)
+        if child["token"]["run_id"] == run:
+            child, parent = parent, child
+        assert parent["token"]["run_id"] == run
+        jobs.append(child)
+    return parent, jobs[0], jobs[1]
+
+
+@pytest.mark.parametrize(
+    ("order", "expected", "terminal"),
+    [
+        ("children_first", "SUCCEEDED", "WorkflowSucceeded"),
+        ("parent_first", "SUCCEEDED", "WorkflowSucceeded"),
+        ("cancel", "CANCELLED", "Cancelled"),
+        ("timeout", "TIMED_OUT", "TimedOut"),
+    ],
+)
+async def test_parent_completion(
+    lab: tuple[psycopg.Connection, Client],
+    order: str,
+    expected: str,
+    terminal: str,
+) -> None:
+    db, c = lab
+    r = (await c.start(compensated_parent, order)).run_id
+    sid = session(db)
+    parent, first, last = await spawn_with_compensation(db, sid, r)
+    waiter = (await c.start(compensated_parent, order)).run_id
+    if order == "cancel":
+        assert await c.cancel(r)
+    elif order == "timeout":
+        db.execute("update runs set deadline_at=now() where run_id=%s", (r,))
+        call(db, "tick")
+    elif order == "parent_first":
+        assert finish(db, parent, success="done")["status"] == "COMMITTED"
+    finish(db, first, failure="ValueError")
+    call(db, "tick")
+    assert not claim(db, sid)
+    assert one(db, "select count(*) from reservations where run_id=%s", r) == 1
+    finish(db, last, success="ok")
+    call(db, "tick")
+    if order == "children_first":
+        # Child delivery advanced the history since the parent was claimed.
+        assert finish(db, parent, success="done")["status"] == "REVISION_CONFLICT"
+        parent = claim(db, sid)
+        assert parent["token"]["run_id"] == r
+        assert finish(db, parent, success="done")["status"] == "COMMITTED"
+    assert finish(db, last, success="ok")["status"] == "DUPLICATE"
+    call(db, "tick")
+    assert status(db, r) == expected
+    assert [e["event"] for e in events(db, r)].count(terminal) == 1
+    assert one(db, "select state from compensations where run_id=%s", r) == "DISMISSED"
+    assert not one(db, "select count(*) from reservations where run_id=%s", r)
+    job = claim(db, sid)
+    assert job["token"]["run_id"] == waiter
+    assert await c.cancel(waiter)
+    assert not claim(db, sid)
+
+
+@pytest.mark.parametrize("state", ["active", "stopped"])
+async def test_parent_completion_during_compensation(
+    lab: tuple[psycopg.Connection, Client],
+    state: str,
+) -> None:
+    db, c = lab
+    r = (await c.start(compensated_parent, "rollback")).run_id
+    sid = session(db)
+    parent, first, last = await spawn_with_compensation(db, sid, r)
+    finish(db, parent, failure="ValueError")
+    finish(db, first, success="ok")
+    call(db, "tick")
+    if state == "stopped":
+        finish(db, claim(db, sid, "async_io"), failure="release failed")
+    finish(db, last, success="ok")
+    call(db, "tick")
+    if state == "stopped":
+        assert status(db, r) == "NEEDS_REVIEW"
+        await c.resume(
+            r,
+            step="s1",
+            reason="repaired",
+            decision=str(uuid4()),
+            revision=len(events(db, r)),
+        )
+    assert status(db, r) == "WAITING"
+    finish(db, claim(db, sid, "async_io"), success="released")
+    assert status(db, r) == "FAILED"
+
+
+@pytest.mark.parametrize(
+    ("expected", "terminal"),
+    [("CANCELLED", "Cancelled"), ("TIMED_OUT", "TimedOut")],
+)
+@pytest.mark.parametrize("outcome", ["stop_before", "stop_after", "success_after"])
+async def test_parent_completion_with_pending_intent(
+    lab: tuple[psycopg.Connection, Client],
+    expected: str,
+    terminal: str,
+    outcome: str,
+) -> None:
+    db, c = lab
+    r = (await c.start(compensated_parent, "rollback")).run_id
+    sid = session(db)
+    parent, first, last = await spawn_with_compensation(db, sid, r)
+    finish(db, parent, failure="ValueError")
+    finish(db, first, success="ok")
+    call(db, "tick")
+    release = claim(db, sid, "async_io")
+    assert release["token"]["step_id"] == "s1"
+    if outcome == "stop_before":
+        finish(db, release, failure="release failed")
+    if expected == "CANCELLED":
+        assert await c.cancel(r)
+    else:
+        db.execute("update runs set deadline_at=now() where run_id=%s", (r,))
+        call(db, "tick")
+    if outcome == "stop_after":
+        finish(db, release, failure="release failed")
+    elif outcome == "success_after":
+        finish(db, release, success="released")
+    assert one(db, "select count(*) from reservations where run_id=%s", r) == 1
+    assert finish(db, last, success="ok")["status"] == "COMMITTED"
+    call(db, "tick")
+    if outcome != "success_after":
+        assert status(db, r) == "NEEDS_REVIEW"
+        assert one(db, "select count(*) from reservations where run_id=%s", r) == 1
+        assert not claim(db, sid, "async_io")
+        await c.resume(
+            r,
+            step="s1",
+            reason="repaired",
+            decision=str(uuid4()),
+            revision=len(events(db, r)),
+        )
+        retry = claim(db, sid, "async_io")
+        assert retry["token"]["step_id"] == "s1"
+        assert retry["effect"] == release["effect"]
+        assert one(db, "select count(*) from reservations where run_id=%s", r) == 1
+        assert finish(db, retry, success="released")["status"] == "COMMITTED"
+    assert finish(db, last, success="ok")["status"] == "DUPLICATE"
+    call(db, "tick")
+    assert status(db, r) == expected
+    history = [e["event"] for e in events(db, r)]
+    assert history.count("ActivitySucceeded") == 1
+    assert [
+        e
+        for e in history
+        if e in {"WorkflowFailed", "WorkflowSucceeded", "Cancelled", "TimedOut"}
+    ] == [terminal]
+    assert one(db, "select state from compensations where run_id=%s", r) == "DONE"
+    assert not one(db, "select count(*) from reservations where run_id=%s", r)
+    assert not claim(db, sid, "async_io")
+
+
+async def test_parent_completion_unknown_after_resume(
+    lab: tuple[psycopg.Connection, Client],
+) -> None:
+    db, c = lab
+    r = (await c.start(compensated_parent, "rollback")).run_id
+    sid = session(db)
+    parent, first, last = await spawn_with_compensation(db, sid, r)
+    finish(db, parent, failure="ValueError")
+    finish(db, first, success="ok")
+    call(db, "tick")
+    finish(db, claim(db, sid, "async_io"), failure="release failed")
+    seq = await c.signal(r, Approval("yes"), signal_id="old")
+    assert await c.cancel(r)
+    assert await c.resume(
+        r,
+        step="s1",
+        reason="repaired",
+        decision=str(uuid4()),
+        revision=len(events(db, r)),
+    )
+    assert await c.signal(r, Approval("yes"), signal_id="old") == seq
+    with pytest.raises(DBAPIError, match="invalid signal"):
+        await c.signal(r, Approval("yes"), signal_id="new")
+    finish(db, claim(db, sid, "async_io"), unknown="lost")
+    finish(db, last, success="ok")
+    call(db, "tick")
+    assert status(db, r) == "NEEDS_REVIEW"
+    assert one(db, "select count(*) from reservations where run_id=%s", r) == 1
+    call(
+        db,
+        "resolve",
+        run=r,
+        namespace="cloud",
+        tenant="tenant",
+        step="s1",
+        decision=str(uuid4()),
+        revision=len(events(db, r)),
+        value="released",
+        reason="provider confirmed",
+    )
+    assert status(db, r) == "CANCELLED"
+    assert not one(db, "select count(*) from reservations where run_id=%s", r)
 
 
 async def test_ac302_collect_and_wait(lab: tuple[psycopg.Connection, Client]) -> None:

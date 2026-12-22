@@ -38,6 +38,7 @@ _JOURNAL_MIGRATIONS = [
     (1, "journal"),
     (2, "result_notify"),
     (4, "timer_lease_batches"),
+    (5, "parent_completion"),
 ]
 
 
@@ -820,5 +821,80 @@ def test_ac102_native_installation(db: psycopg.Connection, tmp_path: Path) -> No
             assert isolated.execute(
                 "select count(*) from queuecumber.catalog",
             ).fetchone() == (len(manifest["handlers"]),)
+    finally:
+        db.execute(sql.SQL("drop database {}").format(sql.Identifier(name)))
+
+
+def test_ac102_parent_upgrade(db: psycopg.Connection) -> None:
+    """Deliver the last child under V4, then repair the stranded parent once."""
+    name = "upgrade_" + uuid4().hex
+    dsn = os.environ["QUEUECUMBER_LISTEN_DSN"].rsplit("/", 1)[0] + "/" + name
+    migrations = Path(__file__).parents[2] / "crates/queuecumber-postgres/migrations"
+    history = db.execute(
+        "select version, name, applied_on, checksum from queuecumber.schema_migrations "
+        "where version <= 4 order by version",
+    ).fetchall()
+    db.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
+    try:
+        with psycopg.connect(dsn, autocommit=True) as isolated:
+            isolated.execute("create schema queuecumber")
+            isolated.execute("set search_path=queuecumber,pg_catalog")
+            isolated.execute(
+                "create table schema_migrations(version int primary key, "
+                "name varchar(255), applied_on varchar(255), checksum varchar(255))",
+            )
+            for version, migration, applied, checksum in history:
+                path = migrations / f"V{version}__{migration}.sql"
+                isolated.execute(path.read_text())
+                isolated.execute(
+                    "insert into schema_migrations values (%s,%s,%s,%s)",
+                    (version, migration, applied, checksum),
+                )
+
+            isolated.execute(
+                """
+                do $$
+                declare p uuid := gen_random_uuid(); c uuid := gen_random_uuid();
+                begin
+                    insert into catalog(name, registration_id, definition)
+                    values ('flow', 'v1',
+                            '{"kind":"workflow","registration":"v1","version":"1"}');
+                    insert into runs(run_id, namespace, tenant, workflow, input,
+                                     status, closing)
+                    values (p, 'cloud', 't', 'flow', '{}', 'WAITING', '{"success":42}');
+                    insert into steps(run_id, step_id, state)
+                    values (p, 'undo', 'WAITING');
+                    insert into compensations(run_id, step_id) values (p, 'undo');
+                    insert into runs(run_id, namespace, tenant, workflow, input,
+                                     status, closed_at)
+                    values (c, 'cloud', 't', 'flow', '{}', 'SUCCEEDED', now());
+                    insert into children(parent, path, child) values (p, 'child', c);
+                    perform deliver(p);
+                end$$;
+                """,
+            )
+            assert isolated.execute(
+                "select status, outcome is not null from runs "
+                "join children on run_id=parent",
+            ).fetchall() == [("WAITING", True)]
+            for _ in range(2):
+                subprocess.run(
+                    ["queuecumber", "db", "migrate", "--schema-only"],
+                    env={**os.environ, "QUEUECUMBER_LISTEN_DSN": dsn},
+                    check=True,
+                    timeout=10,
+                )
+                versions = isolated.execute(
+                    "select version, name from schema_migrations order by version",
+                ).fetchall()
+                assert versions == _JOURNAL_MIGRATIONS
+                assert isolated.execute(
+                    "select status, result, state, data->>'event' from runs "
+                    "join compensations using(run_id) join history using(run_id) "
+                    "order by seq",
+                ).fetchall() == [
+                    ("SUCCEEDED", 42, "DISMISSED", "ChildSucceeded"),
+                    ("SUCCEEDED", 42, "DISMISSED", "WorkflowSucceeded"),
+                ]
     finally:
         db.execute(sql.SQL("drop database {}").format(sql.Identifier(name)))

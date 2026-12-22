@@ -76,3 +76,5 @@ async def resume_refund(client, run_id, step, revision, decision_id):
 ```
 
 Supply a fresh decision UUID as a string and record it with the operator's evidence. After a lost response, read the latest history before acting again. `resume` retries the stopped step. An unknown external result follows the separate review procedure.
+
+If cancellation or deadline expiry occurs during review, `resume` still authorizes a retry of that step. The retry uses the activity's attempt timeout. Once the step succeeds and the remaining children finish, the run ends as `CANCELLED` or `TIMED_OUT`. The workflow does not restart.

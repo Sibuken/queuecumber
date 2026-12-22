@@ -94,6 +94,24 @@ async def spawn(ctx: WorkflowContext, x: str) -> str:
     return await handle.result()
 
 
+@app.workflow(
+    name="compensated_parent",
+    signals=(Approval,),
+    lock_key=lambda x: x,
+    lock_mode="WAIT",
+    concurrency_key=lambda x: x,
+    concurrency_limit=2,
+)
+async def compensated_parent(ctx: WorkflowContext, x: str) -> str:
+    """Hold a reservation until both children and any required reversal finish."""
+    ctx.defer(release, x)
+    await ctx.spawn(vm("bad"))
+    await ctx.spawn(vm("ok"))
+    if x == "rollback":
+        raise ValueError
+    return "done"
+
+
 @app.workflow(name="approval", signals=(Approval,))
 async def approval(ctx: WorkflowContext, _x: str) -> str:
     """Wait for a project approval with a deadline."""
