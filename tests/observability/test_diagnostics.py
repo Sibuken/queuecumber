@@ -299,8 +299,16 @@ def test_ac603_cleanup_returns_history_count() -> None:
             (r,),
         )
         assert c.execute("select cleanup('2024-01-08',1)").fetchone() == (1,)
-        start(c)
+        permanent, expired = start(c), start(c)
+        c.execute(
+            "update request_keys set expires_at='2024-01-01' where run_id=%s",
+            (expired,),
+        )
         c.execute("select cleanup('infinity',500)")
+        assert c.execute(
+            "select run_id::text from request_keys where run_id in (%s,%s)",
+            (permanent, expired),
+        ).fetchall() == [(permanent,)]
 
 
 def test_ac603_retention() -> None:

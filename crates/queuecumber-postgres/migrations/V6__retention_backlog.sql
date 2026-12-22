@@ -33,7 +33,8 @@ begin
  select count(*),min(expiry) into logs_removed,log_due from removed;
 
  with removed as (
-  delete from request_keys where ctid in(select ctid from request_keys where expires_at<=t limit batch for update skip locked)
+  delete from request_keys where ctid in(select ctid from request_keys
+   where isfinite(expires_at) and expires_at<=t limit batch for update skip locked)
   returning expires_at
  )
  select count(*),min(expires_at) into keys_removed,key_due from removed;
