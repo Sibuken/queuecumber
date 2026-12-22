@@ -44,21 +44,23 @@ POST вернёт `202` и `status_url`. Повторяйте GET, пока в `
 Если клиент запрашивает только этикетку, API может сразу вернуть идентификатор запуска. Этот вариант использует журнал и [обработчики этикеток](../tutorial/first-workflow.md). Выполняйте пример в доверенном локальном окружении с воркером для `examples.labels:app`. Установите FastAPI и uvicorn рядом с SDK. Сохраните код в `label_api.py` в корне репозитория.
 
 ```python
+import os
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from examples.labels import app, pack
 from queuecumber import Client
+from queuecumber.settings import SecretStr
 
 
-class Settings(BaseSettings):
-    journal_url: SecretStr
+@dataclass(frozen=True)
+class Settings:
+    journal_url: SecretStr = SecretStr(os.environ["JOURNAL_URL"])
 
 
 @asynccontextmanager

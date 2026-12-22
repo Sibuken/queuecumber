@@ -44,21 +44,23 @@ Press Ctrl+C in the launcher to remove both disposable databases. Before serving
 If the endpoint only requests a label, it can return a run ID directly. This small alternative uses the journal with [the label handlers](../tutorial/first-workflow.md). Run it in a trusted local environment with a worker registered for `examples.labels:app`. Install FastAPI and uvicorn alongside the SDK. Save the code as `label_api.py` at the repository root.
 
 ```python
+import os
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from examples.labels import app, pack
 from queuecumber import Client
+from queuecumber.settings import SecretStr
 
 
-class Settings(BaseSettings):
-    journal_url: SecretStr
+@dataclass(frozen=True)
+class Settings:
+    journal_url: SecretStr = SecretStr(os.environ["JOURNAL_URL"])
 
 
 @asynccontextmanager

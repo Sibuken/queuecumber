@@ -7,8 +7,9 @@
 Установите `redis` в Python-окружение всех процессов, которые импортируют обработчики, включая мигратор и воркер. Сохраните модуль в `inventory.py`. Передайте воркеру `REDIS_URL` через настройки секретов. Для упражнения возьмите временную базу Redis.
 
 ```python
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings
+import os
+from dataclasses import dataclass
+
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError, TimeoutError
 
@@ -20,10 +21,12 @@ from queuecumber import (
     TemporaryFailure,
     WorkflowContext,
 )
+from queuecumber.settings import SecretStr
 
 
-class Settings(BaseSettings):
-    redis_url: SecretStr
+@dataclass(frozen=True)
+class Settings:
+    redis_url: SecretStr = SecretStr(os.environ["REDIS_URL"])
 
 
 app = App("cloud")

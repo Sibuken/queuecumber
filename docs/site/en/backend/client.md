@@ -25,18 +25,20 @@ Use a migrated journal and a worker running `examples.labels:app`. Save this scr
 
 ```python
 import asyncio
+import os
+from dataclasses import dataclass
 
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from examples.labels import app, pack
 from queuecumber import Client
 from queuecumber.postgres import Postgres
+from queuecumber.settings import SecretStr
 
 
-class Settings(BaseSettings):
-    journal_url: SecretStr
+@dataclass(frozen=True)
+class Settings:
+    journal_url: SecretStr = SecretStr(os.environ["JOURNAL_URL"])
 
 
 async def main() -> None:
