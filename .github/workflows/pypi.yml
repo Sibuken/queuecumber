@@ -71,6 +71,25 @@ jobs:
           path: wheelhouse/
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - name: Verify the same platform wheel with Python 3.15 dependencies
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          python tools/check_package.py --release-tag "$TAG" --platform "$PLATFORM" \
+            --wheel dist/*.whl --wheelhouse wheelhouse315
+          (cd wheelhouse315 && shasum -a 256 *.whl > SHA256SUMS)
+          cat wheelhouse315/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: offline-cp315-${{ matrix.platform }}
+          path: wheelhouse315/
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-package-${{ matrix.platform }}

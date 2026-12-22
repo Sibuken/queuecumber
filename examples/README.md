@@ -1,6 +1,6 @@
 # Queuecumber by example
 
-Start with one shipping label. Then follow an order from an HTTP request to a warehouse packing slip. Run the commands from the repository root with Python 3.14 and uv.
+Start with one shipping label. Then follow an order from an HTTP request to a warehouse packing slip. Run the commands from the repository root with Python 3.14 or 3.15 and uv.
 
 ## Run your first workflow
 

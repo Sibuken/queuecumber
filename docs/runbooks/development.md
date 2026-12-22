@@ -4,7 +4,7 @@
 
 ## Local setup for development
 
-Use Python 3.14, uv, the Rust toolchain pinned in rust-toolchain.toml and Docker Compose. Run commands from the repository root.
+Use Python 3.14 or 3.15, uv, the Rust toolchain pinned in rust-toolchain.toml and Docker Compose. Run commands from the repository root.
 
 ```sh
 uv sync --locked --extra postgres

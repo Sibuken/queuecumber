@@ -9,8 +9,19 @@ from zipfile import ZipFile, ZipInfo
 import pytest
 import yaml
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 from tools.check_package import validate_tag, validate_wheel
+
+
+@pytest.mark.parametrize("manifest", ["pyproject.toml", "examples/pyproject.toml"])
+def test_supported_python_versions(manifest: str) -> None:
+    project = tomllib.loads(Path(manifest).read_text())["project"]
+    versions = SpecifierSet(project["requires-python"])
+    assert "3.14.0" in versions
+    assert "3.15.0" in versions
+    assert "3.13.0" not in versions
+    assert "3.16.0" not in versions
 
 
 def test_release_tag() -> None:
@@ -103,9 +114,29 @@ def test_native_wheels() -> None:
         "macosx_arm64",
     }
     assert build["steps"][-1]["with"]["path"] == "dist/*.whl"
-    offline = build["steps"][-2]["with"]
-    assert offline["name"].startswith("offline-cp314-")
-    assert offline["path"] == "wheelhouse/"
+    versions = [
+        step["with"]["python-version"]
+        for step in build["steps"]
+        if step.get("uses", "").startswith("actions/setup-python@")
+    ]
+    assert versions == ["3.14", "3.15"]
+    checks = [
+        step["run"]
+        for step in build["steps"]
+        if "check_package.py" in step.get("run", "")
+    ]
+    assert len(checks) == 2
+    assert "--dist-dir dist" in checks[0]
+    assert "--wheel dist/*.whl" in checks[1]
+    offline = {
+        step["with"]["name"]: step["with"]["path"]
+        for step in build["steps"]
+        if step.get("with", {}).get("name", "").startswith("offline-")
+    }
+    assert offline == {
+        "offline-cp314-${{ matrix.platform }}": "wheelhouse/",
+        "offline-cp315-${{ matrix.platform }}": "wheelhouse315/",
+    }
 
 
 def test_dependabot_automerge_workflow() -> None:

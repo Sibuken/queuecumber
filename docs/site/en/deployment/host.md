@@ -22,6 +22,8 @@ python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.4.1'
 
 Use the `offline-cp314-manylinux_2_28_x86_64` artifact from the [Python package workflow](https://github.com/Sibuken/queuecumber/actions/workflows/pypi.yml) for an x86-64 deployment. Choose the run for your published release tag and extract the ZIP into `wheelhouse/`. GitHub retains these artifacts for 14 days. For ARM64 choose the artifact ending in `aarch64`.
 
+For a release with Python 3.15 support, use the matching `offline-cp315-*` artifact and create the environment with `python3.15`. Version 0.4.1 requires Python 3.14.
+
 You can also prepare an empty directory on a connected host with the same Python version, architecture and glibc. Download all wheels including the PostgreSQL dependencies.
 
 ```bash

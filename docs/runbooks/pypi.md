@@ -4,7 +4,7 @@ The [Python package workflow](https://github.com/Sibuken/queuecumber/actions/wor
 
 Publishing a [GitHub release](https://github.com/Sibuken/queuecumber/releases/new) triggers the workflow. Pushes to branches or tags, pull requests, saved drafts and edits to an existing release do not start a build. GitHub also sends [the published event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) for pre-releases. Only use a matching `vX.Y.Z` tag when the package is ready for PyPI.
 
-Each release build retains two artifacts per platform for 14 days. `python-package-*` contains only the Queuecumber wheel. `offline-cp314-*` also contains the wheels for the PostgreSQL extra and its dependencies, verified against `requirements-runtime.lock`, and SHA256SUMS. Only the first set can reach PyPI and GitHub Releases.
+Each release build retains three artifacts per platform for 14 days. The job builds one `py3-none` platform wheel and tests that same file on CPython 3.14 and 3.15. Only `python-package-*` reaches PyPI and GitHub Releases. Each of `offline-cp314-*` and `offline-cp315-*` contains the platform wheel, the matching dependencies for the PostgreSQL extra verified against `requirements-runtime.lock`, and SHA256SUMS.
 
 ## Owner setup
 
@@ -34,6 +34,6 @@ Run `make lint check-locks test-supply`. Use `make check-package` for an optiona
 3. Inspect the SHA and checksums in the build summary. Approve the `pypi` deployment if the environment requires review. Once all three builds pass, the publishing job uploads their wheels to PyPI.
 4. A separate job with `contents: write` attaches the same wheels to the published release. If only this step fails, choose **Re-run failed jobs** to retry attachment without publishing to PyPI again.
 
-Verify the [package page](https://pypi.org/project/queuecumber/) and a clean Python 3.14 installation. Test `from queuecumber import App, Client` in the base environment. Install `queuecumber[postgres]` for the same version and test `from queuecumber.outbox import Outbox, OutboxStart`. Activate the environment and check `queuecumber --version` and the [offline install](../site/en/deployment/host.md).
+Verify the [package page](https://pypi.org/project/queuecumber/) and clean Python 3.14 and 3.15 installations. Test `from queuecumber import App, Client` in the base environment. Install `queuecumber[postgres]` for the same version and test `from queuecumber.outbox import Outbox, OutboxStart`. Activate the environment and check `queuecumber --version` and the [offline install](../site/en/deployment/host.md).
 
 After an interrupted upload check which files reached PyPI. For OIDC failures compare owner, repository, workflow filename and environment with publisher settings. Correct a published build with a new version and release.

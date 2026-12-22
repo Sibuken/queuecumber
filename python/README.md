@@ -6,12 +6,14 @@ The platform wheel includes the Python SDK, executors, the compiled `queuecumber
 
 ## Install
 
-Use CPython 3.14 in an activated virtual environment on Linux (glibc 2.28 or newer, x86-64 or ARM64) or macOS (Apple Silicon or Intel). Keep the environment's `bin` directory first on `PATH` so the worker can launch its Python executors.
+Use CPython 3.14 or 3.15 in an activated virtual environment on Linux (glibc 2.28 or newer, x86-64 or ARM64) or macOS (Apple Silicon). Keep the environment's `bin` directory first on `PATH` so the worker can launch its Python executors.
 
 ```sh
 python -m pip install --only-binary=:all: 'queuecumber>=0.4.1'
 queuecumber --version
 ```
+
+Python 3.15 requires a release newer than 0.4.1.
 
 For the PostgreSQL client, manual start callbacks and outbox, install the PostgreSQL extra. It supports SQLAlchemy 2.0 from 2.0.44 and the 2.1 series, with asyncio and psycopg.
 
