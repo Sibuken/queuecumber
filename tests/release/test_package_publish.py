@@ -79,7 +79,7 @@ def test_native_wheels() -> None:
 
 def test_dependabot_automerge_workflow() -> None:
     data = yaml.safe_load(
-        Path(".github/workflows/dependabot-automerge.yml").read_text()
+        Path(".github/workflows/dependabot-automerge.yml").read_text(),
     )
     assert data["permissions"] == {"contents": "write", "pull-requests": "write"}
     assert data[True]["pull_request_target"]["types"] == [
@@ -91,8 +91,7 @@ def test_dependabot_automerge_workflow() -> None:
     assert "github.event.pull_request.user.login == 'dependabot[bot]'" in job["if"]
     steps = job["steps"]
     assert all(
-        not str(step.get("uses", "")).startswith("actions/checkout")
-        for step in steps
+        not str(step.get("uses", "")).startswith("actions/checkout") for step in steps
     )
     assert steps[0]["uses"].startswith("dependabot/fetch-metadata@v3")
     run = steps[-1]["run"]
