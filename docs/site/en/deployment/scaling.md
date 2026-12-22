@@ -2,6 +2,47 @@
 
 Start with the [reason for queueing](../guides/queues.md). If eligible work is waiting for slots and the oldest wait keeps growing, add capacity in the affected pool. A rate limit or a lock calls for a different response.
 
+## Plan capacity automatically
+
+Available in the source tree after 0.4.1. Once you have [installed the journal and catalog](../backend/migrations.md), use the same environment and container limits as the worker.
+
+```bash
+export QUEUECUMBER_POOLS=auto
+queuecumber worker plan
+queuecumber worker plan --json
+queuecumber worker start
+```
+
+The preview reads the configured journal without registering a worker, launching Python executors or claiming tasks. It shows which limits applied, estimated memory, the maximum slots per pool and an equivalent fixed configuration. Startup recalculates the plan because available memory can change. Copy the printed JSON into `QUEUECUMBER_POOLS` to freeze the process layout and disable automatic adjustments.
+
+For a shared machine, give each worker its own budget. Two workers reading the same limits can each allocate the whole allowance. These optional values can only lower the detected ceilings.
+
+```bash
+export QUEUECUMBER_CPU_LIMIT=4
+export QUEUECUMBER_MEMORY_LIMIT=2GiB
+export QUEUECUMBER_POOLS='{"workflow":1,"isolated":"auto","async_io":{"processes":2,"slots":1}}'
+```
+
+This example tunes only the compute pool. In a partial JSON configuration, omitted pools keep one process. A fixed count of zero reserves memory for one lazy executor. Without `auto`, the worker keeps manual capacity even if the estimate exceeds the suggested budget.
+
+### How the worker chooses a layout
+
+On Linux the supervisor checks CPU affinity, cpusets, fractional quotas and remaining memory in visible cgroup v1 or v2 ancestors. It also checks host available memory. On macOS it uses available parallelism and free plus inactive pages. A CPU cap is a planning input. Use container or OS limits to enforce resource isolation.
+
+The worker reserves 20% of available memory. It estimates 64 MiB for supervisor growth, 128 MiB per Python process including the first slot and 32 MiB for each additional async slot. With all four pools, four available CPUs and 2 GiB available, the initial plan is one workflow process, three isolated processes, four async processes with two slots each and two blocking I/O processes. The estimate is 1,472 MiB for ten Python processes and fourteen slots.
+
+The planner budgets the minimum for all registered pools first, then expands compute up to 75% of CPU capacity, async I/O up to two slots per available CPU (eight total), and blocking I/O up to two processes. The workflow pool keeps one process. It tries smaller layouts when space is tight. Unknown memory or a cgroup memory pressure signal keeps automatic pools at the minimum. If the estimated minimum exceeds a known budget, startup reports the shortfall before registration. Check imports, payload peaks and any native thread pools against real measurements.
+
+Concurrent async activities share one event loop and process resources. Give each task a separate database session. Pin one slot per process when a handler can block the loop or needs exclusive state. A batch of ten orders can start ten external requests **per slot**. Limit external requests and application connections separately. Compare the [eight-slot measurements](../guides/order-load.md) before scaling up.
+
+### What changes while running
+
+The supervisor samples its own and executor CPU time and resident memory about every five seconds. Two consecutive samples near the CPU or memory limit halve the affected automatic targets, with a floor of one. In-flight work keeps its lease. The worker waits for capacity before taking more work. Three saturated samples with headroom and a responsive journal add one slot up to the initial ceiling. After about a minute without tasks in a pool the worker keeps one active slot and drains surplus idle processes. They can start again when demand returns. Check `queuecumber_paused_slots`, `queuecumber_busy_slots` and `queuecumber_available_slots` together.
+
+The supervisor backs off at 95% of the CPU budget, at 90% of the initial memory budget in summed process RSS, when available memory drops below 10% of its initial budget or when the cgroup reaches `memory.high`. Growth requires CPU and summed RSS below 80%, at least 20% memory available and a successful scheduler scan under 100 ms. RSS can count shared pages more than once. The scan time is a local signal and does not measure the total load of PostgreSQL.
+
+Restart the worker to recalculate the ceiling after a resource change. Automatic sizing leaves the replica count and the PostgreSQL connection pool unchanged.
+
 ## Count the slots
 
 For an application with handlers in all four pools, set the following variable in the worker shell.

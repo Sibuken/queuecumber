@@ -1,3 +1,6 @@
+mod admission;
+mod resources;
+mod sizing;
 use crate::{executor::Executor, health, wire::check};
 use queuecumber_core::journal::{
     Claim, Journal, LeasePolicy, MAX_CLAIM_BATCH, Mode, Owner, Session, WorkerInfo,
@@ -27,86 +30,6 @@ fn duration(key: &str, default: u64) -> Result<Duration> {
         return Err(Error::other(key));
     }
     Ok(Duration::from_millis(ms))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(untagged)]
-enum PoolConfig {
-    Count(usize),
-    Detailed {
-        processes: usize,
-        #[serde(default = "default_slots")]
-        slots: usize,
-    },
-}
-
-fn default_slots() -> usize {
-    1
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ProcessSpec {
-    pool: String,
-    slots: usize,
-    lazy: bool,
-}
-
-fn pools(init: &Session) -> Result<Vec<ProcessSpec>> {
-    let counts: BTreeMap<String, PoolConfig> = if let Ok(raw) = env::var("QUEUECUMBER_POOLS") {
-        serde_json::from_str(&raw).map_err(|_| Error::other("QUEUECUMBER_POOLS"))?
-    } else {
-        BTreeMap::new()
-    };
-    build_pool_specs(init, counts)
-}
-
-fn build_pool_specs(
-    init: &Session,
-    mut counts: BTreeMap<String, PoolConfig>,
-) -> Result<Vec<ProcessSpec>> {
-    let defs = init
-        .catalog
-        .as_object()
-        .ok_or(Error::other("missing catalog"))?;
-    for def in defs.values() {
-        let pool = def["pool"].as_str().ok_or(Error::other("missing pool"))?;
-        counts.entry(pool.into()).or_insert(PoolConfig::Count(1));
-    }
-    let mut specs = vec![];
-    let mut total_slots = 0usize;
-    for (pool, cfg) in counts {
-        if !defs.values().any(|d| d["pool"] == pool) {
-            return Err(Error::other("invalid pool capacity"));
-        }
-        let (proc_count, slots, lazy) = match cfg {
-            PoolConfig::Count(n) => {
-                if n > 16 {
-                    return Err(Error::other("invalid pool capacity"));
-                }
-                // Preserve ADR-002 semantics: integer counts run 1 slot per process.
-                (n.max(1), 1, n == 0)
-            }
-            PoolConfig::Detailed { processes, slots } => {
-                if slots == 0 || slots > 16 || (slots > 1 && pool != "async_io") {
-                    return Err(Error::other("invalid pool capacity"));
-                }
-                let proc_count = processes.max(1);
-                if proc_count.checked_mul(slots).is_none_or(|cap| cap > 16) {
-                    return Err(Error::other("invalid pool capacity"));
-                }
-                (proc_count, slots, processes == 0)
-            }
-        };
-        total_slots += proc_count * slots;
-        specs.extend(std::iter::repeat_n(
-            ProcessSpec { pool, slots, lazy },
-            proc_count,
-        ));
-    }
-    if total_slots > 32 {
-        return Err(Error::other("slot limit"));
-    }
-    Ok(specs)
 }
 
 // Stop locally if DB confirmation cannot arrive within the last known lease.
@@ -149,15 +72,27 @@ pub(crate) enum Event {
     Available(usize, oneshot::Sender<Job>),
     Failed(usize),
     Restart,
+    Pid(usize, Option<u32>),
+    Sample(resources::Sample),
 }
 struct Slot {
     pool: String,
     offer: Option<oneshot::Sender<Job>>,
     warm: bool,
     lazy: bool,
+    allowed: bool,
+    width: usize,
+    stop: watch::Sender<bool>,
+    pid: Option<u32>,
 }
 impl Slot {
     fn available(&self) -> bool {
+        self.allowed && self.warm && self.offered()
+    }
+    fn busy(&self) -> bool {
+        self.warm && self.offer.is_none()
+    }
+    fn offered(&self) -> bool {
         self.offer.as_ref().is_some_and(|o| !o.is_closed())
     }
 }
@@ -169,6 +104,7 @@ struct Process {
     slot_indices: Vec<usize>,
     events: mpsc::Sender<Event>,
     stop: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 }
 impl Process {
     async fn supervise(mut self, init: Session, lazy: bool) -> Result<()> {
@@ -194,7 +130,14 @@ impl Process {
 
         let mut failures = VecDeque::new();
         loop {
-            if *self.stop.borrow() {
+            // A parked executor keeps its restart history. Wake only when the
+            // supervisor grants its pool capacity or the worker is draining.
+            while *self.stop.borrow_and_update() {
+                if *self.shutdown.borrow() || self.stop.changed().await.is_err() {
+                    return Ok(());
+                }
+            }
+            if *self.shutdown.borrow() {
                 return Ok(());
             }
             let result = timeout(
@@ -204,16 +147,25 @@ impl Process {
             .await;
             let error = match result {
                 Ok(Ok(mut ex)) => {
-                    match ex
+                    let first = self.slot_indices[0];
+                    self.events
+                        .send(Event::Pid(first, Some(ex.pid())))
+                        .await
+                        .map_err(Error::other)?;
+                    let served = ex
                         .serve(
                             self.db.clone(),
                             &self.slot_indices,
                             &self.events,
                             &mut self.stop,
                         )
+                        .await;
+                    self.events
+                        .send(Event::Pid(first, None))
                         .await
-                    {
-                        Ok(()) => return Ok(()),
+                        .map_err(Error::other)?;
+                    match served {
+                        Ok(()) => continue,
                         Err(e) => {
                             eprintln!(
                                 "executor failed pool={} pid={} error={e}",
@@ -241,7 +193,7 @@ impl Process {
                     .await
                     .map_err(Error::other)?;
             }
-            if *self.stop.borrow() {
+            if *self.shutdown.borrow() {
                 return Err(error);
             }
             let now = Instant::now();
@@ -268,6 +220,7 @@ impl Process {
 }
 
 struct Scheduler {
+    admission: admission::Controller,
     slots: Vec<Slot>,
     session: String,
     build: String,
@@ -276,8 +229,9 @@ struct Scheduler {
 }
 impl Scheduler {
     async fn scan(&mut self, db: &dyn Journal) -> Result<Duration> {
+        self.admission.apply(&mut self.slots);
         let mut slots = BTreeMap::new();
-        for slot in self.slots.iter().filter(|s| s.warm) {
+        for slot in self.slots.iter().filter(|s| s.warm && s.allowed) {
             *slots.entry(slot.pool.clone()).or_insert(0usize) += 1;
         }
         let worker = WorkerInfo {
@@ -337,6 +291,10 @@ impl Scheduler {
                         }
                     }
                 }
+                if count > 0 && self.admission.tracks(pool) {
+                    let full = !self.slots.iter().any(|s| s.pool == *pool && s.available());
+                    self.admission.claimed(pool, full);
+                }
                 for j in unsent {
                     db.finish(&j.owner, j.base, &json!({"not_sent":true}))
                         .await?;
@@ -353,6 +311,14 @@ impl Scheduler {
         }
         Ok(delay)
     }
+}
+
+pub async fn plan(db: Arc<dyn Journal>, json: bool) -> Result<()> {
+    let init = timeout(Duration::from_secs(10), db.init())
+        .await
+        .map_err(|_| Error::other("catalog lookup timed out"))??;
+    sizing::Plan::from_env(&init)?.print(json);
+    Ok(())
 }
 
 pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
@@ -379,7 +345,13 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
         connecting.elapsed().as_micros()
     );
 
+    let plan = sizing::Plan::from_env(&init)?;
+    if !plan.automatic.is_empty() {
+        eprintln!("worker plan {}", plan.report());
+    }
+
     let mut scheduler = Scheduler {
+        admission: admission::Controller::new(&plan),
         slots: vec![],
         session: init.session.clone(),
         build: env::var("QUEUECUMBER_BUILD").unwrap_or_else(|_| "001".into()),
@@ -405,15 +377,20 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
     let (tx, mut rx) = mpsc::channel(128);
     let (stop, _) = watch::channel(false);
     let mut tasks = JoinSet::new();
-    for (index, spec) in pools(&init)?.into_iter().enumerate() {
+    for (index, spec) in plan.specs.into_iter().enumerate() {
         let start = scheduler.slots.len();
         let slot_indices: Vec<usize> = (start..start + spec.slots).collect();
+        let (pause, paused) = watch::channel(false);
         for _ in 0..spec.slots {
             scheduler.slots.push(Slot {
                 pool: spec.pool.clone(),
                 offer: None,
                 warm: false,
                 lazy: spec.lazy,
+                width: spec.slots,
+                allowed: true,
+                stop: pause.clone(),
+                pid: None,
             });
         }
         let process = Process {
@@ -423,7 +400,8 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
             slots: spec.slots,
             slot_indices,
             events: tx.clone(),
-            stop: stop.subscribe(),
+            shutdown: stop.subscribe(),
+            stop: paused,
         };
         tasks.spawn(process.supervise(init.clone(), spec.lazy));
     }
@@ -431,6 +409,14 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
     let mut warned = false;
     let mut terminated = None;
     loop {
+        if !scheduler.stopping && scheduler.admission.due() {
+            let pids = scheduler.slots.iter().filter_map(|s| s.pid).collect();
+            let sender = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = sender.blocking_send(Event::Sample(resources::Sample::read(pids)));
+            });
+        }
+        let started = Instant::now();
         let scan = scheduler.scan(db.as_ref());
         let remaining = terminated.map_or(Duration::MAX, |t: Instant| {
             budget.saturating_sub(t.elapsed())
@@ -447,10 +433,14 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
                 Duration::from_millis(500)
             }
         };
+        let healthy_scan = connection_ok && started.elapsed() < Duration::from_millis(100);
         if scheduler.stopping {
             let start = draining.get_or_insert_with(|| {
                 println!("DRAINING {}", scheduler.session);
                 stop.send_replace(true);
+                for slot in &scheduler.slots {
+                    slot.stop.send_replace(true);
+                }
                 Instant::now()
             });
             if start.elapsed() >= warn && !warned {
@@ -481,7 +471,12 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
                 println!("ready {}", scheduler.session);
             }
             h.started |= h.ready;
-            h.available = scheduler.slots.iter().filter(|s| s.offer.is_some()).count();
+            h.available = scheduler.slots.iter().filter(|s| s.available()).count();
+            h.paused = scheduler
+                .slots
+                .iter()
+                .filter(|s| !s.allowed && (s.warm || s.lazy))
+                .count();
             h.busy = scheduler
                 .slots
                 .iter()
@@ -518,115 +513,18 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
                             scheduler.slots[i].offer = None;
                             scheduler.slots[i].warm = false;
                         }
+                        Event::Sample(sample)=>{
+                            if !scheduler.stopping{
+                                scheduler.admission.observe(sample,&mut scheduler.slots,healthy_scan);
+                            }
+                        }
+                        Event::Pid(i,pid)=>scheduler.slots[i].pid=pid,
                         Event::Restart => health.send_modify(|h| h.restarts += 1),
                     }
                 }
             },
             _ = notifications.changed() => {},
             _ = sleep(delay.min(remaining)) => {}
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_catalog() -> Session {
-        Session {
-            session: "00000000-0000-4000-8000-000000000001".into(),
-            catalog: json!({
-                "wf": {"pool": "workflow"},
-                "io": {"pool": "async_io"},
-                "iso": {"pool": "isolated"},
-                "blk": {"pool": "blocking_io"},
-            }),
-        }
-    }
-
-    #[test]
-    fn pools_preserves_integer_count_single_slot_isolation() {
-        let init = test_catalog();
-        let mut counts = BTreeMap::new();
-        counts.insert("workflow".to_string(), PoolConfig::Count(2));
-        counts.insert("async_io".to_string(), PoolConfig::Count(2));
-        counts.insert("isolated".to_string(), PoolConfig::Count(3));
-        counts.insert("blocking_io".to_string(), PoolConfig::Count(2));
-        let specs = build_pool_specs(&init, counts).unwrap();
-        for (pool, expected) in [
-            ("workflow", 2),
-            ("async_io", 2),
-            ("isolated", 3),
-            ("blocking_io", 2),
-        ] {
-            let group: Vec<_> = specs.iter().filter(|s| s.pool == pool).collect();
-            assert_eq!(group.len(), expected);
-            assert!(group.iter().all(|s| s.slots == 1 && !s.lazy));
-        }
-    }
-
-    #[test]
-    fn pools_supports_explicit_multislot_async_io() {
-        let init = test_catalog();
-        let counts: BTreeMap<String, PoolConfig> = serde_json::from_str(
-            r#"{"workflow":1,"async_io":{"processes":1,"slots":4},"isolated":1}"#,
-        )
-        .unwrap();
-        let specs = build_pool_specs(&init, counts).unwrap();
-        let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
-        assert_eq!(async_io.len(), 1);
-        assert_eq!(async_io[0].slots, 4);
-        assert!(!async_io[0].lazy);
-
-        let mut multi = BTreeMap::new();
-        multi.insert(
-            "async_io".to_string(),
-            PoolConfig::Detailed {
-                processes: 2,
-                slots: 4,
-            },
-        );
-        let specs = build_pool_specs(&init, multi).unwrap();
-        let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
-        assert_eq!(async_io.len(), 2);
-        assert!(async_io.iter().all(|s| s.slots == 4 && !s.lazy));
-    }
-
-    #[test]
-    fn pools_handles_zero_and_rejects_multislot_for_other_pools() {
-        let init = test_catalog();
-        let mut counts = BTreeMap::new();
-        counts.insert("async_io".to_string(), PoolConfig::Count(0));
-        let specs = build_pool_specs(&init, counts).unwrap();
-        let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
-        assert_eq!(async_io.len(), 1);
-        assert_eq!(async_io[0].slots, 1);
-        assert!(async_io[0].lazy);
-
-        let mut lazy_mux = BTreeMap::new();
-        lazy_mux.insert(
-            "async_io".to_string(),
-            PoolConfig::Detailed {
-                processes: 0,
-                slots: 4,
-            },
-        );
-        let specs = build_pool_specs(&init, lazy_mux).unwrap();
-        let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
-        assert_eq!(async_io.len(), 1);
-        assert_eq!(async_io[0].slots, 4);
-        assert!(async_io[0].lazy);
-
-        for pool in ["workflow", "isolated", "blocking_io"] {
-            let mut bad = BTreeMap::new();
-            bad.insert(
-                pool.to_string(),
-                PoolConfig::Detailed {
-                    processes: 1,
-                    slots: 2,
-                },
-            );
-            assert!(build_pool_specs(&init, bad).is_err());
         }
     }
 }
