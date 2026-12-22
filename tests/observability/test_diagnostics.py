@@ -185,6 +185,124 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
             p.wait(timeout=12)
 
 
+def test_ac603_coordinator_drains_keys() -> None:
+    """A second batch must run before the normal one-minute cleanup interval."""
+    tenant = str(uuid4())
+    with db() as c:
+        c.execute(
+            """
+            insert into request_keys(
+                namespace, tenant, workflow, key, request, run_id, expires_at
+            )
+            select 'cloud',%s,'cloud.prepare_snapshot.v1',i::text,'{}',
+                   gen_random_uuid(),now()-interval '1 day'
+            from generate_series(1,201) i
+            """,
+            (tenant,),
+        )
+        worker = None
+        try:
+            with c.transaction():
+                # A timeout in cleanup must not suppress the shared metrics.
+                c.execute("lock table request_keys in access exclusive mode")
+                worker = subprocess.Popen(
+                    ["queuecumber", "worker", "start"],
+                    stdout=subprocess.DEVNULL,
+                )
+                wait(
+                    lambda: c.execute(
+                        "select 1 from worker_sessions where sampled_at>=now() "
+                        "and metrics ? 'queue_depth' "
+                        "and metrics->>'cleanup_failed'='1'",
+                    ).fetchone(),
+                )
+
+            def drained() -> bool:
+                return not c.execute(
+                    "select 1 from request_keys where tenant=%s",
+                    (tenant,),
+                ).fetchone()
+
+            wait(drained)
+            metrics = urlopen("http://127.0.0.1:8080/metrics", timeout=3).read()
+            assert b"queuecumber_cleanup_keys_lag_seconds " in metrics
+        finally:
+            if worker is not None:
+                worker.terminate()
+                worker.wait(timeout=12)
+
+
+@pytest.mark.parametrize(
+    "category",
+    ["history", "logs", "keys", "receipts", "audit", "mixed"],
+)
+def test_ac603_cleanup_batch(category: str) -> None:
+    with db() as c, c.transaction(force_rollback=True):
+        for _ in range(3):
+            r = start(c)
+            if category in ("history", "mixed"):
+                c.execute(
+                    "update runs set status='SUCCEEDED',closed_at='2024-01-01' "
+                    "where run_id=%s",
+                    (r,),
+                )
+            if category in ("logs", "mixed"):
+                aid = uuid4()
+                c.execute(
+                    "insert into attempts(attempt_id,run_id,step_id,lease_until,"
+                    "attempt_deadline,token,state,ended_at) "
+                    "values(%s,%s,'',now(),now(),'{}','DONE','2024-01-05')",
+                    (aid, r),
+                )
+                c.execute("insert into log_buffers(attempt_id) values (%s)", (aid,))
+            if category in ("keys", "mixed"):
+                c.execute(
+                    "update request_keys set expires_at='2024-01-08' where run_id=%s",
+                    (r,),
+                )
+            if category in ("receipts", "mixed"):
+                c.execute(
+                    "insert into audit(decision,at,request_hashes) "
+                    "values(gen_random_uuid(),'2024-01-08'::date-90,'{}')",
+                )
+            if category in ("audit", "mixed"):
+                c.execute(
+                    "insert into audit(decision,at) "
+                    "values(gen_random_uuid(),'2024-01-08'::date-365)",
+                )
+        for count in (2, 1, 0):
+            purged, full, metrics = c.execute(
+                "select * from cleanup_batch('2024-01-09',2)",
+            ).fetchone()
+            assert purged == (count if category in ("history", "mixed") else 0)
+            assert full is (count == 2)
+            assert metrics["cleanup_batch_full"] == int(full)
+            for name in ("keys", "logs", "receipts", "audit"):
+                lag = 86400 if count and category in (name, "mixed") else 0
+                assert metrics[f"cleanup_{name}_lag_seconds"] == lag
+
+
+def test_ac603_cleanup_returns_history_count() -> None:
+    with db() as c, c.transaction(force_rollback=True):
+        r = start(c)
+        c.execute(
+            "update request_keys set expires_at='2024-01-01' where run_id=%s",
+            (r,),
+        )
+        assert c.execute("select cleanup('2024-01-01',1)").fetchone() == (0,)
+        assert not c.execute(
+            "select 1 from request_keys where run_id=%s",
+            (r,),
+        ).fetchone()
+        c.execute(
+            "update runs set status='SUCCEEDED',closed_at='2024-01-01' where run_id=%s",
+            (r,),
+        )
+        assert c.execute("select cleanup('2024-01-08',1)").fetchone() == (1,)
+        start(c)
+        c.execute("select cleanup('infinity',500)")
+
+
 def test_ac603_retention() -> None:
     with db() as c:
         parent, child, expired, failed, review = [start(c) for _ in range(5)]
