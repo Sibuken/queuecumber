@@ -92,18 +92,40 @@ def cpu_costs(
     before: dict[str, float],
     after: dict[str, float],
     count: int,
-) -> dict[str, float]:
-    """Reject partial windows and report milliseconds per completed workflow."""
-    if before.keys() != after.keys():
+) -> dict[str, float | None]:
+    """Validate process continuity and report database CPU when available."""
+    if before.keys() - {"postgres"} != after.keys() - {"postgres"}:
         msg = "Process set changed during profile"
         raise ValueError(msg)
     costs = {"postgres": 0.0, "rust": 0.0, "python": 0.0}
     for key, value in before.items():
+        if key not in after:
+            continue
         if after[key] < value:
             msg = "CPU counter decreased during profile"
             raise ValueError(msg)
         costs[key.partition("/")[0]] += (after[key] - value) * 1000 / count
-    return {k: round(v, 3) for k, v in costs.items()}
+    result: dict[str, float | None] = {k: round(v, 3) for k, v in costs.items()}
+    if "postgres" not in before or "postgres" not in after:
+        result["postgres"] = None
+    return result
+
+
+def cgroup_cpu_usec(lab: Lab, container: str) -> int | None:
+    """Read cumulative cgroup v2 CPU time, if supported by the guest."""
+    stats = lab.cmd(
+        "docker",
+        "exec",
+        container,
+        "cat",
+        "/sys/fs/cgroup/cpu.stat",
+        check=False,
+    )
+    for line in stats.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "usage_usec" and value.isdigit():
+            return int(value)
+    return None
 
 
 def cpu(lab: Lab, workers: list[str]) -> dict[str, float]:
@@ -122,10 +144,9 @@ def cpu(lab: Lab, workers: list[str]) -> dict[str, float]:
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         counters = {k: v for row in pool.map(sample, workers) for k, v in row.items()}
-    stats = lab.cmd("docker", "exec", lab.name, "cat", "/sys/fs/cgroup/cpu.stat")
-    counters["postgres"] = (
-        int(dict(line.split() for line in stats.splitlines())["usage_usec"]) / 1e6
-    )
+    postgres = cgroup_cpu_usec(lab, lab.name)
+    if postgres is not None:
+        counters["postgres"] = postgres / 1e6
     return counters
 
 

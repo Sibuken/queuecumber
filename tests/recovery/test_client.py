@@ -326,7 +326,10 @@ async def test_listen_backend_subscribe_before_read_and_fallback() -> None:
         ),
     )
     handle = await client.start(label, "BOX-20", idempotency_key="listen")
+    modes: set[str] = set()
+    handle._wait_modes = modes  # noqa: SLF001
     assert await handle.result(timeout=1) == "BOX-20"
+    assert modes == {"LISTEN"}
     assert events == ["sub:one", "read:one", "read:one", "unsub:one"]
     assert poller_entries == 0
     assert checks == [("start", label.name), ("read", "one"), ("read", "one")]
@@ -336,7 +339,74 @@ async def test_listen_backend_subscribe_before_read_and_fallback() -> None:
     states = iter([("RUNNING", None), ("SUCCEEDED", "BOX-21")])
     checks.clear()
     events.clear()
+    modes.clear()
     assert await handle.result(timeout=1) == "BOX-21"
+    assert modes == {"polling"}
     assert poller_entries == 1
     assert events == ["sub:one", "unsub:one"]
     assert checks == [("read", "one"), ("read", "one")]
+
+
+async def test_wait_modes_during_disconnect() -> None:
+    event = asyncio.Event()
+    states = iter(["RUNNING", "RUNNING", "SUCCEEDED", "SUCCEEDED"])
+
+    class BackendWithDisconnect(RecordingBackend):
+        _listen_connected = True
+
+        @asynccontextmanager
+        async def listen_run(self, _run_id: str) -> AsyncGenerator[asyncio.Event]:
+            yield event
+
+        async def result(self, key: RunKey) -> tuple:
+            self.reads.append(key)
+            self._listen_connected = len(self.reads) == 1
+            if self._listen_connected:
+                event.set()
+            return next(states), "BOX-22"
+
+    client = Client(app, "cloud", "shop", backend=BackendWithDisconnect())
+    handle = await client.start(label, "BOX-22", idempotency_key="gap")
+    modes: set[str] = set()
+    handle._wait_modes = modes  # noqa: SLF001
+    assert await handle.result(timeout=1) == "BOX-22"
+    assert modes == {"LISTEN", "polling"}
+    modes.clear()
+    assert await handle.result(timeout=1) == "BOX-22"
+    assert not modes
+
+
+@pytest.mark.parametrize(
+    ("connected", "expected"),
+    [(True, "polling"), (False, "LISTEN")],
+)
+async def test_wait_mode_uses_actual_wakeup(
+    monkeypatch: pytest.MonkeyPatch,
+    expected: str,
+    *,
+    connected: bool,
+) -> None:
+    monkeypatch.setattr("queuecumber.client._LISTEN_FALLBACK_SECONDS", 0.01)
+    event = asyncio.Event()
+
+    class Listener(RecordingBackend):
+        _listen_connected = connected
+
+        @asynccontextmanager
+        async def listen_run(self, _run_id: str) -> AsyncGenerator[asyncio.Event]:
+            yield event
+
+        async def result(self, key: RunKey) -> tuple:
+            self.reads.append(key)
+            if len(self.reads) == 1:
+                if not connected:
+                    asyncio.get_running_loop().call_soon(event.set)
+                return "RUNNING", None
+            return "SUCCEEDED", "BOX-23"
+
+    client = Client(app, "cloud", "shop", backend=Listener())
+    handle = await client.start(label, "BOX-23", idempotency_key="actual")
+    modes: set[str] = set()
+    handle._wait_modes = modes  # noqa: SLF001
+    assert await handle.result(timeout=1) == "BOX-23"
+    assert modes == {expected}

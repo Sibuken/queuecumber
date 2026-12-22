@@ -2,9 +2,11 @@
 
 """Validate CPU attribution independently of the disposable Docker lab."""
 
+from unittest.mock import Mock
+
 import pytest
 
-from bench.capacity import cpu_costs, process_cpu
+from bench.capacity import cpu, cpu_costs, process_cpu
 
 
 def test_supervisor_and_executors_exclude_health_probes() -> None:
@@ -32,3 +34,24 @@ def test_normalized_cpu_rejects_restarts() -> None:
         cpu_costs(after, before, 1000)
     with pytest.raises(ValueError, match="changed"):
         cpu_costs(before, after | {"python/w/2/9": 0.1}, 1000)
+
+
+def test_missing_database_counter_preserves_process_costs() -> None:
+    lab = Mock()
+    lab.cmd.side_effect = [
+        "usage_usec 1230000",
+        "cat: cpu.stat: No such file or directory",
+    ]
+    available = cpu(lab, [])
+    missing = cpu(lab, [])
+    assert available["postgres"] == 1.23
+    for before, after in [
+        (available, missing),
+        (missing, available),
+        (missing, missing),
+    ]:
+        assert cpu_costs(
+            before | {"rust/w/1": 1.0, "python/w/2": 0.1},
+            after | {"rust/w/1": 2.0, "python/w/2": 0.3},
+            100,
+        ) == {"postgres": None, "rust": 10, "python": 2}

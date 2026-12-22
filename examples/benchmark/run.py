@@ -25,12 +25,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-import httpx
 import psycopg
 
 from examples.benchmark.memory import (
     monitor_engine,
-    sample_engine,
     summarize_memory,
 )
 from examples.benchmark.stats import summarize
@@ -120,9 +118,12 @@ def _mount_fstype(target: Path) -> str | None:
     return best_type
 
 
-def fsync_canary(folder: Path, canary_dir: str | None) -> float:
+def fsync_canary(folder: Path, canary_dir: str | None) -> float | None:
     """Measure median 4 KiB fsync latency on the journal backing filesystem."""
     probe_dir = Path(canary_dir) if canary_dir else folder
+    # The volume may live inside Docker's VM or under a restricted host path.
+    if not probe_dir.is_dir():
+        return None
     # Walk up to the nearest writable ancestor on the same mount.
     while not os.access(probe_dir, os.W_OK):
         parent = probe_dir.parent
@@ -176,6 +177,13 @@ def load_guard(folder: Path, settings: BenchmarkSettings) -> dict[str, object]:
         else None
     )
     canary = fsync_canary(folder, settings.canary_dir)
+    if canary is None and not settings.allow_loaded:
+        msg = (
+            "Journal volume unavailable for fsync checks. Check host permissions "
+            "and whether the volume is accessible outside the Docker VM. "
+            "Use --allow-loaded for a smoke run."
+        )
+        raise RuntimeError(msg)
     pressure = pressure_io_avg60()
     checks: dict[str, object] = {
         "loadavg1_per_cpu": round(ratio, 4) if ratio is not None else None,
@@ -189,7 +197,10 @@ def load_guard(folder: Path, settings: BenchmarkSettings) -> dict[str, object]:
                 f"loadavg1_per_cpu>{_LOADAVG_LIMIT}",
                 ratio is not None and ratio > _LOADAVG_LIMIT,
             ),
-            (f"fsync_canary_ms>{_FSYNC_LIMIT_MS:g}", canary > _FSYNC_LIMIT_MS),
+            (
+                f"fsync_canary_ms>{_FSYNC_LIMIT_MS:g}",
+                canary is not None and canary > _FSYNC_LIMIT_MS,
+            ),
             (
                 f"pressure_io_avg60>{_IO_PRESSURE_LIMIT:g}",
                 pressure is not None and pressure > _IO_PRESSURE_LIMIT,
@@ -235,11 +246,7 @@ def _build_config(
         "prefect_limit": settings.prefect_limit,
         "queuecumber_pools": pools,
         "temporal_max_activities": settings.temporal_max_activities,
-        "result_poll_ms": {
-            "queuecumber_fast": 5,
-            "queuecumber_slow": 50,
-            "prefect": 50,
-        },
+        "result_poll_ms": {"prefect": 50},
         "python": platform.python_version(),
         "postgres": pg,
         "versions": versions,
@@ -286,8 +293,11 @@ def _render_report(
             for mem in memory.values()
             if isinstance(val := mem.get("api_peak_mib"), float | int)
         ),
-        default=0.0,
+        default=None,
     )
+    api_memory = f"~{api_mib:.1f} MiB" if api_mib is not None else "unavailable"
+    modes = config.get("queuecumber_wait_modes")
+    observed = ", ".join(modes) if isinstance(modes, list) and modes else "unavailable"
     for engine, stats in result.items():
         cells = [
             " / ".join(map(str, stats[key].values()))
@@ -295,7 +305,8 @@ def _render_report(
         ]
         cells.append(str(stats["throughput"]))
         cells.append(str(sustained.get(engine, {}).get("requests_per_second", "-")))
-        cells.append(str(memory.get(engine, {}).get("engine_peak_mib", "-")))
+        peak = memory.get(engine, {}).get("engine_peak_mib")
+        cells.append(str(peak) if peak is not None else "unavailable")
         lines.append(f"| {engine} | " + " | ".join(cells) + " |")
     lines += [
         "",
@@ -303,12 +314,13 @@ def _render_report(
             "prefect_warm runs the Prefect flow/task in the API process "
             "(engine overhead without subprocess cold start). prefect uses a "
             "deployment, a Process worker and a local server. Queuecumber uses "
-            "a separate pre-warmed worker and adaptive result polling (5 ms "
-            "fast / 50 ms slow). temporal uses a PostgreSQL-backed Temporal "
+            "a separate pre-warmed worker. "
+            f"Observed Queuecumber result waits: {observed}. "
+            "temporal uses a PostgreSQL-backed Temporal "
             "server and a separate worker process."
         ),
         (
-            f"Peak RAM excludes the shared FastAPI process (~{api_mib:.1f} MiB); "
+            f"Peak RAM excludes the shared FastAPI process ({api_memory}); "
             "full per-component breakdown is in benchmark.json."
         ),
         (
@@ -316,6 +328,13 @@ def _render_report(
             "See benchmark.json for versions."
         ),
     ]
+    if not config["sustained_seconds"]:
+        lines.append("Peak memory was unavailable because sustained load was disabled.")
+    if (
+        config.get("fsync_canary_ms_start") is None
+        or config.get("fsync_canary_ms_end") is None
+    ):
+        lines.append("Journal fsync checks were incomplete. Treat this as a smoke run.")
     return "\n".join(lines) + "\n"
 
 
@@ -411,6 +430,8 @@ async def measure(  # noqa: PLR0913, PLR0917 - Explicit CLI parameters.
     sustained_seconds: float = 0.0,
 ) -> None:
     """Collect latency and optional sustained-load measurements."""
+    import httpx  # noqa: PLC0415 - Optional benchmark dependency.
+
     settings = BenchmarkSettings()
     engines = _select_engines()
     guard = load_guard(folder, settings)
@@ -450,8 +471,9 @@ async def measure(  # noqa: PLR0913, PLR0917 - Explicit CLI parameters.
         trust_env=False,
         limits=httpx.Limits(max_connections=max(concurrency, len(engines))),
     ) as http:
+        wait_modes: set[str] = set()
 
-        async def request(engine: str, run_idx: int = 0) -> dict:
+        async def request(engine: str, run_idx: int = -1) -> dict:
             key = uuid4().hex
             payload = {"order_id": key, "delay_ms": delay_ms}
             started = time.time_ns()
@@ -459,6 +481,11 @@ async def measure(  # noqa: PLR0913, PLR0917 - Explicit CLI parameters.
             response = await http.post("/run/" + engine, json=payload)
             duration = (time.perf_counter_ns() - begin) / 1e6
             receipt = response.raise_for_status().json()
+            if engine == "queuecumber" and run_idx >= 0:
+                wait_modes.update(
+                    response.headers.get_list("X-Queuecumber-Wait", split_commas=True)
+                    or ["unavailable"],
+                )
             if receipt["label"] != "GROUND / " + key.upper():
                 msg = f"Incorrect result for {key}"
                 raise ValueError(msg)
@@ -512,14 +539,12 @@ async def measure(  # noqa: PLR0913, PLR0917 - Explicit CLI parameters.
                     await asyncio.sleep(2)
         else:
             for engine in engines:
-                snap = await asyncio.to_thread(
-                    sample_engine,
-                    engine,
-                    containers=containers,
-                    pids=pids,
-                )
-                memory[engine] = summarize_memory([snap])
+                memory[engine] = {
+                    **summarize_memory([]),
+                    "reason": "Sustained load disabled",
+                }
 
+    config["queuecumber_wait_modes"] = sorted(wait_modes)
     config["host_end"] = host_info()
     config["fsync_canary_ms_end"] = fsync_canary(folder, settings.canary_dir)
     result = {k: summarize(samples, elapsed[k]) for k, samples in rows.items()}
