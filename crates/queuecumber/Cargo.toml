@@ -22,7 +22,7 @@ queuecumber-postgres = { workspace = true, optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 url = "2.5.9"
 async-trait.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 subtle = "2"
 ring = "0.17"
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
