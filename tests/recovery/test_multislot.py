@@ -1,0 +1,468 @@
+# SPDX-FileCopyrightText: Queuecumber contributors
+
+"""Exercise multiplexed async_io execution in one Python executor process."""
+
+import asyncio
+import importlib
+import json
+import os
+import socket
+import subprocess
+import sys
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+import pytest
+
+from queuecumber._runtime import executor as executor_mod
+from queuecumber._runtime import executor_pb2 as pb
+from queuecumber._runtime.executor import _ActiveTask, _Channel
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from queuecumber import App
+
+_APP_SOURCE = """
+import asyncio
+import os
+
+from queuecumber import ActivityContext, App
+
+app = App("multislot")
+_barrier = asyncio.Barrier(3)
+app.rate_policy("api", rate=10.0, burst=10)
+
+
+@app.activity(name="io.concurrent.v1", pool="async_io")
+async def concurrent(ctx: ActivityContext[None], value: str) -> str:
+    await _barrier.wait()
+    await ctx.heartbeat()
+    await asyncio.sleep(0.05)
+    return f"{os.getpid()}:{value}"
+
+
+@app.activity(name="io.cancellable.v1", pool="async_io")
+async def cancellable(ctx: ActivityContext[None], value: str) -> str:
+    if value == "wait-cancel":
+        while not ctx.cancel_requested:
+            await asyncio.sleep(0.01)
+        return "cancelled"
+    await asyncio.sleep(0.15)
+    return "sibling-ok"
+
+
+@app.activity(name="io.heartbeat.v1", pool="async_io", heartbeat_timeout=0.15)
+async def stuck_heartbeat(value: str) -> str:
+    if value == "hang":
+        await asyncio.sleep(10)
+    await asyncio.sleep(0.25)
+    return "healthy"
+"""
+
+
+def _frame(env: pb.Envelope) -> bytes:
+    raw = env.SerializeToString()
+    return len(raw).to_bytes(4, "big") + raw
+
+
+async def _recv(reader: asyncio.StreamReader) -> pb.Envelope:
+    size = int.from_bytes(await reader.readexactly(4), "big")
+    return pb.Envelope.FromString(await reader.readexactly(size))
+
+
+def _env(session: str, executor_id: str, corr: str, **body: object) -> pb.Envelope:
+    return pb.Envelope(
+        protocol_major=2,
+        worker_session_id=session,
+        executor_id=executor_id,
+        correlation_id=corr,
+        **body,
+    )
+
+
+def _activity_env(
+    peer: tuple[str, str],
+    app: App,
+    handler_name: str,
+    value: str,
+    *,
+    heartbeat_timeout_ms: int = 0,
+) -> tuple[str, pb.Token, pb.Envelope]:
+    session, executor_id = peer
+    attempt = str(uuid4())
+    token = pb.Token(
+        namespace="cloud",
+        tenant_id="t1",
+        run_id=str(uuid4()),
+        command_id=str(uuid4()),
+        attempt_id=attempt,
+        epoch=1,
+        step_id="s1",
+    )
+    handler = app.handlers[handler_name]
+    task = pb.Task(
+        token=token,
+        handler=handler_name,
+        input=pb.Payload(
+            codec="json",
+            schema_id=handler.definition["input"],
+            inline_data=json.dumps(value).encode(),
+        ),
+        registration_id=handler.registration,
+    )
+    env = _env(
+        session,
+        executor_id,
+        attempt,
+        activity_task=pb.ActivityTask(
+            task=task,
+            effect_id=str(uuid4()),
+            attempt_number=1,
+            heartbeat_timeout_ms=heartbeat_timeout_ms,
+        ),
+    )
+    return attempt, token, env
+
+
+async def _handshake(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    peer: tuple[str, str],
+    slots: int,
+) -> None:
+    session, executor_id = peer
+    hello = await _recv(reader)
+    assert hello.register_executor.pool == "async_io"
+    assert hello.register_executor.slots == slots
+    writer.write(
+        _frame(
+            _env(
+                session,
+                executor_id,
+                hello.correlation_id,
+                registered=pb.Registered(
+                    max_frame_bytes=executor_mod.MAX,
+                    heartbeat_interval_ms=40,
+                ),
+            ),
+        ),
+    )
+    await writer.drain()
+    ready = await _recv(reader)
+    assert ready.ready.slots == slots
+
+
+async def _collect_completions(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    peer: tuple[str, str],
+    count: int,
+) -> tuple[dict[str, pb.ActivityCompletion], list[pb.Heartbeat]]:
+    session, executor_id = peer
+    outcomes: dict[str, pb.ActivityCompletion] = {}
+    heartbeats: list[pb.Heartbeat] = []
+    while len(outcomes) < count:
+        msg = await asyncio.wait_for(_recv(reader), 5)
+        if msg.HasField("heartbeat"):
+            heartbeats.append(msg.heartbeat)
+            continue
+        assert msg.HasField("activity_completion")
+        outcomes[msg.correlation_id] = msg.activity_completion
+        writer.write(
+            _frame(
+                _env(
+                    session,
+                    executor_id,
+                    msg.correlation_id,
+                    completion_ack=pb.CompletionAck(
+                        token=msg.activity_completion.token,
+                        status=1,
+                        revision=2,
+                    ),
+                ),
+            ),
+        )
+        await writer.drain()
+    return outcomes, heartbeats
+
+
+async def _drain_and_wait(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    peer: tuple[str, str],
+    proc: subprocess.Popen,
+) -> None:
+    session, executor_id = peer
+    drain_corr = str(uuid4())
+    writer.write(_frame(_env(session, executor_id, drain_corr, drain=pb.Drain())))
+    await writer.drain()
+    drained = await asyncio.wait_for(_recv(reader), 5)
+    while drained.HasField("heartbeat"):
+        drained = await asyncio.wait_for(_recv(reader), 5)
+    assert drained.correlation_id == drain_corr
+    assert drained.HasField("drained")
+    assert proc.wait(timeout=5) == 0
+
+
+def _spawn_app(
+    tmp_path: Path,
+    slots: int,
+) -> tuple[socket.socket, subprocess.Popen, tuple[str, str]]:
+    app_file = tmp_path / "multislot_fixture.py"
+    if not app_file.exists():
+        app_file.write_text(_APP_SOURCE)
+    session = str(uuid4())
+    executor_id = str(uuid4())
+    parent_sock, child_sock = socket.socketpair()
+    env = dict(
+        os.environ,
+        PYTHONPATH=f"{tmp_path}:python:.",
+        QUEUECUMBER_APP="multislot_fixture:app",
+        QUEUECUMBER_BUILD="test-build",
+    )
+    proc = subprocess.Popen(  # noqa: S603 - Launches Python executor under test.
+        [
+            sys.executable,
+            "-m",
+            "queuecumber._runtime.executor",
+            "async_io",
+            session,
+            executor_id,
+            str(slots),
+        ],
+        stdin=child_sock,
+        env=env,
+    )
+    child_sock.close()
+    return parent_sock, proc, (session, executor_id)
+
+
+def _load_fixture(tmp_path: Path) -> App:
+    app_file = tmp_path / "multislot_fixture.py"
+    if not app_file.exists():
+        app_file.write_text(_APP_SOURCE)
+    if str(tmp_path) not in sys.path:
+        sys.path.insert(0, str(tmp_path))
+    return importlib.import_module("multislot_fixture").app
+
+
+async def test_multislot_concurrent_execution_same_pid_and_drain(
+    tmp_path: Path,
+) -> None:
+    app = _load_fixture(tmp_path)
+    parent_sock, proc, peer = _spawn_app(tmp_path, slots=3)
+    try:
+        reader, writer = await asyncio.open_unix_connection(sock=parent_sock)
+        await _handshake(reader, writer, peer, slots=3)
+
+        # A Barrier(3) inside the activity proves all 3 overlap in ONE process.
+        tasks = [
+            _activity_env(peer, app, "io.concurrent.v1", f"job-{i}") for i in range(3)
+        ]
+        for _, _, env in tasks:
+            writer.write(_frame(env))
+        await writer.drain()
+
+        # Issue Drain while all 3 tasks are active.
+        session, executor_id = peer
+        drain_corr = str(uuid4())
+        writer.write(_frame(_env(session, executor_id, drain_corr, drain=pb.Drain())))
+        await writer.drain()
+
+        outcomes, heartbeats = await _collect_completions(reader, writer, peer, 3)
+        drained = await asyncio.wait_for(_recv(reader), 5)
+        while drained.HasField("heartbeat"):
+            drained = await asyncio.wait_for(_recv(reader), 5)
+        assert drained.correlation_id == drain_corr
+        assert drained.HasField("drained")
+        assert proc.wait(timeout=5) == 0
+
+        results = {
+            cid: json.loads(comp.success.inline_data) for cid, comp in outcomes.items()
+        }
+        assert {v.split(":")[0] for v in results.values()} == {str(proc.pid)}
+        assert {v.split(":")[1] for v in results.values()} == {
+            "job-0",
+            "job-1",
+            "job-2",
+        }
+        assert any(len(hb.active) == 3 and hb.free_slots == 0 for hb in heartbeats)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+async def test_multislot_per_task_cancellation_and_heartbeat_timeout(
+    tmp_path: Path,
+) -> None:
+    app = _load_fixture(tmp_path)
+    parent_sock, proc, peer = _spawn_app(tmp_path, slots=2)
+    try:
+        reader, writer = await asyncio.open_unix_connection(sock=parent_sock)
+        await _handshake(reader, writer, peer, slots=2)
+        session, executor_id = peer
+
+        # 1. Explicit per-task Cancellation does not disrupt sibling.
+        a_cancel, t_cancel, env_cancel = _activity_env(
+            peer,
+            app,
+            "io.cancellable.v1",
+            "wait-cancel",
+        )
+        a_sib, _, env_sib = _activity_env(peer, app, "io.cancellable.v1", "run")
+        writer.write(_frame(env_cancel) + _frame(env_sib))
+        await writer.drain()
+        await asyncio.sleep(0.05)
+        writer.write(
+            _frame(
+                _env(
+                    session,
+                    executor_id,
+                    a_cancel,
+                    cancellation=pb.Cancellation(token=t_cancel, reason="CANCELLED"),
+                ),
+            ),
+        )
+        await writer.drain()
+        outcomes, _ = await _collect_completions(reader, writer, peer, 2)
+        assert json.loads(outcomes[a_cancel].success.inline_data) == "cancelled"
+        assert json.loads(outcomes[a_sib].success.inline_data) == "sibling-ok"
+
+        # 2. Per-task heartbeat_timeout_ms cancels stuck task without killing sibling.
+        a_hang, _, env_hang = _activity_env(
+            peer,
+            app,
+            "io.heartbeat.v1",
+            "hang",
+            heartbeat_timeout_ms=150,
+        )
+        a_ok, _, env_ok = _activity_env(
+            peer,
+            app,
+            "io.heartbeat.v1",
+            "ok",
+            heartbeat_timeout_ms=0,
+        )
+        writer.write(_frame(env_hang) + _frame(env_ok))
+        await writer.drain()
+        hb_outcomes, _ = await _collect_completions(reader, writer, peer, 2)
+        assert hb_outcomes[a_hang].HasField("unknown")
+        assert hb_outcomes[a_hang].unknown.code == "HEARTBEAT_TIMEOUT"
+        assert json.loads(hb_outcomes[a_ok].success.inline_data) == "healthy"
+        assert proc.poll() is None
+
+        await _drain_and_wait(reader, writer, peer, proc)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+async def test_grace_period_escalation_calls_os_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exited: list[int] = []
+
+    def fake_exit(code: int) -> None:
+        exited.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(executor_mod.os, "_exit", fake_exit)
+    reader = asyncio.StreamReader()
+
+    class DummyWriter:
+        def write(self, data: bytes) -> None:
+            pass
+
+        async def drain(self) -> None:
+            pass
+
+    channel = _Channel(
+        "session",
+        "executor",
+        reader,
+        DummyWriter(),  # type: ignore[arg-type]
+        slots=2,
+        _grace_s=0.05,
+    )
+
+    async def ignore_cancel() -> None:
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            await asyncio.sleep(10)
+
+    token = pb.Token(attempt_id="stuck")
+    task = asyncio.create_task(ignore_cancel())
+    entry = _ActiveTask(
+        corr="stuck",
+        token=token,
+        progress=asyncio.Event(),
+        cancel=asyncio.Event(),
+        heartbeat_timeout_s=0.05,
+        last_progress=0.0,
+        ack_future=asyncio.get_running_loop().create_future(),
+        task=task,
+    )
+    channel._active["stuck"] = entry  # noqa: SLF001
+    channel._has_active.set()  # noqa: SLF001
+    with pytest.raises(SystemExit) as exc_info:
+        await asyncio.wait_for(channel._heartbeat_loop(0.02), timeout=2)  # noqa: SLF001
+    assert exc_info.value.code == 70
+    assert exited == [70]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_single_slot_heartbeat_timeout_exits_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exited: list[int] = []
+
+    def fake_exit(code: int) -> None:
+        exited.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(executor_mod.os, "_exit", fake_exit)
+    reader = asyncio.StreamReader()
+
+    class DummyWriter:
+        def write(self, data: bytes) -> None:
+            pass
+
+        async def drain(self) -> None:
+            pass
+
+    channel = _Channel(
+        "session",
+        "executor",
+        reader,
+        DummyWriter(),  # type: ignore[arg-type]
+        slots=1,
+        _grace_s=10.0,
+    )
+    task = asyncio.create_task(asyncio.sleep(10))
+    entry = _ActiveTask(
+        corr="silent",
+        token=pb.Token(attempt_id="silent"),
+        progress=asyncio.Event(),
+        cancel=asyncio.Event(),
+        heartbeat_timeout_s=0.05,
+        last_progress=0.0,
+        ack_future=asyncio.get_running_loop().create_future(),
+        task=task,
+    )
+    channel._active["silent"] = entry  # noqa: SLF001
+    channel._has_active.set()  # noqa: SLF001
+    with pytest.raises(SystemExit) as exc_info:
+        await asyncio.wait_for(channel._heartbeat_loop(0.02), timeout=1)  # noqa: SLF001
+    assert exc_info.value.code == 70
+    assert exited == [70]
+    assert entry.cancel_deadline is None
+    assert not entry.timed_out
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

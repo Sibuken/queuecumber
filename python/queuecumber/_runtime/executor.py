@@ -9,7 +9,8 @@ import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, TypedDict, Unpack
 from uuid import uuid4
@@ -23,7 +24,6 @@ from queuecumber import (
     diagnostics,
     encode,
 )
-from queuecumber.settings import application_settings
 from queuecumber.workflow import Replay
 
 from . import executor_pb2 as p
@@ -36,6 +36,16 @@ if TYPE_CHECKING:
 
 MAJOR = 2
 MAX = 8 << 20
+_DEFAULT_HEARTBEAT_S = 0.25
+_MIN_HEARTBEAT_S = 0.01
+_CANCEL_GRACE_MIN_S = 0.5
+_CANCEL_GRACE_MAX_S = 2.0
+
+
+def _set_event() -> asyncio.Event:
+    event = asyncio.Event()
+    event.set()
+    return event
 
 
 class ExecutorMessage(TypedDict, total=False):
@@ -202,12 +212,40 @@ type _Permits = dict[str, asyncio.Future[p.PermitReply]]
 
 
 @dataclass
+class _ActiveTask:
+    corr: str
+    token: p.Token
+    progress: asyncio.Event
+    cancel: asyncio.Event
+    heartbeat_timeout_s: float
+    last_progress: float
+    ack_future: asyncio.Future[p.Envelope]
+    task: asyncio.Task[ExecutorMessage] | None = None
+    timed_out: bool = False
+    cancel_deadline: float | None = None
+
+
+@dataclass
 class _Channel:
     session: str
     executor: str
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
+    slots: int = 1
     sequence: int = 0
+    _write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _active: dict[str, _ActiveTask] = field(default_factory=dict)
+    _workers: set[asyncio.Task[None]] = field(default_factory=set)
+    _pending_permits: _Permits = field(default_factory=dict)
+    _permit_tokens: dict[str, p.Token] = field(default_factory=dict)
+    _has_active: asyncio.Event = field(default_factory=asyncio.Event)
+    _all_idle: asyncio.Event = field(default_factory=_set_event)
+    _closing: bool = False
+    _drain_corr: str | None = None
+    _drain_event: asyncio.Event = field(default_factory=asyncio.Event)
+    _fatal: BaseException | None = None
+    _fatal_event: asyncio.Event = field(default_factory=asyncio.Event)
+    _grace_s: float | None = None
 
     async def send(self, corr: str, **body: Unpack[ExecutorMessage]) -> None:
         b = p.Envelope(
@@ -220,8 +258,9 @@ class _Channel:
         if not 0 < len(b) <= MAX:
             error_message = "size"
             raise ValueError(error_message)
-        self.writer.write(len(b).to_bytes(4, "big") + b)
-        await self.writer.drain()
+        async with self._write_lock:
+            self.writer.write(len(b).to_bytes(4, "big") + b)
+            await self.writer.drain()
 
     async def receive(
         self,
@@ -241,36 +280,76 @@ class _Channel:
             raise ValueError(error_message)
         return msg
 
-    async def monitor(
-        self,
-        msg: p.Envelope,
-        token: p.Token,
-        progress: asyncio.Event,
-        running: asyncio.Task,
-    ) -> None:
-        last = time.monotonic()
-        budget = msg.activity_task.heartbeat_timeout_ms / 1000
-        while not running.done():
-            done, _ = await asyncio.wait(
-                [running],
-                timeout=min(0.25, budget / 3) if budget else 0.25,
+    def _fail(self, error: BaseException) -> None:
+        if self._fatal is None:
+            self._fatal = error
+            self._fatal_event.set()
+            for entry in self._active.values():
+                if not entry.ack_future.done():
+                    entry.ack_future.set_exception(error)
+
+    def _heartbeat_delay(self, interval_s: float) -> float:
+        delay = interval_s
+        for entry in self._active.values():
+            if (
+                entry.task is not None
+                and not entry.task.done()
+                and entry.heartbeat_timeout_s > 0
+            ):
+                delay = min(delay, entry.heartbeat_timeout_s / 3)
+        return max(_MIN_HEARTBEAT_S, delay)
+
+    def _cancel_grace(self, timeout_s: float) -> float:
+        if self._grace_s is not None:
+            return self._grace_s
+        return max(_CANCEL_GRACE_MIN_S, min(_CANCEL_GRACE_MAX_S, timeout_s))
+
+    async def _heartbeat_loop(self, interval_s: float) -> None:
+        while True:
+            await self._has_active.wait()
+            delay = self._heartbeat_delay(interval_s)
+            await asyncio.sleep(delay)
+            if not self._active:
+                continue
+            now = time.monotonic()
+            reported: list[p.Token] = []
+            active_tokens: list[p.Token] = []
+            for entry in list(self._active.values()):
+                active_tokens.append(entry.token)
+                running = entry.task is not None and not entry.task.done()
+                if entry.progress.is_set():
+                    entry.progress.clear()
+                    entry.last_progress = now
+                    reported.append(entry.token)
+                elif (
+                    running
+                    and entry.heartbeat_timeout_s > 0
+                    and now - entry.last_progress >= entry.heartbeat_timeout_s
+                ):
+                    # Preserve single-slot crash semantics (attempt marked LOST).
+                    if self.slots == 1:
+                        os._exit(70)
+                    if entry.cancel_deadline is None:
+                        entry.timed_out = True
+                        entry.cancel.set()
+                        if entry.task is not None:
+                            entry.task.cancel()
+                        entry.cancel_deadline = now + self._cancel_grace(
+                            entry.heartbeat_timeout_s,
+                        )
+                    elif now >= entry.cancel_deadline:
+                        os._exit(70)
+            self.sequence += 1
+            corr = next(iter(self._active)) if len(self._active) == 1 else self.executor
+            await self.send(
+                corr,
+                heartbeat=p.Heartbeat(
+                    sequence=self.sequence,
+                    free_slots=max(0, self.slots - len(active_tokens)),
+                    active=active_tokens,
+                    reported_by_handler=reported,
+                ),
             )
-            if not done:
-                reported = progress.is_set()
-                if reported:
-                    progress.clear()
-                    last = time.monotonic()
-                if budget and time.monotonic() - last >= budget:
-                    os._exit(70)
-                self.sequence += 1
-                await self.send(
-                    msg.correlation_id,
-                    heartbeat=p.Heartbeat(
-                        sequence=self.sequence,
-                        active=[token],
-                        reported_by_handler=[token] if reported else [],
-                    ),
-                )
 
     async def permit(
         self,
@@ -287,6 +366,7 @@ class _Channel:
             asyncio.get_running_loop().create_future()
         )
         pending[cid] = future
+        self._permit_tokens[cid] = token
         try:
             await self.send(
                 cid,
@@ -301,6 +381,19 @@ class _Channel:
             error_message = "rate limit"
             raise TimeoutError(error_message)
 
+    def _handle_permit_reply(self, message: p.Envelope, pending: _Permits) -> None:
+        cid = message.correlation_id
+        expected = self._permit_tokens.pop(cid, None)
+        if expected is not None and message.permit_reply.token != expected:
+            error_message = "invalid permit"
+            raise ValueError(error_message)
+        future = pending.pop(cid, None)
+        if future is None:
+            error_message = "invalid permit"
+            raise ValueError(error_message)
+        if not future.cancelled():
+            future.set_result(message.permit_reply)
+
     async def acknowledgment(
         self,
         pending: _Permits,
@@ -314,6 +407,7 @@ class _Channel:
                 if message.permit_reply.token != token:
                     error_message = "invalid permit"
                     raise ValueError(error_message)
+                self._permit_tokens.pop(message.correlation_id, None)
                 future = pending.pop(message.correlation_id)
                 if not future.cancelled():
                     future.set_result(message.permit_reply)
@@ -328,42 +422,72 @@ class _Channel:
                 raise ValueError(error_message)
             flag.set()
 
-    async def process(self, pool: str, msg: p.Envelope, resources: object) -> None:
-        field = "workflow_activation" if pool == "workflow" else "activity_task"
-        if not msg.HasField(field):
+    def _spawn_task(self, pool: str, msg: p.Envelope, resources: object) -> None:
+        if self._closing:
+            error_message = "draining"
+            raise ValueError(error_message)
+        field_name = "workflow_activation" if pool == "workflow" else "activity_task"
+        if not msg.HasField(field_name):
             error_message = "pool"
             raise ValueError(error_message)
-        task = getattr(msg, field).task
+        request = getattr(msg, field_name)
+        task = request.task
         if get_app().handlers[task.handler].definition["pool"] != pool:
             error_message = "wrong pool"
             raise ValueError(error_message)
-        progress = asyncio.Event()
-        cancel = asyncio.Event()
-        pending: _Permits = {}
-
-        incoming = asyncio.create_task(
-            self.acknowledgment(pending, msg, task.token, cancel),
-        )
+        corr = msg.correlation_id
+        if corr in self._active:
+            error_message = "duplicate task"
+            raise ValueError(error_message)
+        if len(self._active) >= self.slots:
+            error_message = "slot limit"
+            raise ValueError(error_message)
+        token = p.Token()
+        token.CopyFrom(task.token)
         loop = asyncio.get_running_loop()
+        budget_s = (
+            request.heartbeat_timeout_ms / 1000
+            if field_name == "activity_task"
+            else 0.0
+        )
+        entry = _ActiveTask(
+            corr=corr,
+            token=token,
+            progress=asyncio.Event(),
+            cancel=asyncio.Event(),
+            heartbeat_timeout_s=budget_s,
+            last_progress=time.monotonic(),
+            ack_future=loop.create_future(),
+        )
+        self._active[corr] = entry
+        self._all_idle.clear()
+        self._has_active.set()
 
         def report_progress() -> None:
-            loop.call_soon_threadsafe(progress.set)
+            loop.call_soon_threadsafe(entry.progress.set)
 
-        running = asyncio.create_task(
+        entry.task = asyncio.create_task(
             execute(
                 msg,
                 resources,
                 report_progress,
-                cancel,
-                partial(self.permit, pending, task.token),
+                entry.cancel,
+                partial(self.permit, self._pending_permits, entry.token),
             ),
         )
-        await self.monitor(msg, task.token, progress, running)
-        result = running.result()
+        worker = asyncio.create_task(self._run_task(entry))
+        self._workers.add(worker)
+        worker.add_done_callback(self._workers.discard)
+
+    async def _send_and_ack(
+        self,
+        entry: _ActiveTask,
+        result: ExecutorMessage,
+    ) -> None:
         for _ in range(3):
-            await self.send(msg.correlation_id, **result)
+            await self.send(entry.corr, **result)
             try:
-                ack = await asyncio.wait_for(asyncio.shield(incoming), 10)
+                ack = await asyncio.wait_for(asyncio.shield(entry.ack_future), 10)
                 break
             except TimeoutError:
                 continue
@@ -371,20 +495,161 @@ class _Channel:
             error_message = "ack"
             raise TimeoutError(error_message)
         if (
-            ack.correlation_id != msg.correlation_id
+            ack.correlation_id != entry.corr
             or not ack.completion_ack.status
-            or ack.completion_ack.token != getattr(msg, field).task.token
+            or ack.completion_ack.token != entry.token
         ):
             error_message = "ack"
             raise ValueError(error_message)
 
+    def _release_active(self, corr: str) -> _ActiveTask | None:
+        entry = self._active.pop(corr, None)
+        if entry is not None and not self._active:
+            self._has_active.clear()
+            self._all_idle.set()
+        return entry
 
-async def main(pool: str, session: str, executor: str) -> None:
+    async def _run_task(self, entry: _ActiveTask) -> None:
+        try:
+            assert entry.task is not None  # noqa: S101 - Set immediately before launch.
+            try:
+                result = await entry.task
+            except asyncio.CancelledError:
+                if not entry.timed_out:
+                    raise
+                result: ExecutorMessage = {
+                    "activity_completion": p.ActivityCompletion(
+                        token=entry.token,
+                        unknown=p.Failure(code="HEARTBEAT_TIMEOUT"),
+                    ),
+                }
+            await self._send_and_ack(entry, result)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as error:  # noqa: BLE001 - Propagate fatal IPC errors.
+            self._fail(error)
+        finally:
+            self._release_active(entry.corr)
+
+    def _handle_completion_ack(self, msg: p.Envelope) -> None:
+        entry = self._active.get(msg.correlation_id)
+        if (
+            entry is None
+            or not msg.completion_ack.status
+            or msg.completion_ack.token != entry.token
+        ):
+            error_message = "ack"
+            raise ValueError(error_message)
+        # Release the slot synchronously before reading the next frame
+        # so an immediately re-dispatched task never races with cleanup.
+        self._release_active(msg.correlation_id)
+        if not entry.ack_future.done():
+            entry.ack_future.set_result(msg)
+
+    async def _reader_loop(self, pool: str, resources: object) -> None:
+        while True:
+            msg = await self.receive()
+            if msg.HasField("permit_reply"):
+                self._handle_permit_reply(msg, self._pending_permits)
+            elif msg.HasField("cancellation"):
+                entry = self._active.get(msg.correlation_id)
+                if entry is None or msg.cancellation.token != entry.token:
+                    error_message = "invalid cancellation"
+                    raise ValueError(error_message)
+                entry.cancel.set()
+            elif msg.HasField("completion_ack"):
+                self._handle_completion_ack(msg)
+            elif msg.HasField("drain"):
+                self._closing = True
+                self._drain_corr = msg.correlation_id
+                self._drain_event.set()
+            elif msg.HasField("workflow_activation") or msg.HasField("activity_task"):
+                self._spawn_task(pool, msg, resources)
+            else:
+                error_message = "unexpected message"
+                raise ValueError(error_message)
+
+    async def _wait_until_fatal_or(self, event: asyncio.Event) -> None:
+        target = asyncio.create_task(event.wait())
+        fatal = asyncio.create_task(self._fatal_event.wait())
+        _, pending = await asyncio.wait(
+            [target, fatal],
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        if self._fatal is not None:
+            raise self._fatal
+
+    async def _stop_tasks(self, *tasks: asyncio.Task[None]) -> None:
+        for task in tasks:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        for worker in list(self._workers):
+            if self._fatal is not None:
+                worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+        for entry in list(self._active.values()):
+            if entry.task is not None and not entry.task.done():
+                entry.task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await entry.task
+
+    async def serve(
+        self,
+        pool: str,
+        resources: object,
+        interval_s: float = _DEFAULT_HEARTBEAT_S,
+    ) -> str:
+        """Process multiplexed tasks until drained or a fatal error occurs."""
+
+        async def run_reader() -> None:
+            try:
+                await self._reader_loop(pool, resources)
+            except asyncio.IncompleteReadError as error:
+                if not (self._closing and self._all_idle.is_set()):
+                    self._fail(error)
+            except BaseException as error:  # noqa: BLE001
+                self._fail(error)
+
+        async def run_heartbeat() -> None:
+            try:
+                await self._heartbeat_loop(interval_s)
+            except asyncio.CancelledError:
+                raise
+            except BaseException as error:  # noqa: BLE001
+                self._fail(error)
+
+        reader_task = asyncio.create_task(run_reader())
+        heartbeat_task = asyncio.create_task(run_heartbeat())
+        try:
+            await self._wait_until_fatal_or(self._drain_event)
+            await self._wait_until_fatal_or(self._all_idle)
+            assert self._drain_corr is not None  # noqa: S101 - Set with _drain_event.
+            return self._drain_corr
+        finally:
+            await self._stop_tasks(heartbeat_task, reader_task)
+
+
+async def main(
+    pool: str,
+    session: str,
+    executor: str,
+    slots: str = "1",
+) -> None:
     """Register the executor and process tasks until the worker drains it."""
+    slot_count = int(slots)
+    if slot_count < 1 or (pool != "async_io" and slot_count != 1):
+        msg = "slots"
+        raise ValueError(msg)
     diagnostics.start()
     reader, writer = await asyncio.open_unix_connection(sock=socket.socket(fileno=0))
 
-    channel = _Channel(session, executor, reader, writer)
+    channel = _Channel(session, executor, reader, writer, slots=slot_count)
     correlation = str(uuid4())
     handlers = [
         p.Definition(
@@ -403,29 +668,30 @@ async def main(pool: str, session: str, executor: str) -> None:
     await channel.send(
         correlation,
         register_executor=p.RegisterExecutor(
-            build_id=application_settings().build,
+            build_id=os.environ.get("QUEUECUMBER_BUILD", "001"),
             pool=pool,
             handlers=handlers,
-            slots=1,
+            slots=slot_count,
         ),
     )
     reg = await channel.receive()
     if reg.correlation_id != correlation or reg.registered.max_frame_bytes != MAX:
         msg = "handshake"
         raise ValueError(msg)
+    interval_s = (
+        reg.registered.heartbeat_interval_ms / 1000
+        if reg.registered.heartbeat_interval_ms
+        else _DEFAULT_HEARTBEAT_S
+    )
     if pool in ("blocking_io", "isolated"):
         asyncio.get_running_loop().set_default_executor(
             ThreadPoolExecutor(max_workers=1),
         )
 
     async with get_app().resources(pool) as resources:
-        await channel.send(correlation, ready=p.Ready(slots=1))
-        while True:
-            msg = await channel.receive()
-            if msg.HasField("drain"):
-                break
-            await channel.process(pool, msg, resources)
-    await channel.send(msg.correlation_id, drained=p.Drained())
+        await channel.send(correlation, ready=p.Ready(slots=slot_count))
+        drain_corr = await channel.serve(pool, resources, interval_s)
+    await channel.send(drain_corr, drained=p.Drained())
     writer.close()
     await writer.wait_closed()
 

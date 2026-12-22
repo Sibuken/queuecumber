@@ -24,7 +24,6 @@ from typing import (
 
 from .activity import ActivityError, InputT, T, WorkflowFailed
 from .codec import encode, schema_id, typed
-from .settings import application_settings
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator, Iterator
@@ -302,6 +301,8 @@ class WorkflowContext:
                 + "/"
                 + hashlib.sha256(encode(x)).hexdigest()[:12]
             )
+
+        from .settings import application_settings  # noqa: PLC0415
 
         self.decision = {
             "divergence": {

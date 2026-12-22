@@ -1,6 +1,6 @@
 use crate::{executor::Executor, health, wire::check};
 use queuecumber_core::journal::{
-    Claim, FinishStatus, Journal, LeasePolicy, MAX_CLAIM_BATCH, Mode, Owner, Session, WorkerInfo,
+    Claim, Journal, LeasePolicy, MAX_CLAIM_BATCH, Mode, Owner, Session, WorkerInfo,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -29,51 +29,105 @@ fn duration(key: &str, default: u64) -> Result<Duration> {
     Ok(Duration::from_millis(ms))
 }
 
-fn pools(init: &Session) -> Result<Vec<(String, bool)>> {
-    let mut counts: BTreeMap<String, usize> = if let Ok(raw) = env::var("QUEUECUMBER_POOLS") {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(untagged)]
+enum PoolConfig {
+    Count(usize),
+    Detailed {
+        processes: usize,
+        #[serde(default = "default_slots")]
+        slots: usize,
+    },
+}
+
+fn default_slots() -> usize {
+    1
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProcessSpec {
+    pool: String,
+    slots: usize,
+    lazy: bool,
+}
+
+fn pools(init: &Session) -> Result<Vec<ProcessSpec>> {
+    let counts: BTreeMap<String, PoolConfig> = if let Ok(raw) = env::var("QUEUECUMBER_POOLS") {
         serde_json::from_str(&raw).map_err(|_| Error::other("QUEUECUMBER_POOLS"))?
     } else {
         BTreeMap::new()
     };
+    build_pool_specs(init, counts)
+}
+
+fn build_pool_specs(
+    init: &Session,
+    mut counts: BTreeMap<String, PoolConfig>,
+) -> Result<Vec<ProcessSpec>> {
     let defs = init
         .catalog
         .as_object()
         .ok_or(Error::other("missing catalog"))?;
     for def in defs.values() {
         let pool = def["pool"].as_str().ok_or(Error::other("missing pool"))?;
-        counts.entry(pool.into()).or_insert(1);
+        counts.entry(pool.into()).or_insert(PoolConfig::Count(1));
     }
-    let mut names = vec![];
-    for (pool, n) in counts {
-        if n > 16 || !defs.values().any(|d| d["pool"] == pool) {
+    let mut specs = vec![];
+    let mut total_slots = 0usize;
+    for (pool, cfg) in counts {
+        if !defs.values().any(|d| d["pool"] == pool) {
             return Err(Error::other("invalid pool capacity"));
         }
-        names.extend(std::iter::repeat_n((pool, n == 0), n.max(1)));
+        let (proc_count, slots, lazy) = match cfg {
+            PoolConfig::Count(n) => {
+                if n > 16 {
+                    return Err(Error::other("invalid pool capacity"));
+                }
+                // Preserve ADR-002 semantics: integer counts run 1 slot per process.
+                (n.max(1), 1, n == 0)
+            }
+            PoolConfig::Detailed { processes, slots } => {
+                if slots == 0 || slots > 16 || (slots > 1 && pool != "async_io") {
+                    return Err(Error::other("invalid pool capacity"));
+                }
+                let proc_count = processes.max(1);
+                if proc_count.checked_mul(slots).is_none_or(|cap| cap > 16) {
+                    return Err(Error::other("invalid pool capacity"));
+                }
+                (proc_count, slots, processes == 0)
+            }
+        };
+        total_slots += proc_count * slots;
+        specs.extend(std::iter::repeat_n(
+            ProcessSpec { pool, slots, lazy },
+            proc_count,
+        ));
     }
-    if names.len() > 32 {
+    if total_slots > 32 {
         return Err(Error::other("slot limit"));
     }
-    Ok(names)
+    Ok(specs)
 }
 
 // Stop locally if DB confirmation cannot arrive within the last known lease.
 // The database still decides which completion can be committed.
-struct Job {
-    request: Claim,
-    claimed: Instant,
+#[derive(Debug)]
+pub(crate) struct Job {
+    pub(crate) request: Claim,
+    pub(crate) claimed: Instant,
 }
-async fn renew(
+pub(crate) async fn renew_lease(
     db: &dyn Journal,
     owner: &Owner,
     policy: LeasePolicy,
     mut confirmed: Instant,
-) -> Result<()> {
+) -> Error {
     loop {
         let remaining = policy.duration.saturating_sub(confirmed.elapsed());
         sleep(policy.renew_after.min(remaining)).await;
         let remaining = policy.duration.saturating_sub(confirmed.elapsed());
         if remaining.is_zero() {
-            return Err(Error::other("lease confirmation expired"));
+            return Error::other("lease confirmation expired");
         }
         let sent = Instant::now();
         let result = timeout(Duration::from_secs(3).min(remaining), async {
@@ -85,58 +139,13 @@ async fn renew(
                 confirmed = sent;
                 println!("renew {}", owner.token.attempt_id);
             }
-            Ok(Ok(_)) => return Err(Error::other("lease lost")),
+            Ok(Ok(_)) => return Error::other("lease lost"),
             _ => eprintln!("renew unavailable {}", owner.token.attempt_id),
         }
     }
 }
-async fn execute(db: &dyn Journal, ex: &mut Executor, job: Job) -> Result<()> {
-    let Job {
-        request: j,
-        claimed,
-    } = job;
-    let budget = Duration::from_millis(j.budget_ms);
-    let policy = db.lease_policy().validate()?;
-    if claimed.elapsed() >= policy.duration.min(budget) {
-        return Err(Error::other("expired dispatch"));
-    }
-    let owner = &j.owner;
-    let token = &owner.token;
-    if token.step_id == "s1" && fault("before-send") {
-        std::fs::remove_file("/tmp/before-send")?;
-        check(
-            db.finish(owner, j.base, &json!({"not_sent":true}))
-                .await?
-                .status
-                == FinishStatus::Committed,
-        )?;
-        println!("not sent {}", json!(token));
-        return Ok(());
-    }
-    let out = tokio::select! {
-        result = ex.run(&j,Some(db)) => result?,
-        _ = sleep(budget.saturating_sub(claimed.elapsed())) => return Err(Error::other("attempt timeout")),
-        lost = renew(db,owner,policy,claimed) => return lost,
-    };
-    let mut answer = loop {
-        match timeout(Duration::from_secs(4), async {
-            db.finish(owner, j.base, &out).await
-        })
-        .await
-        {
-            Ok(Ok(answer)) => break answer,
-            _ => sleep(Duration::from_millis(500)).await,
-        }
-    };
-    if token.step_id == "s1" && fault("lose-commit") {
-        answer = db.finish(owner, j.base, &out).await?;
-        check(answer.status == FinishStatus::Duplicate)?;
-    }
-    println!("ack {} {}", json!(token), json!(answer));
-    ex.ack(&j, &answer).await
-}
 
-enum Event {
+pub(crate) enum Event {
     Available(usize, oneshot::Sender<Job>),
     Failed(usize),
     Restart,
@@ -156,35 +165,12 @@ struct Process {
     db: Arc<dyn Journal>,
     index: usize,
     pool: String,
+    slots: usize,
+    slot_indices: Vec<usize>,
     events: mpsc::Sender<Event>,
     stop: watch::Receiver<bool>,
 }
 impl Process {
-    async fn serve(&mut self, ex: &mut Executor) -> Result<()> {
-        loop {
-            // An offer belongs to this exact child, never to its replacement.
-            let (offer, job) = oneshot::channel();
-            self.events
-                .send(Event::Available(self.index, offer))
-                .await
-                .map_err(Error::other)?;
-            let job = tokio::select! {
-                biased;
-                job = job => job.map_err(Error::other)?,
-                _ = self.stop.changed() => return timeout(Duration::from_secs(10), ex.stop()).await?,
-                _ = ex.exited() => return Err(Error::other("executor EOF"))
-            };
-            let attempt = job.request.owner.token.attempt_id.clone();
-            if let Err(e) = execute(self.db.as_ref(), ex, job).await {
-                eprintln!(
-                    "executor failed pool={} pid={} attempt={attempt} error={e}",
-                    self.pool,
-                    ex.pid()
-                );
-                return Err(e);
-            }
-        }
-    }
     async fn supervise(mut self, init: Session, lazy: bool) -> Result<()> {
         if lazy {
             let queue = env::var("QUEUECUMBER_QUEUE").unwrap_or_else(|_| "default".into());
@@ -213,17 +199,32 @@ impl Process {
             }
             let result = timeout(
                 Duration::from_secs(10),
-                Executor::start(&self.pool, &init, Some(self.db.clone()), false),
+                Executor::start(&self.pool, self.slots, &init, Some(self.db.clone()), false),
             )
             .await;
             let error = match result {
-                Ok(Ok(mut ex)) => match self.serve(&mut ex).await {
-                    Ok(()) => return Ok(()),
-                    Err(e) => {
-                        ex.kill().await;
-                        e
+                Ok(Ok(mut ex)) => {
+                    match ex
+                        .serve(
+                            self.db.clone(),
+                            &self.slot_indices,
+                            &self.events,
+                            &mut self.stop,
+                        )
+                        .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            eprintln!(
+                                "executor failed pool={} pid={} error={e}",
+                                self.pool,
+                                ex.pid()
+                            );
+                            ex.kill().await;
+                            e
+                        }
                     }
-                },
+                }
                 Ok(Err(e)) => e,
                 Err(e) => Error::other(e),
             };
@@ -234,10 +235,12 @@ impl Process {
                 "process failure pool={} index={} reason={error}",
                 self.pool, self.index
             );
-            self.events
-                .send(Event::Failed(self.index))
-                .await
-                .map_err(Error::other)?;
+            for &slot_idx in &self.slot_indices {
+                self.events
+                    .send(Event::Failed(slot_idx))
+                    .await
+                    .map_err(Error::other)?;
+            }
             if *self.stop.borrow() {
                 return Err(error);
             }
@@ -402,21 +405,27 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
     let (tx, mut rx) = mpsc::channel(128);
     let (stop, _) = watch::channel(false);
     let mut tasks = JoinSet::new();
-    for (index, (pool, lazy)) in pools(&init)?.into_iter().enumerate() {
+    for (index, spec) in pools(&init)?.into_iter().enumerate() {
+        let start = scheduler.slots.len();
+        let slot_indices: Vec<usize> = (start..start + spec.slots).collect();
+        for _ in 0..spec.slots {
+            scheduler.slots.push(Slot {
+                pool: spec.pool.clone(),
+                offer: None,
+                warm: false,
+                lazy: spec.lazy,
+            });
+        }
         let process = Process {
             db: db.clone(),
             index,
-            pool: pool.clone(),
+            pool: spec.pool,
+            slots: spec.slots,
+            slot_indices,
             events: tx.clone(),
             stop: stop.subscribe(),
         };
-        tasks.spawn(process.supervise(init.clone(), lazy));
-        scheduler.slots.push(Slot {
-            pool,
-            offer: None,
-            warm: false,
-            lazy,
-        });
+        tasks.spawn(process.supervise(init.clone(), spec.lazy));
     }
     let mut draining = None;
     let mut warned = false;
@@ -515,6 +524,109 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
             },
             _ = notifications.changed() => {},
             _ = sleep(delay.min(remaining)) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_catalog() -> Session {
+        Session {
+            session: "00000000-0000-4000-8000-000000000001".into(),
+            catalog: json!({
+                "wf": {"pool": "workflow"},
+                "io": {"pool": "async_io"},
+                "iso": {"pool": "isolated"},
+                "blk": {"pool": "blocking_io"},
+            }),
+        }
+    }
+
+    #[test]
+    fn pools_preserves_integer_count_single_slot_isolation() {
+        let init = test_catalog();
+        let mut counts = BTreeMap::new();
+        counts.insert("workflow".to_string(), PoolConfig::Count(2));
+        counts.insert("async_io".to_string(), PoolConfig::Count(2));
+        counts.insert("isolated".to_string(), PoolConfig::Count(3));
+        counts.insert("blocking_io".to_string(), PoolConfig::Count(2));
+        let specs = build_pool_specs(&init, counts).unwrap();
+        for (pool, expected) in [
+            ("workflow", 2),
+            ("async_io", 2),
+            ("isolated", 3),
+            ("blocking_io", 2),
+        ] {
+            let group: Vec<_> = specs.iter().filter(|s| s.pool == pool).collect();
+            assert_eq!(group.len(), expected);
+            assert!(group.iter().all(|s| s.slots == 1 && !s.lazy));
+        }
+    }
+
+    #[test]
+    fn pools_supports_explicit_multislot_async_io() {
+        let init = test_catalog();
+        let counts: BTreeMap<String, PoolConfig> = serde_json::from_str(
+            r#"{"workflow":1,"async_io":{"processes":1,"slots":4},"isolated":1}"#,
+        )
+        .unwrap();
+        let specs = build_pool_specs(&init, counts).unwrap();
+        let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
+        assert_eq!(async_io.len(), 1);
+        assert_eq!(async_io[0].slots, 4);
+        assert!(!async_io[0].lazy);
+
+        let mut multi = BTreeMap::new();
+        multi.insert(
+            "async_io".to_string(),
+            PoolConfig::Detailed {
+                processes: 2,
+                slots: 4,
+            },
+        );
+        let specs = build_pool_specs(&init, multi).unwrap();
+        let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
+        assert_eq!(async_io.len(), 2);
+        assert!(async_io.iter().all(|s| s.slots == 4 && !s.lazy));
+    }
+
+    #[test]
+    fn pools_handles_zero_and_rejects_multislot_for_other_pools() {
+        let init = test_catalog();
+        let mut counts = BTreeMap::new();
+        counts.insert("async_io".to_string(), PoolConfig::Count(0));
+        let specs = build_pool_specs(&init, counts).unwrap();
+        let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
+        assert_eq!(async_io.len(), 1);
+        assert_eq!(async_io[0].slots, 1);
+        assert!(async_io[0].lazy);
+
+        let mut lazy_mux = BTreeMap::new();
+        lazy_mux.insert(
+            "async_io".to_string(),
+            PoolConfig::Detailed {
+                processes: 0,
+                slots: 4,
+            },
+        );
+        let specs = build_pool_specs(&init, lazy_mux).unwrap();
+        let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
+        assert_eq!(async_io.len(), 1);
+        assert_eq!(async_io[0].slots, 4);
+        assert!(async_io[0].lazy);
+
+        for pool in ["workflow", "isolated", "blocking_io"] {
+            let mut bad = BTreeMap::new();
+            bad.insert(
+                pool.to_string(),
+                PoolConfig::Detailed {
+                    processes: 1,
+                    slots: 2,
+                },
+            );
+            assert!(build_pool_specs(&init, bad).is_err());
         }
     }
 }
