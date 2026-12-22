@@ -139,7 +139,7 @@ This workflow admits up to three runs for each warehouse key under the named lim
 
 ## Budget connections during a rollout
 
-For `N` supervisors sharing one PostgreSQL journal, budget up to `N × QUEUECUMBER_DB_POOL_SIZE` query connections and `3 × N + 1` direct connections. With eight replicas and the default pool of eight, that is 64 query and 25 direct connections. Count both builds during a rollout and leave extra room for reconnects. See [connection settings](../reference/configuration.md).
+For `N` supervisors sharing one PostgreSQL journal, budget up to `N × QUEUECUMBER_DB_POOL_SIZE` query connections and `3 × N + 2` direct connections. With eight replicas and the default pool of eight, that is 64 query and 26 direct connections. Count both builds during a rollout and leave extra room for reconnects. See [connection settings](../reference/configuration.md).
 
 Multiply replicas by processes that open a pool and by the per-process limit, including overflow. Three replicas with two async executors and four connections each can open 24 connections to that dependency. An equally sized replacement doubles the peak to 48. Add API, relay, journal queries, listeners, monitoring, migration and administrative headroom separately.
 

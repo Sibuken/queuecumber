@@ -44,6 +44,30 @@ async def test_ac107() -> None:
         create_snapshot(None, SnapshotRequest("x"))
 
 
+@pytest.mark.parametrize(
+    ("case", "recorded", "expected"),
+    [
+        ("zero", 0.0, "success"),
+        ("large", 10**16, "success"),
+        ("plain", 1, "divergence"),
+        ("plain", True, "divergence"),
+        ("plain", 2.0, "divergence"),
+    ],
+)
+async def test_ac108_terminal_jsonb_numbers(
+    case: str,
+    recorded: float,
+    expected: str,
+) -> None:
+    @App("cloud").workflow(name="numbers.run.v1")
+    async def number(_ctx: WorkflowContext, key: str) -> dict:
+        return {"value": {"zero": -0.0, "large": 1e16, "plain": 1.0}[key]}
+
+    history = [{"event": "WorkflowSucceeded", "value": {"value": recorded}}]
+    decision = await activate(number, case, history, "run")
+    assert expected in decision
+
+
 async def test_ac108() -> None:
     bad = [*archive]
     bad[1] = dict(bad[1], handler="different")

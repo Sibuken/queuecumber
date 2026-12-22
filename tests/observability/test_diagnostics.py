@@ -185,7 +185,8 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
             p.wait(timeout=12)
 
 
-def test_ac603_coordinator_drains_keys() -> None:
+@pytest.mark.parametrize("blocked", ["request_keys", "audit"])
+def test_ac603_coordinator_drains_keys(blocked: str) -> None:
     """A second batch must run before the normal one-minute cleanup interval."""
     tenant = str(uuid4())
     with db() as c:
@@ -200,11 +201,26 @@ def test_ac603_coordinator_drains_keys() -> None:
             """,
             (tenant,),
         )
+
+        def drained() -> bool:
+            return not c.execute(
+                "select 1 from request_keys where tenant=%s",
+                (tenant,),
+            ).fetchone()
+
+        def metrics() -> bytes:
+            return urlopen("http://127.0.0.1:8080/metrics", timeout=3).read()
+
         worker = None
         try:
             with c.transaction():
                 # A timeout in cleanup must not suppress the shared metrics.
-                c.execute("lock table request_keys in access exclusive mode")
+                if blocked == "audit":
+                    # Block cleanup writes while allowing apply() to resolve
+                    # the audit row type during worker registration.
+                    c.execute("lock table audit in share mode")
+                else:
+                    c.execute("lock table request_keys in access exclusive mode")
                 worker = subprocess.Popen(
                     ["queuecumber", "worker", "start"],
                     stdout=subprocess.DEVNULL,
@@ -217,15 +233,19 @@ def test_ac603_coordinator_drains_keys() -> None:
                     ).fetchone(),
                 )
 
-            def drained() -> bool:
-                return not c.execute(
-                    "select 1 from request_keys where tenant=%s",
-                    (tenant,),
-                ).fetchone()
+                if blocked == "audit":
+                    # A blocked audit pass cannot roll back either key batch.
+                    wait(drained)
+                    c.execute("lock table log_buffers in access exclusive mode")
+                    wait(lambda: b"queuecumber_queue_depth " not in metrics())
+                    assert b"queuecumber_cleanup_failed 1\n" in metrics()
 
             wait(drained)
-            metrics = urlopen("http://127.0.0.1:8080/metrics", timeout=3).read()
-            assert b"queuecumber_cleanup_keys_lag_seconds " in metrics
+            wait(lambda: b"queuecumber_cleanup_failed 0\n" in metrics())
+            # Retrying the blocked audit must not rescan the drained keys
+            # and replace the lag of the final batch with an empty sample.
+            lag = metrics().split(b"queuecumber_cleanup_keys_lag_seconds ")[1]
+            assert float(lag.splitlines()[0]) >= 86400
         finally:
             if worker is not None:
                 worker.terminate()

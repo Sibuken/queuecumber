@@ -288,7 +288,7 @@ class Replay:
 
 
 def _journal_value(payload: bytes) -> object:
-    """Decode a command using PostgreSQL's JSONB number representation."""
+    """Decode a journal entry using PostgreSQL's JSONB number representation."""
 
     def number(token: str) -> tuple[Decimal, bool]:
         # JSONB drops the sign of zero but retains the scale of 1.0.
@@ -297,6 +297,11 @@ def _journal_value(payload: bytes) -> object:
         return value, int(value.as_tuple().exponent) < 0
 
     return json.loads(payload, parse_int=number, parse_float=number)
+
+
+def _same_journal_value(expected: dict, actual: dict) -> bool:
+    recorded, current = encode(expected), encode(actual)
+    return recorded == current or _journal_value(recorded) == _journal_value(current)
 
 
 class WorkflowContext:
@@ -346,8 +351,7 @@ class WorkflowContext:
             and "handler" in cmd
         ):
             cmd["registration"] = self.registry.get(cmd["handler"])
-        recorded, current = encode(previous), encode(cmd)
-        if recorded != current and _journal_value(recorded) != _journal_value(current):
+        if not _same_journal_value(previous, cmd):
             self.mismatch(seq, previous, cmd)
         return seq, previous
 
@@ -606,7 +610,7 @@ async def activate(
                 if final["event"] == "WorkflowSucceeded"
                 else "failure": final["value"],
             }
-            if encode(old) != encode(outcome):
+            if not _same_journal_value(old, outcome):
                 ctx.mismatch(seq, old, outcome)
         if ctx.pending:
             outcome["deferred"] = ctx.pending

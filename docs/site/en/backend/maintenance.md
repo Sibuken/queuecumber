@@ -37,11 +37,13 @@ GROUP BY status;
 
 The default history window is 30 days for `FAILED` and `TIMED_OUT`, seven days for other closed runs. Log buffers have a three-day policy and can expire earlier. Management receipts have 90 days and audit records 365 days. [Request keys](../guides/keys.md) expire according to their own TTL. Keys without a TTL persist.
 
-The elected coordinator processes up to 200 items per category about once a minute. When any category fills its batch, it runs another pass on the next two-second metrics tick. A manual call to `queuecumber.cleanup(now(),32)` limits each category to 32 items and returns only the number of run histories purged.
+The elected coordinator processes up to 200 items per category about once a minute. Each category runs in a separate transaction with a 1.5-second statement timeout. Every two seconds the coordinator retries categories that filled their batch or failed. A timeout on audit cleanup leaves completed key deletions intact. A manual call to `queuecumber.cleanup(now(),32)` limits each category to 32 items and returns only the number of run histories purged.
 
-`queuecumber_cleanup_batch_full` is 1 if any category reached its limit in the last pass. The gauges `queuecumber_cleanup_keys_lag_seconds`, `queuecumber_cleanup_logs_lag_seconds`, `queuecumber_cleanup_receipts_lag_seconds` and `queuecumber_cleanup_audit_lag_seconds` show the longest delay past expiry among items processed in that pass. They are zero for an empty batch. Locked items may still be waiting.
+`queuecumber_cleanup_batch_full` is 1 if any category reached its limit in the last pass. The gauges `queuecumber_cleanup_keys_lag_seconds`, `queuecumber_cleanup_logs_lag_seconds`, `queuecumber_cleanup_receipts_lag_seconds` and `queuecumber_cleanup_audit_lag_seconds` show the longest delay past expiry among items processed in the most recent batch for each category. They are zero for an empty batch. Locked items may still be waiting.
 
-If the cleanup statement fails, the coordinator sets `queuecumber_cleanup_failed` to 1, omits the last batch gauges and retries on the next tick. A successful pass resets the gauge to 0.
+If a category fails, the coordinator sets `queuecumber_cleanup_failed` to 1 and omits the batch gauges until the retry succeeds. The coordinator keeps this flag available at `/metrics` even if the global metrics query times out.
+
+Run `queuecumber db migrate` before starting the updated workers. Migration V7 builds two partial indexes on `audit(at)`. On a large journal, schedule the migration when writes to `audit` can wait for index creation.
 
 Cleanup removes history and graph nodes, then marks the run with `purged_at`. The run row remains. A child may still be needed by its parent. Running attempts, outstanding compensations and steps under review can also block cleanup. Inspect these before changing retention. Never delete related rows by hand to clear a backlog.
 
