@@ -135,3 +135,91 @@ async def test_ac404_cancel_one_permit_and_accept_late_reply(
     assert ack.HasField("completion_ack")
     await asyncio.wait_for(second, 1)
     assert not pending
+
+
+def test_zero_dep_protobuf_codec_roundtrip_and_no_google_import() -> None:
+    check = subprocess.run(
+        [
+            "python",
+            "-c",
+            (
+                "import sys; sys.path.insert(0, 'python'); "
+                "import queuecumber._runtime.executor; "
+                "assert 'google.protobuf' not in sys.modules"
+            ),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert check.returncode == 0, check.stderr
+
+    tok = pb.Token(attempt_id="att-1", epoch=7, step_id="")
+    reg = pb.Envelope(
+        protocol_major=2,
+        worker_session_id="00000000-0000-4000-8000-000000000001",
+        executor_id="00000000-0000-4000-8000-000000000002",
+        correlation_id="00000000-0000-4000-8000-000000000003",
+        register_executor=pb.RegisterExecutor(
+            build_id="001",
+            pool="workflow",
+            slots=4,
+            handlers=[
+                pb.Definition(
+                    kind="WORKFLOW",
+                    name="wf.one",
+                    input_schema_id="str",
+                    output_schema_id="str",
+                    registration_id="reg-1",
+                    signals=[pb.SignalDescriptor(name="sig", schema_id="str")],
+                ),
+            ],
+        ),
+    )
+    reg_rt = pb.Envelope.FromString(reg.SerializeToString())
+    assert reg_rt == reg
+    assert reg_rt.register_executor.handlers[0].kind == pb.Definition.WORKFLOW
+
+    # Empty waiting message + empty inline_data oneof + negative int64.
+    wf = pb.WorkflowCompletion(token=tok, base_revision=3)
+    wf.waiting.SetInParent()
+    assert wf.WhichOneof("outcome") == "waiting"
+    wf_rt = pb.WorkflowCompletion.FromString(wf.SerializeToString())
+    assert wf_rt.HasField("waiting")
+    assert wf_rt.WhichOneof("outcome") == "waiting"
+
+    empty_payload = pb.Payload(codec="json", schema_id="bytes", inline_data=b"")
+    ep_rt = pb.Payload.FromString(empty_payload.SerializeToString())
+    assert ep_rt.WhichOneof("data") == "inline_data"
+    assert ep_rt.inline_data == b""
+
+    task_env = pb.Envelope(
+        protocol_major=2,
+        worker_session_id="00000000-0000-4000-8000-000000000001",
+        executor_id="00000000-0000-4000-8000-000000000002",
+        correlation_id="00000000-0000-4000-8000-000000000003",
+        activity_task=pb.ActivityTask(
+            task=pb.Task(
+                token=tok,
+                handler="h",
+                input=empty_payload,
+                deadline_unix_ms=-12345,
+            ),
+        ),
+    )
+    task_rt = pb.Envelope.FromString(task_env.SerializeToString())
+    assert task_rt.activity_task.task.deadline_unix_ms == -12345
+
+    # Oneof switching via CopyFrom clears previous branch.
+    switched = pb.WorkflowCompletion(token=tok)
+    switched.waiting.SetInParent()
+    switched.success.CopyFrom(
+        pb.Payload(codec="json", schema_id="str", inline_data=b'"ok"'),
+    )
+    assert not switched.HasField("waiting")
+    assert switched.HasField("success")
+    assert switched.WhichOneof("outcome") == "success"
+    sw_rt = pb.WorkflowCompletion.FromString(switched.SerializeToString())
+    assert sw_rt.WhichOneof("outcome") == "success"
+    assert sw_rt.success.inline_data == b'"ok"'

@@ -155,6 +155,7 @@ struct Process {
     db: Arc<dyn Journal>,
     index: usize,
     pool: String,
+    pools: Vec<String>,
     slots: usize,
     slot_indices: Vec<usize>,
     events: mpsc::Sender<Event>,
@@ -165,14 +166,16 @@ impl Process {
         if lazy {
             let queue = env::var("QUEUECUMBER_QUEUE").unwrap_or_else(|_| "default".into());
             let build = env::var("QUEUECUMBER_BUILD").unwrap_or_else(|_| "001".into());
-            loop {
-                let demand = self.db.demand(&queue, &self.pool, &build);
-                tokio::select! {
-                    _=self.control.shutdown.changed()=>return Ok(()),
-                    result=timeout(Duration::from_secs(3),demand)=>match result{
-                        Ok(Ok(true))=>break,
-                        Ok(Ok(false))=>{},
-                        _=>{},
+            'demand: loop {
+                for pool_name in &self.pools {
+                    let demand = self.db.demand(&queue, pool_name, &build);
+                    tokio::select! {
+                        _=self.control.shutdown.changed()=>return Ok(()),
+                        result=timeout(Duration::from_secs(3),demand)=>match result{
+                            Ok(Ok(true))=>break 'demand,
+                            Ok(Ok(false))=>{},
+                            _=>{},
+                        }
                     }
                 }
                 sleep(Duration::from_millis(500)).await;
@@ -433,28 +436,31 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
     let (stop, _) = watch::channel(false);
     let mut tasks = JoinSet::new();
     for (index, spec) in plan.specs.into_iter().enumerate() {
-        let start = scheduler.slots.len();
-        let slot_indices: Vec<usize> = (start..start + spec.slots).collect();
+        let mut slot_indices = Vec::with_capacity(spec.slots);
         let (pause, paused) = watch::channel(false);
-        for _ in 0..spec.slots {
-            scheduler.slots.push(Slot {
-                pool: spec.pool.clone(),
-                offer: None,
-                state: if spec.lazy {
-                    SlotState::Lazy
-                } else {
-                    SlotState::Starting
-                },
-                width: spec.slots,
-                allowed: true,
-                stop: pause.clone(),
-                pid: None,
-            });
+        for (pool_name, count) in &spec.pool_slots {
+            for _ in 0..*count {
+                slot_indices.push(scheduler.slots.len());
+                scheduler.slots.push(Slot {
+                    pool: pool_name.clone(),
+                    offer: None,
+                    state: if spec.lazy {
+                        SlotState::Lazy
+                    } else {
+                        SlotState::Starting
+                    },
+                    width: spec.slots,
+                    allowed: true,
+                    stop: pause.clone(),
+                    pid: None,
+                });
+            }
         }
         let process = Process {
             db: db.clone(),
             index,
             pool: spec.pool,
+            pools: spec.pools,
             slots: spec.slots,
             slot_indices,
             events: tx.clone(),

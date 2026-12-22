@@ -6,24 +6,40 @@ use std::{
     io::{Error, Result},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct DetailedPoolConfig {
+    processes: usize,
+    #[serde(default = "default_slots")]
+    slots: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct SharedPoolConfig {
+    processes: usize,
+    pools: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
 enum PoolConfig {
     Count(usize),
-    Detailed {
-        processes: usize,
-        #[serde(default = "default_slots")]
-        slots: usize,
-    },
+    Shared(SharedPoolConfig),
+    Detailed(DetailedPoolConfig),
 }
 
 fn default_slots() -> usize {
     1
 }
 
+const SHARED_POOL_KEY: &str = "shared";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ProcessSpec {
     pub pool: String,
+    pub pools: Vec<String>,
+    pub pool_slots: BTreeMap<String, usize>,
     pub slots: usize,
     pub lazy: bool,
 }
@@ -36,42 +52,112 @@ fn build_pool_specs(
         .catalog
         .as_object()
         .ok_or(Error::other("missing catalog"))?;
+    let mut covered: BTreeSet<String> = counts
+        .keys()
+        .filter(|k| k.as_str() != SHARED_POOL_KEY)
+        .cloned()
+        .collect();
+    if let Some(cfg) = counts.get(SHARED_POOL_KEY) {
+        let PoolConfig::Shared(SharedPoolConfig { pools, .. }) = cfg else {
+            return Err(Error::other("invalid pool capacity"));
+        };
+        if pools.is_empty() {
+            return Err(Error::other("invalid pool capacity"));
+        }
+        for name in pools.keys() {
+            if name == "isolated"
+                || covered.contains(name)
+                || !defs.values().any(|d| d["pool"] == name.as_str())
+            {
+                return Err(Error::other("invalid pool capacity"));
+            }
+            covered.insert(name.clone());
+        }
+    }
     for def in defs.values() {
         let pool = def["pool"].as_str().ok_or(Error::other("missing pool"))?;
-        counts.entry(pool.into()).or_insert(PoolConfig::Count(1));
+        if !covered.contains(pool) {
+            counts.entry(pool.into()).or_insert(PoolConfig::Count(1));
+            covered.insert(pool.into());
+        }
     }
     let mut specs = vec![];
     let mut total_slots = 0usize;
     for (pool, cfg) in counts {
+        if pool == SHARED_POOL_KEY {
+            let PoolConfig::Shared(SharedPoolConfig { processes, pools }) = cfg else {
+                return Err(Error::other("invalid pool capacity"));
+            };
+            let mut proc_slots = 0usize;
+            for &count in pools.values() {
+                if count == 0 || count > 32 {
+                    return Err(Error::other("invalid pool capacity"));
+                }
+                proc_slots = proc_slots
+                    .checked_add(count)
+                    .ok_or(Error::other("invalid pool capacity"))?;
+            }
+            let proc_count = processes.max(1);
+            if proc_count
+                .checked_mul(proc_slots)
+                .is_none_or(|cap| cap > 64)
+            {
+                return Err(Error::other("invalid pool capacity"));
+            }
+            let pool_names: Vec<String> = pools.keys().cloned().collect();
+            let label = pool_names.join(",");
+            let lazy = processes == 0;
+            total_slots += proc_count * proc_slots;
+            specs.extend(std::iter::repeat_n(
+                ProcessSpec {
+                    pool: label,
+                    pools: pool_names,
+                    pool_slots: pools,
+                    slots: proc_slots,
+                    lazy,
+                },
+                proc_count,
+            ));
+            continue;
+        }
         if !defs.values().any(|d| d["pool"] == pool) {
             return Err(Error::other("invalid pool capacity"));
         }
         let (proc_count, slots, lazy) = match cfg {
             PoolConfig::Count(n) => {
-                if n > 16 {
+                if n > 32 {
                     return Err(Error::other("invalid pool capacity"));
                 }
                 // Preserve ADR-002 semantics: integer counts run 1 slot per process.
                 (n.max(1), 1, n == 0)
             }
-            PoolConfig::Detailed { processes, slots } => {
-                if slots == 0 || slots > 16 || (slots > 1 && pool != "async_io") {
+            PoolConfig::Detailed(DetailedPoolConfig { processes, slots }) => {
+                if slots == 0 || slots > 32 || (slots > 1 && pool == "isolated") {
                     return Err(Error::other("invalid pool capacity"));
                 }
                 let proc_count = processes.max(1);
-                if proc_count.checked_mul(slots).is_none_or(|cap| cap > 16) {
+                if proc_count.checked_mul(slots).is_none_or(|cap| cap > 32) {
                     return Err(Error::other("invalid pool capacity"));
                 }
                 (proc_count, slots, processes == 0)
             }
+            PoolConfig::Shared(_) => return Err(Error::other("invalid pool capacity")),
         };
         total_slots += proc_count * slots;
+        let pool_slots = BTreeMap::from([(pool.clone(), slots)]);
+        let pool_names = vec![pool.clone()];
         specs.extend(std::iter::repeat_n(
-            ProcessSpec { pool, slots, lazy },
+            ProcessSpec {
+                pool,
+                pools: pool_names,
+                pool_slots,
+                slots,
+                lazy,
+            },
             proc_count,
         ));
     }
-    if total_slots > 32 {
+    if total_slots > 64 {
         return Err(Error::other("slot limit"));
     }
     Ok(specs)
@@ -125,11 +211,27 @@ impl Plan {
         } else {
             serde_json::from_str(raw).map_err(|_| invalid())?
         };
+        let mut covered: BTreeSet<String> = requested
+            .keys()
+            .filter(|k| k.as_str() != SHARED_POOL_KEY)
+            .cloned()
+            .collect();
+        if let Some(shared_val) = requested.get(SHARED_POOL_KEY) {
+            if *shared_val == "auto" {
+                return Err(invalid());
+            }
+            if let Some(pool_map) = shared_val.get("pools").and_then(Value::as_object) {
+                covered.extend(pool_map.keys().cloned());
+            }
+        }
         for def in defs.values() {
             let name = def["pool"].as_str().ok_or(Error::other("missing pool"))?;
-            requested
-                .entry(name.to_owned())
-                .or_insert_with(|| if auto { json!("auto") } else { json!(1) });
+            if !covered.contains(name) {
+                requested
+                    .entry(name.to_owned())
+                    .or_insert_with(|| if auto { json!("auto") } else { json!(1) });
+                covered.insert(name.to_owned());
+            }
         }
         let mut pools = BTreeMap::new();
         let mut automatic = BTreeSet::new();
@@ -182,7 +284,9 @@ impl Plan {
             }
         }
         for spec in &p.specs {
-            *p.capacity.entry(spec.pool.clone()).or_default() += spec.slots;
+            for (pool_name, count) in &spec.pool_slots {
+                *p.capacity.entry(pool_name.clone()).or_default() += count;
+            }
         }
         Ok(p)
     }
@@ -196,9 +300,11 @@ impl Plan {
             self.choose(
                 init,
                 "async_io",
-                (2..=target.min(4)).rev().map(|slots| PoolConfig::Detailed {
-                    processes: 1,
-                    slots,
+                (2..=target.min(4)).rev().map(|slots| {
+                    PoolConfig::Detailed(DetailedPoolConfig {
+                        processes: 1,
+                        slots,
+                    })
                 }),
             );
         }
@@ -221,7 +327,9 @@ impl Plan {
             ]
             .into_iter()
             .filter(|(processes, slots)| processes * slots <= target)
-            .map(|(processes, slots)| PoolConfig::Detailed { processes, slots });
+            .map(|(processes, slots)| {
+                PoolConfig::Detailed(DetailedPoolConfig { processes, slots })
+            });
             self.choose(init, "async_io", candidates);
         }
         if self.automatic.contains("blocking_io") && cpu >= 2. {
@@ -244,6 +352,10 @@ impl Plan {
                 denied.insert("slot limit");
                 continue;
             };
+            if specs.iter().map(|s| s.slots).sum::<usize>() > 32 {
+                denied.insert("slot limit");
+                continue;
+            }
             let cost = estimate(&specs);
             if self.budget_mib.is_some_and(|budget| cost > budget) {
                 denied.insert("memory budget");
@@ -286,17 +398,33 @@ impl Plan {
             "Pool", "Processes", "Slots", "Capacity"
         );
         for (name, capacity) in &self.capacity {
-            let n = self.specs.iter().filter(|s| s.pool == *name).count();
+            let n = self
+                .specs
+                .iter()
+                .filter(|s| s.pool_slots.contains_key(name))
+                .count();
+            let is_shared = self
+                .specs
+                .iter()
+                .any(|s| s.pool_slots.contains_key(name) && s.pools.len() > 1);
+            let is_lazy = self
+                .specs
+                .iter()
+                .any(|s| s.pool_slots.contains_key(name) && s.lazy);
             let mode = if self.automatic.contains(name) {
                 "auto"
-            } else if self.specs.iter().any(|s| s.pool == *name && s.lazy) {
+            } else if is_shared && is_lazy {
+                "shared/lazy"
+            } else if is_shared {
+                "shared"
+            } else if is_lazy {
                 "lazy"
             } else {
                 "fixed"
             };
             println!(
                 "{name:<16} {n:>10} {:>8} {capacity:>10}  {mode}",
-                capacity / n
+                capacity / n.max(1)
             );
         }
         println!(
@@ -366,10 +494,10 @@ mod tests {
         let mut multi = BTreeMap::new();
         multi.insert(
             "async_io".to_string(),
-            PoolConfig::Detailed {
+            PoolConfig::Detailed(DetailedPoolConfig {
                 processes: 2,
                 slots: 4,
-            },
+            }),
         );
         let specs = build_pool_specs(&init, multi).unwrap();
         let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
@@ -378,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn pools_handles_zero_and_rejects_multislot_for_other_pools() {
+    fn pools_handles_zero_and_rejects_multislot_for_isolated() {
         let init = test_catalog();
         let mut counts = BTreeMap::new();
         counts.insert("async_io".to_string(), PoolConfig::Count(0));
@@ -391,10 +519,10 @@ mod tests {
         let mut lazy_mux = BTreeMap::new();
         lazy_mux.insert(
             "async_io".to_string(),
-            PoolConfig::Detailed {
+            PoolConfig::Detailed(DetailedPoolConfig {
                 processes: 0,
                 slots: 4,
-            },
+            }),
         );
         let specs = build_pool_specs(&init, lazy_mux).unwrap();
         let async_io: Vec<_> = specs.iter().filter(|s| s.pool == "async_io").collect();
@@ -402,16 +530,69 @@ mod tests {
         assert_eq!(async_io[0].slots, 4);
         assert!(async_io[0].lazy);
 
-        for pool in ["workflow", "isolated", "blocking_io"] {
-            let mut bad = BTreeMap::new();
-            bad.insert(
+        for pool in ["workflow", "blocking_io"] {
+            let mut mux = BTreeMap::new();
+            mux.insert(
                 pool.to_string(),
-                PoolConfig::Detailed {
+                PoolConfig::Detailed(DetailedPoolConfig {
                     processes: 1,
-                    slots: 2,
-                },
+                    slots: 4,
+                }),
             );
-            assert!(build_pool_specs(&init, bad).is_err());
+            let specs = build_pool_specs(&init, mux).unwrap();
+            let group: Vec<_> = specs.iter().filter(|s| s.pool == pool).collect();
+            assert_eq!(group.len(), 1);
+            assert_eq!(group[0].slots, 4);
+        }
+
+        let mut bad = BTreeMap::new();
+        bad.insert(
+            "isolated".to_string(),
+            PoolConfig::Detailed(DetailedPoolConfig {
+                processes: 1,
+                slots: 2,
+            }),
+        );
+        assert!(build_pool_specs(&init, bad).is_err());
+    }
+
+    #[test]
+    fn pools_supports_shared_multipool_and_rejects_invalid() {
+        let init = test_catalog();
+        let raw = r#"{"shared":{"processes":1,"pools":{"workflow":4,"async_io":8,"blocking_io":4}},"isolated":0}"#;
+        let plan = Plan::build(&init, raw, resources(4., 2048)).unwrap();
+        assert_eq!(plan.specs.len(), 2);
+        let shared = plan.specs.iter().find(|s| s.pools.len() == 3).unwrap();
+        assert_eq!(shared.pool, "async_io,blocking_io,workflow");
+        assert_eq!(shared.slots, 16);
+        assert!(!shared.lazy);
+        assert_eq!(plan.capacity["workflow"], 4);
+        assert_eq!(plan.capacity["async_io"], 8);
+        assert_eq!(plan.capacity["blocking_io"], 4);
+        assert_eq!(plan.capacity["isolated"], 1);
+        assert!(plan.specs.iter().any(|s| s.pool == "isolated" && s.lazy));
+
+        // Lazy shared process with processes: 0.
+        let lazy = Plan::build(
+            &init,
+            r#"{"shared":{"processes":0,"pools":{"workflow":2,"async_io":2}}}"#,
+            resources(2., 1024),
+        )
+        .unwrap();
+        let shared_lazy = lazy.specs.iter().find(|s| s.pools.len() == 2).unwrap();
+        assert!(shared_lazy.lazy);
+        assert_eq!(shared_lazy.slots, 4);
+
+        for bad in [
+            r#"{"shared":"auto"}"#,
+            r#"{"shared":{"processes":1,"pools":{"workflow":2,"isolated":1}}}"#,
+            r#"{"workflow":1,"shared":{"processes":1,"pools":{"workflow":2,"async_io":2}}}"#,
+            r#"{"workflow":{"processes":1,"pools":{"workflow":2}}}"#,
+        ] {
+            assert!(
+                Plan::build(&init, bad, resources(4., 4096)).is_err(),
+                "{bad}"
+            );
         }
     }
     fn resources(cpu: f64, mib: u64) -> Resources {
@@ -488,7 +669,7 @@ mod tests {
         for bad in [
             r#"{"unknown":"auto"}"#,
             r#"{"isolated":"AUTO"}"#,
-            r#"{"workflow":{"processes":1,"slots":2}}"#,
+            r#"{"isolated":{"processes":1,"slots":2}}"#,
         ] {
             assert!(Plan::build(&catalog, bad, resources(4., 4096)).is_err());
         }

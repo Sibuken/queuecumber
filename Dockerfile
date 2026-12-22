@@ -28,6 +28,7 @@ RUN pip install --no-cache-dir --require-hashes -r requirements-runtime.lock
 COPY --from=release-build /src/target/release/queuecumber /usr/local/bin/
 COPY python/queuecumber python/queuecumber
 COPY examples examples
+RUN python -m compileall -q /app/python /app/examples
 ENV PYTHONPATH=/app/python:/app PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001
 RUN queuecumber --version && python -c "import queuecumber._runtime.executor, queuecumber._runtime.catalog"

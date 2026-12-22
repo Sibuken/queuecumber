@@ -12,6 +12,7 @@ import inspect
 import json
 import types
 import weakref
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, is_dataclass
 from datetime import UTC, datetime
@@ -544,7 +545,22 @@ class Handler[InputT, T]:
         if self.is_async:
             result = await self.fn(*args)
         else:
-            result = await asyncio.to_thread(self.fn, *args)
+            loop = asyncio.get_running_loop()
+            thread_done = asyncio.Event()
+
+            def _run_sync() -> object:
+                try:
+                    return self.fn(*args)
+                finally:
+                    with suppress(RuntimeError):
+                        loop.call_soon_threadsafe(thread_done.set)
+
+            try:
+                result = await asyncio.to_thread(_run_sync)
+            except asyncio.CancelledError:
+                if not thread_done.is_set():
+                    await thread_done.wait()
+                raise
         return typed(self.output, result)
 
 

@@ -13,11 +13,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 requires-python = ">=3.14,<3.15"
-dependencies = [
-    "pydantic~=2.14.4",
-    "pydantic-settings~=2.16.4",
-    "protobuf~=7.37.0",
-]
+dependencies = []
 
 [project.optional-dependencies]
 postgres = [
@@ -35,6 +31,7 @@ dev = [
     "PyYAML~=6.0.5",
     "jsonschema~=4.26.0",
     "packaging~=26.0",
+    "protobuf~=7.37.0",
     "pytest~=9.2.0",
     "pytest-asyncio~=1.5.0",
     "ruff~=0.17.7",
@@ -87,8 +84,6 @@ notice-rgx = "SPDX-FileCopyrightText: Queuecumber contributors"
 # Handler signatures and settings are resolved at runtime.
 runtime-evaluated-base-classes = [
     "pydantic.BaseModel",
-    "pydantic_settings.BaseSettings",
-    "queuecumber.settings.Settings",
     "sqlalchemy.orm.DeclarativeBase",
 ]
 runtime-evaluated-decorators = [
@@ -147,12 +142,14 @@ runtime-evaluated-decorators = [
 "examples/hello/*.py" = ["T201"]
 "examples/from_prefect/*.py" = ["T201"]
 "examples/lab/runtime.py" = ["T201"]
+"examples/lab/memload.py" = ["T201"]
 "examples/benchmark/run.py" = ["S607", "T201"]
 "examples/labels.py" = ["T201"]
 "examples/stack.py" = ["S603", "T201"]
 "examples/workloads/demo.py" = ["T201"]
 "bench/cold.py" = ["T201"]
 "bench/load.py" = ["T201"]
+"bench/memory_load.py" = ["T201"]
 "bench/observers.py" = ["S607", "T201"]
 "bench/recovery.py" = ["T201"]
 "bench/report.py" = ["T201"]

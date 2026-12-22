@@ -4,13 +4,15 @@
 
 import asyncio
 import collections
+import ctypes
+import gc
 import hashlib
 import json
 import os
 import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from threading import RLock
@@ -45,6 +47,27 @@ _CANCEL_GRACE_MAX_S = 2.0
 _ACK_ATTEMPTS = 3
 _ACK_TIMEOUT_S = 10
 _ACK_WINDOW_S = _ACK_ATTEMPTS * _ACK_TIMEOUT_S
+_TRIM_DELAY_S = float(os.environ.get("QUEUECUMBER_MALLOC_TRIM_DELAY_S", "1.5"))
+
+
+class _PoolResources(dict[str, object]):
+    """Map pool names to their initialized lifespan resource objects."""
+
+
+def _load_malloc_trim() -> Callable[[int], int] | None:
+    if (
+        os.environ.get("QUEUECUMBER_MALLOC_TRIM") != "1"
+        and os.environ.get("PYTHONMALLOC") != "malloc"
+    ):
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        trim = libc.malloc_trim
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+    except OSError, AttributeError:
+        return None
+    return trim
 
 
 def _set_event() -> asyncio.Event:
@@ -298,6 +321,12 @@ class _Channel:
     _fatal: BaseException | None = None
     _fatal_event: asyncio.Event = field(default_factory=asyncio.Event)
     _grace_s: float | None = None
+    _malloc_trim: Callable[[int], int] | None = field(default_factory=_load_malloc_trim)
+    _trim_handle: asyncio.TimerHandle | None = field(
+        default=None,
+        init=False,
+        repr=False,
+    )
 
     async def send(self, corr: str, **body: Unpack[ExecutorMessage]) -> None:
         b = p.Envelope(
@@ -492,19 +521,50 @@ class _Channel:
                 raise ValueError(error_message)
             flag.set()
 
+    def _resolve_task_target(
+        self,
+        pool: str,
+        msg: p.Envelope,
+        resources: object,
+    ) -> tuple[p.Task, float, object]:
+        allowed_pools = tuple(name for name in pool.split(",") if name)
+        if msg.HasField("workflow_activation"):
+            field_name = "workflow_activation"
+            task = msg.workflow_activation.task
+            budget_s = 0.0
+        elif msg.HasField("activity_task"):
+            field_name = "activity_task"
+            task = msg.activity_task.task
+            budget_s = msg.activity_task.heartbeat_timeout_ms / 1000
+        else:
+            error_message = "pool"
+            raise ValueError(error_message)
+        handler_pool = get_app().handlers[task.handler].definition["pool"]
+        if handler_pool not in allowed_pools:
+            error_message = "wrong pool"
+            raise ValueError(error_message)
+        expected_field = (
+            "workflow_activation" if handler_pool == "workflow" else "activity_task"
+        )
+        if field_name != expected_field:
+            error_message = "pool"
+            raise ValueError(error_message)
+        task_resources = (
+            resources.get(handler_pool)
+            if isinstance(resources, _PoolResources)
+            else resources
+        )
+        return task, budget_s, task_resources
+
     def _spawn_task(self, pool: str, msg: p.Envelope, resources: object) -> None:
         if self._closing:
             error_message = "draining"
             raise ValueError(error_message)
-        field_name = "workflow_activation" if pool == "workflow" else "activity_task"
-        if not msg.HasField(field_name):
-            error_message = "pool"
-            raise ValueError(error_message)
-        request = getattr(msg, field_name)
-        task = request.task
-        if get_app().handlers[task.handler].definition["pool"] != pool:
-            error_message = "wrong pool"
-            raise ValueError(error_message)
+        task, budget_s, task_resources = self._resolve_task_target(
+            pool,
+            msg,
+            resources,
+        )
         corr = msg.correlation_id
         if corr in self._active:
             error_message = "duplicate task"
@@ -515,11 +575,6 @@ class _Channel:
         token = p.Token()
         token.CopyFrom(task.token)
         loop = asyncio.get_running_loop()
-        budget_s = (
-            request.heartbeat_timeout_ms / 1000
-            if field_name == "activity_task"
-            else 0.0
-        )
         entry = _ActiveTask(
             corr=corr,
             token=token,
@@ -529,6 +584,9 @@ class _Channel:
             last_progress=loop.time(),
             ack_future=loop.create_future(),
         )
+        if self._trim_handle is not None:
+            self._trim_handle.cancel()
+            self._trim_handle = None
         self._active[corr] = entry
         self._all_idle.clear()
         if len(self._active) == 1 or budget_s > 0:
@@ -537,7 +595,7 @@ class _Channel:
         async def run() -> ExecutorMessage:
             result = await execute(
                 msg,
-                resources,
+                task_resources,
                 partial(entry.record_progress, loop),
                 entry.cancel,
                 partial(self.permit, self._pending_permits, entry.token),
@@ -581,11 +639,24 @@ class _Channel:
             error_message = "ack"
             raise ValueError(error_message)
 
+    def _run_idle_trim(self) -> None:
+        self._trim_handle = None
+        if not self._active and self._malloc_trim is not None:
+            gc.collect()
+            self._malloc_trim(0)
+
     def _release_active(self, corr: str) -> _ActiveTask | None:
         entry = self._active.pop(corr, None)
         if entry is not None and not self._active:
             self._heartbeat_changed.set()
             self._all_idle.set()
+            if self._malloc_trim is not None:
+                if self._trim_handle is not None:
+                    self._trim_handle.cancel()
+                self._trim_handle = asyncio.get_running_loop().call_later(
+                    _TRIM_DELAY_S,
+                    self._run_idle_trim,
+                )
         return entry
 
     async def _run_task(self, entry: _ActiveTask) -> None:
@@ -667,6 +738,9 @@ class _Channel:
             raise self._fatal
 
     async def _stop_tasks(self, *tasks: asyncio.Task[None]) -> None:
+        if self._trim_handle is not None:
+            self._trim_handle.cancel()
+            self._trim_handle = None
         for task in tasks:
             task.cancel()
             with suppress(asyncio.CancelledError):
@@ -726,7 +800,11 @@ async def main(
 ) -> None:
     """Register the executor and process tasks until the worker drains it."""
     slot_count = int(slots)
-    if slot_count < 1 or (pool != "async_io" and slot_count != 1):
+    pools = tuple(name for name in pool.split(",") if name)
+    if not pools or slot_count < 1:
+        msg = "slots"
+        raise ValueError(msg)
+    if "isolated" in pools and (len(pools) > 1 or slot_count != 1):
         msg = "slots"
         raise ValueError(msg)
     diagnostics.start()
@@ -746,7 +824,7 @@ async def main(
             ],
         )
         for h in get_app().handlers.values()
-        if h.definition["pool"] == pool
+        if h.definition["pool"] in pools
     ]
     await channel.send(
         correlation,
@@ -766,14 +844,20 @@ async def main(
         if reg.registered.heartbeat_interval_ms
         else _DEFAULT_HEARTBEAT_S
     )
-    if pool in ("blocking_io", "isolated"):
+    if "blocking_io" in pools or "isolated" in pools:
         asyncio.get_running_loop().set_default_executor(
-            ThreadPoolExecutor(max_workers=1),
+            ThreadPoolExecutor(max_workers=slot_count),
         )
 
-    async with get_app().resources(pool) as resources:
+    async with AsyncExitStack() as stack:
+        pool_resources = _PoolResources()
+        for name in sorted(pools):
+            if name != "workflow":
+                pool_resources[name] = await stack.enter_async_context(
+                    get_app().resources(name),
+                )
         await channel.send(correlation, ready=p.Ready(slots=slot_count))
-        drain_corr = await channel.serve(pool, resources, interval_s)
+        drain_corr = await channel.serve(pool, pool_resources, interval_s)
     await channel.send(drain_corr, drained=p.Drained())
     writer.close()
     await writer.wait_closed()

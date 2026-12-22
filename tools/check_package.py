@@ -187,8 +187,14 @@ assert Client(App("cloud"), "cloud", "shop", backend=backend).backend is backend
 assert not any(k.startswith('queuecumber._runtime') for k in sys.modules)
 for old in ('backends', 'storage', 'cli', 'watcher', 'operations', 'management'):
     assert find_spec('queuecumber.' + old) is None
-assert 'google.protobuf' not in sys.modules
-assert all(find_spec(name) is None for name in ('alembic', 'psycopg', 'sqlalchemy'))
+assert 'google.protobuf' not in sys.modules and 'pydantic' not in sys.modules
+assert all(
+    find_spec(name) is None
+    for name in (
+        'alembic', 'psycopg', 'sqlalchemy',
+        'pydantic', 'pydantic_settings', 'google.protobuf',
+    )
+)
 """,
         )
         run(python, "-I", root / "examples/hello/basic.py")
