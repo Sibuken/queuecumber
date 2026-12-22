@@ -27,6 +27,37 @@ def test_release_tag() -> None:
             validate_tag(value, version)
 
 
+def test_build_only_on_published_release() -> None:
+    data = yaml.safe_load(Path(".github/workflows/pypi.yml").read_text())
+    assert data[True] == {"release": {"types": ["published"]}}
+    steps = data["jobs"]["build"]["steps"]
+    gate = next(step for step in steps if "recovery.yml" in step.get("run", ""))
+    assert "if" not in gate
+    assert "compare/master...$GITHUB_SHA" in gate["run"]
+    assert (
+        '[[ "$compare_status" == behind || "$compare_status" == identical ]] || exit 1'
+        in gate["run"]
+    )
+    assert "supply.yml" in gate["run"]
+    assert "head_sha=$GITHUB_SHA" in gate["run"]
+    wheel = next(step for step in steps if "check_package.py" in step.get("run", ""))
+    assert steps.index(gate) < steps.index(wheel)
+    assert (
+        wheel["env"]["TAG"]
+        == gate["env"]["TAG"]
+        == "${{ github.event.release.tag_name }}"
+    )
+    assert '--release-tag "$TAG"' in wheel["run"]
+
+    recovery = yaml.safe_load(Path(".github/workflows/recovery.yml").read_text())
+    commands = [step.get("run", "") for step in recovery["jobs"]["verify"]["steps"]]
+    assert any("test-supply" in command for command in commands)
+    assert all(
+        "check-package" not in command and "check_package.py" not in command
+        for command in commands
+    )
+
+
 def test_release_permissions() -> None:
     data = yaml.safe_load(Path(".github/workflows/pypi.yml").read_text())
     assert data["permissions"] == {"contents": "read"}
@@ -34,17 +65,17 @@ def test_release_permissions() -> None:
     assert build.get("permissions", {}).get("id-token") is None
     publish = data["jobs"]["publish"]
     assert publish["permissions"] == {"id-token": "write"}
-    assert "github.event_name == 'push'" in publish["if"]
+    assert "github.event_name == 'release'" in publish["if"]
+    assert "github.event.action == 'published'" in publish["if"]
     assert "github.ref_type == 'tag'" in publish["if"]
     assert "github.repository == 'Sibuken/queuecumber'" in publish["if"]
-    triggers = data[True]
-    assert triggers["push"]["tags"] == ["v*.*.*"]
-    assert "workflow_dispatch" in triggers
-    assert "inputs" not in (triggers["workflow_dispatch"] or {})
     release = data["jobs"]["release"]
     assert release["needs"] == "publish"
     assert release["permissions"] == {"contents": "write"}
-    assert "gh release create" in release["steps"][-1]["run"]
+    attach = release["steps"][-1]
+    assert attach["env"]["TAG"] == "${{ github.event.release.tag_name }}"
+    assert 'gh release upload "$TAG"' in attach["run"]
+    assert "gh release create" not in attach["run"]
     assert publish["environment"]["name"] == "pypi"
     assert publish["needs"] == "build"
     setup, download, upload = publish["steps"]
