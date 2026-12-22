@@ -1,6 +1,6 @@
 //! Adjust only future offers. Running attempts retain their slot and lease.
 use super::{
-    Slot,
+    Slot, SlotState,
     resources::{Resources, Sample},
     sizing::Plan,
 };
@@ -27,6 +27,8 @@ struct Limit {
     idle: u8,
     used: bool,
     saturated: bool,
+    recovering_idle: bool,
+    reclaim: bool,
 }
 
 impl Limit {
@@ -39,6 +41,8 @@ impl Limit {
             idle: 0,
             used: false,
             saturated: false,
+            recovering_idle: false,
+            reclaim: false,
         }
     }
     fn update(&mut self, pressure: bool, can_grow: bool, running: usize) {
@@ -57,49 +61,72 @@ impl Limit {
         };
         if self.idle >= IDLE_WINDOWS {
             self.target = 1;
+            self.recovering_idle = true;
+            self.reclaim = true;
         } else if self.pressure >= 2 {
+            self.recovering_idle = false;
             self.target = self.target.div_ceil(2);
             self.pressure = 0;
         } else if self.busy >= 3 {
-            self.target = (self.target + 1).min(self.ceiling);
+            let next = if self.recovering_idle {
+                self.target * 2
+            } else {
+                self.target + 1
+            };
+            self.target = next.min(self.ceiling);
+            self.recovering_idle &= self.target < self.ceiling;
+            self.reclaim = false;
             self.busy = 0;
         }
     }
-    // All processes in one pool have the same width and consecutive slots.
-    // Count only healthy capacity. A failed executor cannot be the reason to
-    // leave the last usable one asleep.
+    // Each process owns consecutive slots of equal width. Reserve capacity
+    // while starting, but only let warm processes replace other warm ones.
     fn resize(&self, pool: &str, slots: &mut [Slot]) {
         let Some(start) = slots.iter().position(|s| s.pool == pool) else {
             return;
         };
-        let width = slots[start].width;
-        let mut kept = 0;
-        for group in slots[start..]
-            .chunks_mut(width)
-            .take_while(|g| g[0].pool == pool)
-        {
-            let parked = *group[0].stop.borrow();
-            if parked {
-                if kept < self.target {
-                    group[0].stop.send_replace(false);
-                    kept += width;
+        let len = slots[start..].iter().take_while(|s| s.pool == pool).count();
+        let slots = &mut slots[start..start + len];
+        let width = slots[0].width;
+        let mut warm = slots
+            .iter()
+            .filter(|s| s.busy() || (s.state == SlotState::Warm && s.offered()))
+            .count();
+        if self.reclaim {
+            // Prefer the earlier processes used first by the scheduler. A
+            // busy process anywhere in the pool keeps all its leases.
+            for group in slots.rchunks_exact_mut(width) {
+                if warm < self.target + width {
+                    break;
                 }
-            } else if kept >= self.target
-                && self.idle >= IDLE_WINDOWS
-                && group.iter().all(|s| s.warm && s.offered())
-            {
-                // The scheduler exclusively owns the offers. Do not drop the
-                // senders before the executor has entered its drain path.
-                for s in group.iter_mut() {
-                    s.warm = false;
-                    s.lazy = true;
-                }
-                group[0].stop.send_replace(true);
-            } else {
-                kept += group
+                if group
                     .iter()
-                    .filter(|s| s.warm && (s.busy() || s.offered()))
-                    .count();
+                    .all(|s| s.state == SlotState::Warm && s.offered())
+                {
+                    for slot in group.iter_mut() {
+                        slot.state = SlotState::Parked;
+                    }
+                    // Retain offer senders until the executor starts draining.
+                    group[0].stop.send_replace(true);
+                    warm -= width;
+                }
+            }
+        }
+        let pending = slots
+            .iter()
+            .filter(|s| matches!(s.state, SlotState::Starting | SlotState::Waking))
+            .count();
+        let mut needed = self.target.saturating_sub(warm + pending);
+        for group in slots.chunks_exact_mut(width) {
+            if needed == 0 {
+                break;
+            }
+            if group[0].state == SlotState::Parked {
+                for slot in group.iter_mut() {
+                    slot.state = SlotState::Waking;
+                }
+                group[0].stop.send_replace(false);
+                needed = needed.saturating_sub(width);
             }
         }
     }
@@ -146,16 +173,23 @@ impl Controller {
             .as_ref()
             .map_or(0., |prev| sample.cores_since(prev));
         let quota = self.initial.cpu.min(sample.system.cpu);
-        let ram = self.initial.memory_mib.unwrap_or(0);
-        let free = sample.system.memory_mib.unwrap_or(0);
-        let pressure =
-            sample.system.memory_pressure || free < ram / 10 || sample.rss_mib * 10 >= ram * 9;
-        let headroom =
-            can_grow && free >= ram / 5 && sample.rss_mib * 5 < ram * 4 && cpu < quota * 0.8;
+        let free = sample.system.memory_mib;
+        let pressure = sample.system.memory_pressure
+            || self.initial.memory_mib.is_some_and(|ram| {
+                free.is_some_and(|m| m * 10 < ram) || sample.rss_mib * 10 >= ram * 9
+            });
+        let headroom = can_grow
+            && cpu < quota * 0.8
+            && self.initial.memory_mib.is_some_and(|ram| {
+                free.is_none_or(|m| m * 5 >= ram) && sample.rss_mib * 5 < ram * 4
+            });
         self.previous = Some(sample);
         for (pool, limit) in &mut self.pools {
             let running = slots.iter().filter(|s| s.pool == *pool && s.busy()).count();
             let old = limit.target;
+            if pressure && limit.pressure > 0 {
+                limit.reclaim = true;
+            }
             limit.update(pressure || cpu >= quota * 0.95, headroom, running);
             if limit.target != old {
                 eprintln!(
@@ -172,7 +206,7 @@ impl Controller {
             let running = slots.iter().filter(|s| s.pool == *pool && s.busy()).count();
             let mut free = limit.target.saturating_sub(running);
             for s in slots.iter_mut().filter(|s| s.pool == *pool) {
-                s.allowed = s.busy() || (s.warm && s.offered() && free > 0);
+                s.allowed = s.busy() || (s.state == SlotState::Warm && s.offered() && free > 0);
                 if s.allowed && !s.busy() {
                     free -= 1;
                 }
@@ -184,6 +218,7 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::{oneshot, watch};
     #[test]
     fn failed_first_process_does_not_strand_parked_capacity() {
         let mut slots: Vec<_> = [false, true]
@@ -194,9 +229,12 @@ mod tests {
                     pool: "blocking_io".into(),
                     width: 1,
                     offer: None,
-                    warm: false,
+                    state: if paused {
+                        SlotState::Parked
+                    } else {
+                        SlotState::Failed
+                    },
                     allowed: false,
-                    lazy: paused,
                     stop,
                     pid: None,
                 }
@@ -259,9 +297,8 @@ mod tests {
                     pool: name.into(),
                     width: 1,
                     offer: Some(send),
-                    warm: true,
+                    state: SlotState::Warm,
                     allowed: true,
-                    lazy: false,
                     stop,
                     pid: None,
                 }
@@ -271,15 +308,14 @@ mod tests {
         c.observe(sample, &mut slots, true);
         c.apply(&mut slots);
         assert!(slots[0].available() && slots[2].available());
-        assert!(!slots[1].available() && slots[1].lazy && *gates[1].borrow());
+        assert!(!slots[1].available() && slots[1].paused() && *gates[1].borrow());
         // Saturation on the first executor eventually wakes the second.
         slots[0].offer.take();
         for _ in 0..3 {
             c.observe(Sample::idle(false), &mut slots, true);
         }
         assert!(!*gates[1].borrow());
-        slots[1].warm = true;
-        slots[1].lazy = false;
+        slots[1].state = SlotState::Warm;
         slots[1].offer.take();
         for _ in 0..2 {
             c.observe(Sample::idle(true), &mut slots, true);
@@ -293,5 +329,123 @@ mod tests {
         c.apply(&mut slots);
         assert!(!slots[0].available());
         assert!(slots[1].busy() && slots[2].available());
+    }
+
+    fn setup(
+        n: usize,
+    ) -> (
+        Controller,
+        Vec<Slot>,
+        Vec<oneshot::Receiver<super::super::Job>>,
+    ) {
+        let c = Controller {
+            initial: Sample::idle(false).system,
+            previous: None,
+            next: None,
+            pools: BTreeMap::from([("isolated".to_string(), Limit::new(n))]),
+        };
+        let mut receivers = vec![];
+        let slots = (0..n)
+            .map(|_| {
+                let (send, recv) = oneshot::channel();
+                receivers.push(recv);
+                Slot {
+                    pool: "isolated".into(),
+                    width: 1,
+                    offer: Some(send),
+                    state: SlotState::Warm,
+                    allowed: true,
+                    stop: watch::channel(false).0,
+                    pid: None,
+                }
+            })
+            .collect();
+        (c, slots, receivers)
+    }
+    #[test]
+    fn memory_pressure_releases_idle_processes_while_busy() {
+        let (mut c, mut slots, _rx) = setup(4);
+        slots[3].offer.take();
+        c.observe(Sample::idle(true), &mut slots, true);
+        assert!(slots.iter().all(|s| !*s.stop.borrow()));
+        for _ in 0..3 {
+            c.observe(Sample::idle(true), &mut slots, true);
+        }
+        c.apply(&mut slots);
+        assert_eq!(c.pools["isolated"].target, 1);
+        assert!(slots[3].busy() && slots[3].allowed && !*slots[3].stop.borrow());
+        assert!(slots[..3].iter().all(|s| *s.stop.borrow()));
+    }
+    #[test]
+    fn unknown_free_memory_does_not_override_explicit_limit() {
+        let (mut c, mut slots, _rx) = setup(4);
+        c.initial.memory_source = "QUEUECUMBER_MEMORY_LIMIT";
+
+        for _ in 0..4 {
+            let mut s = Sample::idle(false);
+            s.system.memory_mib = None;
+            c.observe(s, &mut slots, true);
+        }
+        assert_eq!(c.pools["isolated"].target, 4);
+        for _ in 0..2 {
+            let mut high = Sample::idle(false);
+            high.system.memory_mib = None;
+            high.rss_mib = 3800;
+            c.observe(high, &mut slots, true);
+        }
+        assert_eq!(c.pools["isolated"].target, 2);
+    }
+    #[test]
+    fn slow_start_reserves_capacity_without_offering_slots() {
+        let (mut c, mut slots, _rx) = setup(4);
+        for _ in 0..12 {
+            c.observe(Sample::idle(false), &mut slots, true);
+        }
+        slots[0].offer.take();
+        for _ in 0..3 {
+            c.observe(Sample::idle(false), &mut slots, true);
+        }
+        assert_eq!(c.pools["isolated"].target, 2);
+        assert!(!*slots[1].stop.borrow());
+        assert!(*slots[2].stop.borrow());
+        c.observe(Sample::idle(false), &mut slots, true);
+        c.apply(&mut slots);
+        assert!(!slots[1].available());
+        assert!(*slots[2].stop.borrow());
+    }
+    #[test]
+    fn exhausted_restart_budget_clears_parked_readiness() {
+        let (mut c, mut slots, _rx) = setup(3);
+        for _ in 0..IDLE_WINDOWS {
+            c.observe(Sample::idle(false), &mut slots, true);
+        }
+        assert!(slots[1].paused() && slots[1].ready());
+        slots[0].offer.take();
+        for _ in 0..3 {
+            c.observe(Sample::idle(false), &mut slots, true);
+        }
+        assert_eq!(slots[1].state, SlotState::Waking);
+        slots[1].failed(false);
+        assert_eq!(slots[1].state, SlotState::Starting);
+        slots[1].failed(true);
+        c.observe(Sample::idle(false), &mut slots, true);
+        c.apply(&mut slots);
+        assert!(!slots[1].ready() && !slots[1].paused() && !slots[1].available());
+        assert_eq!(slots[2].state, SlotState::Waking);
+    }
+
+    #[test]
+    fn ramp_after_idle() {
+        let mut p = Limit::new(8);
+        for _ in 0..12 {
+            p.update(false, true, 0);
+        }
+        assert_eq!(p.target, 1);
+        for expected in [2, 4, 8] {
+            for _ in 0..3 {
+                p.update(false, true, p.target);
+            }
+            assert_eq!(p.target, expected);
+        }
     }
 }

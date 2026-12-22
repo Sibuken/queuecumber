@@ -189,18 +189,39 @@ impl Plan {
 
     fn expand(&mut self, init: &Session) {
         let cpu = self.resources.cpu;
+        let target = ((cpu * 2.) as usize).clamp(1, 8);
+        // Reserve cheap slots on the first event loop before buying whole
+        // compute processes. Otherwise spare CPUs can crowd out async work.
+        if self.automatic.contains("async_io") && self.automatic.contains("isolated") {
+            self.choose(
+                init,
+                "async_io",
+                (2..=target.min(4)).rev().map(|slots| PoolConfig::Detailed {
+                    processes: 1,
+                    slots,
+                }),
+            );
+        }
         if self.automatic.contains("isolated") {
             let n = ((cpu * 0.75) as usize).clamp(1, 16);
             self.choose(init, "isolated", (2..=n).rev().map(PoolConfig::Count));
         }
         if self.automatic.contains("async_io") {
-            let target = ((cpu * 2.) as usize).clamp(1, 8);
             // Four event loops retained batch throughput in the orders bench.
             // If that exceeds the budget, try packing the same work more tightly.
-            let candidates = [(4, 2), (2, 4), (2, 3), (1, 4), (1, 3), (1, 2)]
-                .into_iter()
-                .filter(|(processes, slots)| processes * slots <= target)
-                .map(|(processes, slots)| PoolConfig::Detailed { processes, slots });
+            let candidates = [
+                (4, 2),
+                (2, 4),
+                (3, 2),
+                (2, 3),
+                (2, 2),
+                (1, 4),
+                (1, 3),
+                (1, 2),
+            ]
+            .into_iter()
+            .filter(|(processes, slots)| processes * slots <= target)
+            .map(|(processes, slots)| PoolConfig::Detailed { processes, slots });
             self.choose(init, "async_io", candidates);
         }
         if self.automatic.contains("blocking_io") && cpu >= 2. {
@@ -234,7 +255,10 @@ impl Plan {
             break;
         }
         for cause in denied {
-            self.notes.push(format!("{pool} constrained by {cause}"));
+            let note = format!("{pool} constrained by {cause}");
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
+            }
         }
     }
 
@@ -399,6 +423,22 @@ mod tests {
             memory_pressure: false,
         }
     }
+    #[test]
+    fn spread_async_slots_and_protect_io_on_tight_budgets() {
+        let catalog = test_catalog();
+        for n in [2, 3, 4] {
+            let p = Plan::build(&catalog, "auto", resources(n as f64, 2048)).unwrap();
+            assert_eq!(
+                p.report()["pools"]["async_io"],
+                json!({"processes":n,"slots":2})
+            );
+        }
+        let p = Plan::build(&catalog, "auto", resources(16., 1200)).unwrap();
+        assert_eq!(p.capacity["async_io"], 4);
+        assert_eq!(p.capacity["isolated"], 3);
+        assert_eq!(p.estimated_mib, 928);
+    }
+
     #[test]
     fn auto_mixed_and_manual_caps() {
         let catalog = test_catalog();

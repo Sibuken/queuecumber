@@ -70,32 +70,87 @@ pub(crate) async fn renew_lease(
 
 pub(crate) enum Event {
     Available(usize, oneshot::Sender<Job>),
-    Failed(usize),
+    Failed { first: usize, exhausted: bool },
     Restart,
     Pid(usize, Option<u32>),
     Sample(resources::Sample),
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SlotState {
+    Lazy,
+    Starting,
+    Warm,
+    Parked,
+    Waking,
+    Failed,
+}
+
 struct Slot {
     pool: String,
     offer: Option<oneshot::Sender<Job>>,
-    warm: bool,
-    lazy: bool,
+    state: SlotState,
     allowed: bool,
     width: usize,
     stop: watch::Sender<bool>,
     pid: Option<u32>,
 }
 impl Slot {
+    fn ready(&self) -> bool {
+        matches!(
+            self.state,
+            SlotState::Warm | SlotState::Lazy | SlotState::Parked | SlotState::Waking
+        )
+    }
+    fn paused(&self) -> bool {
+        self.state == SlotState::Parked || (self.state == SlotState::Warm && !self.allowed)
+    }
+    fn failed(&mut self, exhausted: bool) {
+        self.offer = None;
+        self.state = if exhausted {
+            SlotState::Failed
+        } else if *self.stop.borrow() {
+            SlotState::Parked
+        } else {
+            SlotState::Starting
+        };
+    }
     fn available(&self) -> bool {
-        self.allowed && self.warm && self.offered()
+        self.allowed && self.state == SlotState::Warm && self.offered()
     }
     fn busy(&self) -> bool {
-        self.warm && self.offer.is_none()
+        self.state == SlotState::Warm && self.offer.is_none()
     }
     fn offered(&self) -> bool {
         self.offer.as_ref().is_some_and(|o| !o.is_closed())
     }
 }
+
+struct ProcessControl {
+    stop: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
+}
+
+impl ProcessControl {
+    async fn wait_for_start(&mut self, delay: Duration) -> bool {
+        // Only a worker shutdown may cancel supervision. Check the latest
+        // park request after backoff, even if it changed while waiting.
+        if !delay.is_zero() {
+            tokio::select! {
+                biased;
+                _ = self.shutdown.changed() => return false,
+                _ = sleep(delay) => {},
+            }
+        }
+        while *self.stop.borrow_and_update() {
+            tokio::select! {
+                _ = self.shutdown.changed() => return false,
+                change = self.stop.changed() => if change.is_err() { return false; },
+            }
+        }
+        !*self.shutdown.borrow()
+    }
+}
+
 struct Process {
     db: Arc<dyn Journal>,
     index: usize,
@@ -103,8 +158,7 @@ struct Process {
     slots: usize,
     slot_indices: Vec<usize>,
     events: mpsc::Sender<Event>,
-    stop: watch::Receiver<bool>,
-    shutdown: watch::Receiver<bool>,
+    control: ProcessControl,
 }
 impl Process {
     async fn supervise(mut self, init: Session, lazy: bool) -> Result<()> {
@@ -114,7 +168,7 @@ impl Process {
             loop {
                 let demand = self.db.demand(&queue, &self.pool, &build);
                 tokio::select! {
-                    _=self.stop.changed()=>return Ok(()),
+                    _=self.control.shutdown.changed()=>return Ok(()),
                     result=timeout(Duration::from_secs(3),demand)=>match result{
                         Ok(Ok(true))=>break,
                         Ok(Ok(false))=>{},
@@ -122,23 +176,21 @@ impl Process {
                     }
                 }
                 sleep(Duration::from_millis(500)).await;
-                if *self.stop.borrow() {
+                if *self.control.shutdown.borrow() {
                     return Ok(());
                 }
             }
         }
 
         let mut failures = VecDeque::new();
-        loop {
-            // A parked executor keeps its restart history. Wake only when the
-            // supervisor grants its pool capacity or the worker is draining.
-            while *self.stop.borrow_and_update() {
-                if *self.shutdown.borrow() || self.stop.changed().await.is_err() {
-                    return Ok(());
-                }
-            }
-            if *self.shutdown.borrow() {
-                return Ok(());
+        let mut delay = Duration::ZERO;
+        while self.control.wait_for_start(delay).await {
+            if !delay.is_zero() {
+                self.events
+                    .send(Event::Restart)
+                    .await
+                    .map_err(Error::other)?;
+                delay = Duration::ZERO;
             }
             let result = timeout(
                 Duration::from_secs(10),
@@ -157,7 +209,7 @@ impl Process {
                             self.db.clone(),
                             &self.slot_indices,
                             &self.events,
-                            &mut self.stop,
+                            &mut self.control.stop,
                         )
                         .await;
                     self.events
@@ -187,15 +239,6 @@ impl Process {
                 "process failure pool={} index={} reason={error}",
                 self.pool, self.index
             );
-            for &slot_idx in &self.slot_indices {
-                self.events
-                    .send(Event::Failed(slot_idx))
-                    .await
-                    .map_err(Error::other)?;
-            }
-            if *self.shutdown.borrow() {
-                return Err(error);
-            }
             let now = Instant::now();
             failures.push_back(now);
             while failures
@@ -204,18 +247,26 @@ impl Process {
             {
                 failures.pop_front();
             }
-            if failures.len() >= 4 {
+            let exhausted = failures.len() >= 4;
+            self.events
+                .send(Event::Failed {
+                    first: self.slot_indices[0],
+                    exhausted,
+                })
+                .await
+                .map_err(Error::other)?;
+            if *self.control.shutdown.borrow() {
+                return Err(error);
+            }
+            if exhausted {
                 eprintln!("restart limit pool={} index={}", self.pool, self.index);
                 return Ok(());
             }
             let ms = (100u64 << failures.len()) + rand::random_range(0..100);
             eprintln!("backoff pool={} ms={ms}", self.pool);
-            tokio::select! {_=self.stop.changed()=>return Ok(()),_=sleep(Duration::from_millis(ms))=>{}}
-            self.events
-                .send(Event::Restart)
-                .await
-                .map_err(Error::other)?;
+            delay = Duration::from_millis(ms);
         }
+        Ok(())
     }
 }
 
@@ -231,7 +282,11 @@ impl Scheduler {
     async fn scan(&mut self, db: &dyn Journal) -> Result<Duration> {
         self.admission.apply(&mut self.slots);
         let mut slots = BTreeMap::new();
-        for slot in self.slots.iter().filter(|s| s.warm && s.allowed) {
+        for slot in self
+            .slots
+            .iter()
+            .filter(|s| s.state == SlotState::Warm && s.allowed)
+        {
             *slots.entry(slot.pool.clone()).or_insert(0usize) += 1;
         }
         let worker = WorkerInfo {
@@ -241,7 +296,7 @@ impl Scheduler {
             build: self.build.clone(),
             active: env::var_os("STANDBY").is_none(),
             slots,
-            ready: self.slots.iter().all(|s| s.warm || s.lazy) && !self.stopping,
+            ready: self.slots.iter().all(Slot::ready) && !self.stopping,
         };
         let mut free = Vec::new();
         if !self.stopping {
@@ -285,7 +340,7 @@ impl Scheduler {
                     println!("dispatch {} {}", self.session, json!(request.owner.token));
                     let offer = slot.offer.take().expect("checked free slot");
                     if let Err(job) = offer.send(Job { request, claimed }) {
-                        slot.warm = false;
+                        slot.state = SlotState::Starting;
                         if pool != "workflow" {
                             unsent.push(job.request);
                         }
@@ -385,8 +440,11 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
             scheduler.slots.push(Slot {
                 pool: spec.pool.clone(),
                 offer: None,
-                warm: false,
-                lazy: spec.lazy,
+                state: if spec.lazy {
+                    SlotState::Lazy
+                } else {
+                    SlotState::Starting
+                },
                 width: spec.slots,
                 allowed: true,
                 stop: pause.clone(),
@@ -400,8 +458,10 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
             slots: spec.slots,
             slot_indices,
             events: tx.clone(),
-            shutdown: stop.subscribe(),
-            stop: paused,
+            control: ProcessControl {
+                shutdown: stop.subscribe(),
+                stop: paused,
+            },
         };
         tasks.spawn(process.supervise(init.clone(), spec.lazy));
     }
@@ -464,24 +524,15 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
         }
         health.send_modify(|h| {
             h.updated = Instant::now();
-            h.ready = connection_ok
-                && !scheduler.stopping
-                && scheduler.slots.iter().all(|s| s.warm || s.lazy);
+            h.ready =
+                connection_ok && !scheduler.stopping && scheduler.slots.iter().all(Slot::ready);
             if h.ready && !h.started {
                 println!("ready {}", scheduler.session);
             }
             h.started |= h.ready;
             h.available = scheduler.slots.iter().filter(|s| s.available()).count();
-            h.paused = scheduler
-                .slots
-                .iter()
-                .filter(|s| !s.allowed && (s.warm || s.lazy))
-                .count();
-            h.busy = scheduler
-                .slots
-                .iter()
-                .filter(|s| s.warm && s.offer.is_none())
-                .count();
+            h.paused = scheduler.slots.iter().filter(|s| s.paused()).count();
+            h.busy = scheduler.slots.iter().filter(|s| s.busy()).count();
         });
         let remaining = terminated.map_or(Duration::MAX, |t: Instant| {
             budget.saturating_sub(t.elapsed())
@@ -506,12 +557,13 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
                     match event {
                         Event::Available(i, offer) => {
                             scheduler.slots[i].offer = Some(offer);
-                            scheduler.slots[i].warm = true;
-                            scheduler.slots[i].lazy = false;
+                            scheduler.slots[i].state = SlotState::Warm;
                         }
-                        Event::Failed(i) => {
-                            scheduler.slots[i].offer = None;
-                            scheduler.slots[i].warm = false;
+                        Event::Failed { first, exhausted } => {
+                            let end = first + scheduler.slots[first].width;
+                            for slot in &mut scheduler.slots[first..end] {
+                                slot.failed(exhausted);
+                            }
                         }
                         Event::Sample(sample)=>{
                             if !scheduler.stopping{
@@ -526,5 +578,25 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
             _ = notifications.changed() => {},
             _ = sleep(delay.min(remaining)) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn reactivation_during_backoff_does_not_end_supervision() {
+        let (park, stop) = watch::channel(true);
+        let (end, shutdown) = watch::channel(false);
+        let mut control = ProcessControl { stop, shutdown };
+        let start = control.wait_for_start(Duration::from_millis(5));
+        let wake = async {
+            park.send_replace(false);
+        };
+        let (active, ()) = tokio::join!(biased; start, wake);
+        assert!(active);
+        park.send_replace(true);
+        end.send_replace(true);
+        assert!(!control.wait_for_start(Duration::from_secs(30)).await);
     }
 }

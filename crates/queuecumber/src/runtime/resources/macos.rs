@@ -26,7 +26,28 @@ pub(super) fn probe(r: &mut Resources) {
     }
 }
 
+// PROC_PIDTASKINFO counts Mach absolute ticks. The ratio depends on the CPU.
+fn tick_seconds(numer: u32, denom: u32) -> Option<f64> {
+    (numer != 0 && denom != 0).then(|| f64::from(numer) / f64::from(denom) / 1e9)
+}
+
+#[allow(deprecated)]
+fn timebase() -> Option<f64> {
+    static SECONDS: OnceLock<Option<f64>> = OnceLock::new();
+    *SECONDS.get_or_init(|| {
+        let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: the kernel writes to a valid, correctly sized timebase struct.
+        if unsafe { libc::mach_timebase_info(&mut info) } != 0 {
+            return None;
+        }
+        tick_seconds(info.numer, info.denom)
+    })
+}
+
 pub(super) fn usage(pid: u32) -> Option<(f64, u64)> {
+    if pid == 0 {
+        return None;
+    }
     let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
     // SAFETY: PROC_PIDTASKINFO writes at most size bytes to this matching struct.
     unsafe {
@@ -42,8 +63,17 @@ pub(super) fn usage(pid: u32) -> Option<(f64, u64)> {
             return None;
         }
         Some((
-            (info.pti_total_user + info.pti_total_system) as f64 / 1e9,
+            (info.pti_total_user + info.pti_total_system) as f64 * timebase()?,
             info.pti_resident_size,
         ))
     }
+}
+
+#[test]
+fn cpu_ticks_follow_the_host_timebase() {
+    assert_eq!(usage(0), None);
+    assert_eq!(tick_seconds(1, 0), None);
+    assert_eq!(tick_seconds(1, 1).unwrap() * 1e9, 1.);
+    assert!((tick_seconds(125, 3).unwrap() * 24_000_000. - 1.).abs() < 1e-10);
+    assert!(timebase().is_some());
 }

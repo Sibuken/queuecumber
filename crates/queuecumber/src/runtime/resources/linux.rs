@@ -111,8 +111,26 @@ pub(super) fn probe(r: &mut Resources, read: &impl Fn(&Path) -> Option<String>) 
                 };
                 if let Some(used) = value(usage) {
                     if let Some(max) = value(limit).filter(|m| *m < 1 << 60) {
+                        // Estimate reclaimable file cache per cgroup. The high
+                        // watermark below still applies to actual charged bytes.
+                        let field = if v2 {
+                            "inactive_file"
+                        } else {
+                            "total_inactive_file"
+                        };
+                        let working_set = get("memory.stat")
+                            .and_then(|stats| {
+                                stats.lines().find_map(|line| {
+                                    let (key, bytes) = line.split_once(' ')?;
+                                    if key != field {
+                                        return None;
+                                    }
+                                    used.checked_sub(number(bytes)?)
+                                })
+                            })
+                            .unwrap_or(used);
                         r.cap_ram(
-                            max.saturating_sub(used) / MIB,
+                            max.saturating_sub(working_set) / MIB,
                             if v2 {
                                 "memory.max"
                             } else {
@@ -207,5 +225,42 @@ mod tests {
         assert_eq!((r.cpu, r.memory_mib), (0.5, Some(0)));
         assert_eq!(cpu_count("0-2,7,9-10"), Some(6));
         assert_eq!(cpu_count("6-2"), None);
+    }
+
+    #[test]
+    fn account_for_inactive_file_pages_but_respect_high_watermark() {
+        let r = fixture(&[
+            (
+                "/proc/self/mountinfo",
+                "10 2 0:27 / /cg rw - cgroup2 cgroup rw",
+            ),
+            ("/proc/self/cgroup", "0::/"),
+            ("/cg/memory.max", "1073741824"),
+            ("/cg/memory.high", "805306368"),
+            ("/cg/memory.current", "805306368"),
+            ("/cg/memory.stat", "anon 268435456\ninactive_file 536870912"),
+        ]);
+        assert_eq!(r.memory_mib, Some(768));
+        assert!(r.memory_pressure);
+    }
+
+    #[test]
+    fn v1_uses_hierarchical_cache_and_ignores_inconsistent_samples() {
+        for (cache, remaining) in [("536870912", 768), ("invalid", 256), ("906306368", 256)] {
+            let r = fixture(&[
+                (
+                    "/proc/self/mountinfo",
+                    "2 1 0:3 / /mem rw - cgroup memory rw,memory",
+                ),
+                ("/proc/self/cgroup", "8:memory:/"),
+                ("/mem/memory.limit_in_bytes", "1073741824"),
+                ("/mem/memory.usage_in_bytes", "805306368"),
+                (
+                    "/mem/memory.stat",
+                    &format!("inactive_file 5\ntotal_inactive_file {cache}"),
+                ),
+            ]);
+            assert_eq!(r.memory_mib, Some(remaining));
+        }
     }
 }
