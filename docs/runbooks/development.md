@@ -231,7 +231,7 @@ Configure OTEL_EXPORTER_OTLP_TRACES_ENDPOINT for OTLP/HTTP JSON over HTTPS. Loca
 
 ### Retention
 
-The monitor samples every two seconds and calls `queuecumber.cleanup(now(),32)` roughly once a minute. Configure queuecumber.retention. Defaults are 30 days for FAILED and TIMED_OUT histories, seven for other closed runs, three for logs, 365 for audit and 90 for receipts. Request keys use expires_at. Purging history and graph data preserves steps, attempts, inputs and results for recovery and reruns. Full project deletion requires a separate procedure.
+The monitor samples every two seconds and calls `queuecumber.cleanup_batch(now(),200)` roughly once a minute. If any category reaches 200 items, cleanup runs again at the next sample. Configure queuecumber.retention. Defaults are 30 days for FAILED and TIMED_OUT histories, seven for other closed runs, three for logs, 365 for audit and 90 for receipts. Request keys use expires_at. Purging history and graph data preserves steps, attempts, inputs and results for recovery and reruns. Full project deletion requires a separate procedure.
 
 ## PostgreSQL deployment
 

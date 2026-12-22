@@ -39,6 +39,7 @@ _JOURNAL_MIGRATIONS = [
     (2, "result_notify"),
     (4, "timer_lease_batches"),
     (5, "parent_completion"),
+    (6, "retention_backlog"),
 ]
 
 

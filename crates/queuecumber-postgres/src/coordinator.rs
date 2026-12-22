@@ -119,7 +119,8 @@ async fn collect(dsn: &str, session: &str, snapshot: &watch::Sender<String>) {
     let pool = Pool::new(dsn.into(), 1).named("qc-metrics");
     let mut timer = interval(2 * SECOND);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut cycles = 0;
+    let mut ticks_until_cleanup: u32 = 0;
+    let mut cleanup_metrics = serde_json::json!({});
     loop {
         timer.tick().await;
         let sample = async {
@@ -127,8 +128,33 @@ async fn collect(dsn: &str, session: &str, snapshot: &watch::Sender<String>) {
             db.batch_execute("SET statement_timeout=1500")
                 .await
                 .map_err(Error::other)?;
+            if ticks_until_cleanup == 0 {
+                match db
+                    .query_one(
+                        "select full_batch,metrics from queuecumber.cleanup_batch(now(),$1)",
+                        &[&CLEANUP_BATCH],
+                    )
+                    .await
+                {
+                    Ok(row) => {
+                        cleanup_metrics = row.get(1);
+                        if !row.get::<_, bool>(0) {
+                            ticks_until_cleanup = 30;
+                        }
+                    }
+                    Err(error) if error.as_db_error().is_some() => {
+                        // Keep monitoring after a failed statement and retry on the next tick.
+                        cleanup_metrics = serde_json::json!({"cleanup_failed": 1});
+                    }
+                    Err(error) => return Err(Error::other(error)),
+                }
+            }
+            ticks_until_cleanup = ticks_until_cleanup.saturating_sub(1);
             let row = db
-                .query_one("select queuecumber.monitoring()", &[])
+                .query_one(
+                    "select queuecumber.monitoring() || $1::jsonb",
+                    &[&cleanup_metrics],
+                )
                 .await
                 .map_err(Error::other)?;
             let data: Value = row.get(0);
@@ -138,21 +164,6 @@ async fn collect(dsn: &str, session: &str, snapshot: &watch::Sender<String>) {
                 &[&session, &data],
             ).await.map_err(Error::other)?;
             publish(snapshot, Some(data), true);
-            if cycles == 0 {
-                let row = db
-                    .query_one("select queuecumber.cleanup(now(),$1)", &[&CLEANUP_BATCH])
-                    .await
-                    .map_err(Error::other)?;
-                let purged: i32 = row.get(0);
-                // Keep draining every tick while a backlog fills the batch.
-                cycles = if purged >= CLEANUP_BATCH {
-                    0
-                } else {
-                    (cycles + 1) % 30
-                };
-            } else {
-                cycles = (cycles + 1) % 30;
-            }
             db.recycle();
             Ok::<_, Error>(())
         };
