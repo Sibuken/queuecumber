@@ -121,6 +121,21 @@ async def approval(ctx: WorkflowContext, _x: str) -> str:
         return "expired"
 
 
+@app.activity(name="undo_numeric", idempotent=True)
+async def undo_numeric(value: dict) -> dict:
+    """Accept a numeric compensation payload."""
+    return value
+
+
+@app.workflow(name="numeric_compensation")
+async def numeric_compensation(ctx: WorkflowContext, case: str) -> str:
+    """Create the number before its first round trip through the journal."""
+    value = {"negative_zero": -0.0, "exponent": 1e16}[case]
+    ctx.defer(undo_numeric, {"value": value})
+    await ctx.sleep(seconds=0.1)
+    return "ok"
+
+
 @app.workflow(name="saga")
 async def saga(ctx: WorkflowContext, x: str) -> str:
     """Exercise compensation order and failure policies."""

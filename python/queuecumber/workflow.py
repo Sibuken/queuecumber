@@ -15,6 +15,7 @@ import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass, field, is_dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import (
     TYPE_CHECKING,
@@ -286,6 +287,18 @@ class Replay:
         return cls(len(history), commands, answers, terminal)
 
 
+def _journal_value(payload: bytes) -> object:
+    """Decode a command using PostgreSQL's JSONB number representation."""
+
+    def number(token: str) -> tuple[Decimal, bool]:
+        # JSONB drops the sign of zero but retains the scale of 1.0.
+        # Tuples distinguish numbers from booleans and all other JSON values.
+        value = Decimal(token)
+        return value, int(value.as_tuple().exponent) < 0
+
+    return json.loads(payload, parse_int=number, parse_float=number)
+
+
 class WorkflowContext:
     """Replay recorded commands and collect the next durable decision."""
 
@@ -333,7 +346,8 @@ class WorkflowContext:
             and "handler" in cmd
         ):
             cmd["registration"] = self.registry.get(cmd["handler"])
-        if encode(previous) != encode(cmd):
+        recorded, current = encode(previous), encode(cmd)
+        if recorded != current and _journal_value(recorded) != _journal_value(current):
             self.mismatch(seq, previous, cmd)
         return seq, previous
 

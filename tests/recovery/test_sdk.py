@@ -150,7 +150,10 @@ async def test_deterministic_cache_skips_disassembly_but_catches_monkeypatch(
     assert calls == 1  # Only inspect.getclosurevars re-runs on invalidation.
 
 
-@pytest.mark.parametrize(("old", "new"), [(True, 1), (1, 1.0), (True, 1.0)])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [(True, 1), (1, 1.0), (True, 1.0), (False, -0.0), (10**16 + 1, 1e16)],
+)
 async def test_compensation_replay(old: object, new: object) -> None:
     app = App("rollback")
 
