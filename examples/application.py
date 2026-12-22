@@ -26,6 +26,10 @@ async def client() -> AsyncGenerator[Client]:
     )
     engine = create_async_engine(url)
     try:
-        yield Client(app, "cloud", "shop", engine)
+        scoped = Client(app, "cloud", "shop", engine)
+        try:
+            yield scoped
+        finally:
+            await scoped.aclose()
     finally:
         await engine.dispose()

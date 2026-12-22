@@ -44,9 +44,12 @@ async def main() -> None:
     try:
         backend = Postgres(engine)
         client = Client(app, "cloud", "shop", backend=backend)
-        run = await client.start(pack, "box-17", idempotency_key="pack-box-17")
-        print(run.run_id)
-        print(await run.result(timeout=30))
+        try:
+            run = await client.start(pack, "box-17", idempotency_key="pack-box-17")
+            print(run.run_id)
+            print(await run.result(timeout=30))
+        finally:
+            await client.aclose()
     finally:
         await engine.dispose()
 

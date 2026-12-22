@@ -5,13 +5,19 @@
 import asyncio
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, get_args
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, call
 
+import psycopg
 import pytest
 
 from queuecumber import App, Client, WorkflowContext
 from queuecumber.backend import Backend, ClientCommand, RunKey
-from queuecumber.postgres import Postgres, _derive_listen_dsn, _normalize_dsn
+from queuecumber.postgres import (
+    Postgres,
+    _derive_listen_dsn,
+    _normalize_dsn,
+    _RunListener,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -209,6 +215,61 @@ def test_listen_options_and_dsn_helpers() -> None:
             backend=RecordingBackend(),
             listen_dsn="postgresql://u:p@h/db",
         )
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout", "cancel"])
+async def test_listen_setup_closes_partial_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    entered = asyncio.Event()
+
+    async def execute(query: str) -> None:
+        assert query == "LISTEN qc_run_done"
+        entered.set()
+        if failure == "error":
+            raise psycopg.OperationalError
+        await asyncio.Event().wait()
+
+    conn = AsyncMock(spec=psycopg.AsyncConnection)
+    conn.execute.side_effect = execute
+    connect = AsyncMock(return_value=conn)
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", connect)
+    if failure == "timeout":
+        monkeypatch.setattr("queuecumber.postgres._CONNECT_TIMEOUT_SECONDS", 0)
+    listener = _RunListener("dbname=qc")
+    task = asyncio.create_task(listener._listen_once())  # noqa: SLF001
+    async with asyncio.timeout(1):
+        await entered.wait()
+        if failure == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            await task
+    conn.close.assert_awaited_once_with()
+
+
+async def test_listen_reconnect_backoff_resets_after_subscription(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = (AsyncMock(spec=psycopg.AsyncConnection) for _ in range(2))
+    for conn in (first, second):
+        conn.notifies.side_effect = psycopg.OperationalError
+    connect = AsyncMock(
+        side_effect=[
+            first,
+            psycopg.OperationalError,
+            second,
+            psycopg.NotSupportedError,
+        ],
+    )
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", connect)
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    listener = _RunListener("dbname=qc")
+    await listener._run()  # noqa: SLF001
+    assert sleep.await_args_list == [call(0.05), call(0.1), call(0.05)]
 
 
 async def test_listen_backend_subscribe_before_read_and_fallback() -> None:

@@ -35,9 +35,12 @@ async def main() -> None:
     engine = create_async_engine(dsn)
     try:
         client = Client(app, "cloud", "shop", engine)
-        handle = await client.start(pack, "box-17", idempotency_key="pack-box-17")
-        print(handle.run_id)
-        print(await handle.result(timeout=30))
+        try:
+            handle = await client.start(pack, "box-17", idempotency_key="pack-box-17")
+            print(handle.run_id)
+            print(await handle.result(timeout=30))
+        finally:
+            await client.aclose()
     finally:
         await engine.dispose()
 

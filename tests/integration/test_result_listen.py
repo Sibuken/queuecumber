@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
+    from queuecumber.backend import RunKey
+
 pytestmark = pytest.mark.skipif(
     "QUEUECUMBER_LISTEN_DSN" not in os.environ,
     reason="QUEUECUMBER_LISTEN_DSN is required for PostgreSQL LISTEN/NOTIFY tests",
@@ -41,8 +43,7 @@ def _dsn() -> str:
     return os.environ["QUEUECUMBER_LISTEN_DSN"]
 
 
-def _sa_dsn() -> str:
-    dsn = _dsn()
+def _sa_dsn(dsn: str) -> str:
     if dsn.startswith("postgresql://"):
         return dsn.replace("postgresql://", "postgresql+psycopg://", 1)
     if dsn.startswith("postgres://"):
@@ -81,9 +82,17 @@ def db() -> Iterator[psycopg.Connection]:
 
 
 @pytest.fixture
-async def engine() -> AsyncGenerator[AsyncEngine]:
+async def engine(request: pytest.FixtureRequest) -> AsyncGenerator[AsyncEngine]:
     """Create a small async SQLAlchemy engine pointing at the test journal."""
-    eng = create_async_engine(_sa_dsn(), pool_size=4, max_overflow=0)
+    dsn_env = getattr(request, "param", "QUEUECUMBER_LISTEN_DSN")
+    dsn = os.environ.get(dsn_env, _dsn())
+    # The transaction pooler in compose.yaml has MAX_PREPARED_STATEMENTS=0.
+    eng = create_async_engine(
+        _sa_dsn(dsn),
+        pool_size=4,
+        max_overflow=0,
+        connect_args={"prepare_threshold": None} if dsn != _dsn() else {},
+    )
     try:
         yield eng
     finally:
@@ -154,24 +163,135 @@ async def _wait_for_listener(db: psycopg.Connection, *, min_count: int = 1) -> i
     raise AssertionError(msg)
 
 
-async def test_completed_before_result(
+@pytest.mark.parametrize(
+    "completion",
+    ["already_done", "while_blocked", "before_listen"],
+)
+async def test_result_during_listener_startup(
     db: psycopg.Connection,
     engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    completion: str,
 ) -> None:
     ns, tenant = "listen-test", f"t-{uuid4().hex[:8]}"
-    client = Client(app, ns, tenant, engine)
+    started = asyncio.Event()
+    subscribe = asyncio.Event()
+    checks: list[tuple[str, str]] = []
+    if completion == "before_listen":
+        # Only the wake-up on subscription can prompt a second read in time.
+        monkeypatch.setattr("queuecumber.client._SLOW_POLL_SECONDS", 30)
+        monkeypatch.setattr("queuecumber.client._LISTEN_FALLBACK_SECONDS", 30)
+
+    class DelayedListener(_RunListener):
+        async def _listen_once(self) -> bool:
+            started.set()
+            await subscribe.wait()
+            return await super()._listen_once()
+
+    class CompletingBackend(Postgres):
+        async def result(self, key: RunKey) -> tuple:
+            state, value = await super().result(key)
+            await started.wait()
+            if state == "RUNNING":
+                db.execute(
+                    "update runs set status='SUCCEEDED', result=%s, "
+                    "closed_at=clock_timestamp() where run_id=%s",
+                    (Jsonb("done"), key.run_id),
+                )
+                if completion == "before_listen":
+                    subscribe.set()
+            return state, value
+
+    backend = CompletingBackend(engine)
+    listener = DelayedListener(_dsn())
+    backend._listener = listener  # noqa: SLF001
+    client = Client(
+        app,
+        ns,
+        tenant,
+        backend=backend,
+        authorize=lambda _ns, _tenant, action, target: (
+            checks.append((action, target)) is None
+        ),
+    )
     try:
+        ready = completion == "already_done"
         run_id = _insert_run(
             db,
             namespace=ns,
             tenant=tenant,
-            status="SUCCEEDED",
-            result="already-done",
+            status="SUCCEEDED" if ready else "RUNNING",
+            result="done" if ready else None,
         )
         handle = await client.get_run(run_id)
-        assert await handle.result(timeout=2) == "already-done"
+        checks.clear()
+        assert await handle.result(timeout=2) == "done"
+        assert checks == [("read", run_id)] * (1 if ready else 2)
+        assert not listener._waiters  # noqa: SLF001
     finally:
         await client.aclose()
+
+
+@pytest.mark.parametrize("engine", ["QUEUECUMBER_DSN"], indirect=True)
+async def test_same_run_waiters_survive_mass_cancellation(
+    db: psycopg.Connection,
+    engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ns, tenant = "listen-test", f"t-{uuid4().hex[:8]}"
+    monkeypatch.setattr("queuecumber.client._SLOW_POLL_SECONDS", 30)
+    monkeypatch.setattr("queuecumber.client._LISTEN_FALLBACK_SECONDS", 30)
+    all_read = asyncio.Event()
+    reads = 0
+
+    class CountingBackend(Postgres):
+        async def result(self, key: RunKey) -> tuple:
+            nonlocal reads
+            row = await super().result(key)
+            reads += 1
+            if reads == 100:
+                all_read.set()
+            return row
+
+    # Compose routes reads through transaction-mode PgBouncer and LISTEN directly.
+    backend = CountingBackend(engine, listen_dsn=_dsn())
+    client = Client(app, ns, tenant, backend=backend)
+    baseline = _count_listeners(db)
+    try:
+        run_id = _insert_run(db, namespace=ns, tenant=tenant)
+        handle = await client.get_run(run_id)
+        # Start with an established subscription so each waiter reads once.
+        async with backend.listen_run(run_id) as event:
+            assert event is not None
+            await asyncio.wait_for(event.wait(), timeout=3)
+        listener = backend._listener  # noqa: SLF001
+        assert listener is not None
+        connection = listener._conn  # noqa: SLF001
+        assert connection is not None
+        assert not connection.closed
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(handle.result(timeout=10)) for _ in range(100)]
+            await asyncio.wait_for(all_read.wait(), timeout=5)
+            assert _count_listeners(db) == baseline + 1
+            assert len(listener._waiters[run_id]) == 100  # noqa: SLF001
+            for task in tasks[:75]:
+                task.cancel()
+            await asyncio.gather(*tasks[:75], return_exceptions=True)
+            assert all(task.cancelled() for task in tasks[:75])
+            assert len(listener._waiters[run_id]) == 25  # noqa: SLF001
+            db.execute(
+                "update runs set status='SUCCEEDED', result=%s, "
+                "closed_at=clock_timestamp() where run_id=%s",
+                (Jsonb("done"), run_id),
+            )
+        assert [task.result() for task in tasks[75:]] == ["done"] * 25
+        assert not listener._waiters  # noqa: SLF001
+    finally:
+        await client.aclose()
+    await client.aclose()
+    assert connection.closed
+    assert listener._task is None  # noqa: SLF001
+    assert listener._conn is None  # noqa: SLF001
 
 
 async def test_twenty_five_concurrent_waiters_share_one_listener(
@@ -466,7 +586,7 @@ async def test_no_engine_connection_held_while_waiting_on_listen(
     """Waiters on LISTEN must not pin SQLAlchemy pool connections."""
     ns, tenant = "listen-test", f"t-{uuid4().hex[:8]}"
     # pool_size=1, max_overflow=0 would deadlock if a waiter pinned a conn.
-    tiny = create_async_engine(_sa_dsn(), pool_size=1, max_overflow=0)
+    tiny = create_async_engine(_sa_dsn(_dsn()), pool_size=1, max_overflow=0)
     client = Client(app, ns, tenant, tiny, listen_dsn=_dsn())
     try:
         run_ids = [
