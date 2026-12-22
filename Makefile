@@ -142,3 +142,7 @@ bench-postgres-scale:
 .PHONY: bench-capacity
 bench-capacity:
 	PYTHONPATH=python:. .venv/bin/python -m bench.capacity $(BENCH_ARGS)
+
+.PHONY: bench-scaling
+bench-scaling:
+	PYTHONPATH=python:. .venv/bin/python -m bench.scaling $(BENCH_ARGS)
