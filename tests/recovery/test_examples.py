@@ -17,7 +17,7 @@ from examples.benchmark.memory import (
     summarize_memory,
 )
 from examples.benchmark.orders.stats import summarize as summarize_orders
-from examples.benchmark.run import _render_report
+from examples.benchmark.run import _render_report, load_guard
 from examples.benchmark.stats import summarize
 from examples.hello.basic import label
 from examples.workloads.cpu_bound import best_fit, optimize
@@ -210,8 +210,17 @@ def test_benchmark_report_wait_modes() -> None:
     )
     assert "LISTEN, polling" in report
     assert "unavailable" in report
+    assert "fsync checks were incomplete" in report
     config["sustained_seconds"] = 0
     assert "sustained load was disabled" in _render_report({}, {}, {}, config, 0)
+
+
+def test_journal_mount_inside_vm(tmp_path: Path) -> None:
+    settings = Mock(canary_dir=str(tmp_path / "vm-volume"), allow_loaded=False)
+    with pytest.raises(RuntimeError, match="Journal volume unavailable"):
+        load_guard(tmp_path, settings)
+    settings.allow_loaded = True
+    assert load_guard(tmp_path, settings)["fsync_canary_ms"] is None
 
 
 def test_live_process_tree() -> None:
@@ -260,3 +269,15 @@ def test_container_swap_availability(
     sample = sample_engine("queuecumber", containers=containers, pids={})
     assert sample["worker"] == 1024**2
     assert summarize_memory([sample])["engine_peak_mib"] is None
+
+
+def test_container_swap_inside_vm(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("examples.benchmark.memory._PROC", Path("/nonexistent-proc"))
+    stats = "a\t1MiB\nb\t2MiB\n"
+    command = Mock(side_effect=[stats, b"0\n", b"4096\n", stats, OSError(), b"0\n"])
+    monkeypatch.setattr("subprocess.check_output", command)
+    containers = {"worker": "a", "journal": "b"}
+    sample = sample_engine("queuecumber", containers=containers, pids={})
+    assert sample == {"worker": 1024**2, "journal": 2 * 1024**2 + 4096, "api": None}
+    sample = sample_engine("queuecumber", containers=containers, pids={})
+    assert sample == {"worker": None, "journal": 2 * 1024**2, "api": None}

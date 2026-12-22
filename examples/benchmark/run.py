@@ -118,9 +118,12 @@ def _mount_fstype(target: Path) -> str | None:
     return best_type
 
 
-def fsync_canary(folder: Path, canary_dir: str | None) -> float:
+def fsync_canary(folder: Path, canary_dir: str | None) -> float | None:
     """Measure median 4 KiB fsync latency on the journal backing filesystem."""
     probe_dir = Path(canary_dir) if canary_dir else folder
+    # Docker may report a volume path that only exists inside its VM.
+    if not probe_dir.is_dir():
+        return None
     # Walk up to the nearest writable ancestor on the same mount.
     while not os.access(probe_dir, os.W_OK):
         parent = probe_dir.parent
@@ -174,6 +177,12 @@ def load_guard(folder: Path, settings: BenchmarkSettings) -> dict[str, object]:
         else None
     )
     canary = fsync_canary(folder, settings.canary_dir)
+    if canary is None and not settings.allow_loaded:
+        msg = (
+            "Journal volume unavailable for fsync checks. "
+            "Use --allow-loaded for a smoke run."
+        )
+        raise RuntimeError(msg)
     pressure = pressure_io_avg60()
     checks: dict[str, object] = {
         "loadavg1_per_cpu": round(ratio, 4) if ratio is not None else None,
@@ -187,7 +196,10 @@ def load_guard(folder: Path, settings: BenchmarkSettings) -> dict[str, object]:
                 f"loadavg1_per_cpu>{_LOADAVG_LIMIT}",
                 ratio is not None and ratio > _LOADAVG_LIMIT,
             ),
-            (f"fsync_canary_ms>{_FSYNC_LIMIT_MS:g}", canary > _FSYNC_LIMIT_MS),
+            (
+                f"fsync_canary_ms>{_FSYNC_LIMIT_MS:g}",
+                canary is not None and canary > _FSYNC_LIMIT_MS,
+            ),
             (
                 f"pressure_io_avg60>{_IO_PRESSURE_LIMIT:g}",
                 pressure is not None and pressure > _IO_PRESSURE_LIMIT,
@@ -321,6 +333,11 @@ def _render_report(
     ]
     if not config["sustained_seconds"]:
         lines.append("Peak memory was unavailable because sustained load was disabled.")
+    if (
+        config.get("fsync_canary_ms_start") is None
+        or config.get("fsync_canary_ms_end") is None
+    ):
+        lines.append("Journal fsync checks were incomplete. Treat this as a smoke run.")
     return "\n".join(lines) + "\n"
 
 

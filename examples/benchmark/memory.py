@@ -116,7 +116,7 @@ def process_tree_rss_bytes(root_pid: int) -> int | None:
 
 
 def _container_swap_bytes(docker_bin: str, cid: str) -> int | None:
-    if cid not in _SWAP_PATHS:
+    if cid not in _SWAP_PATHS and _PROC.is_dir():
         swap_path: Path | None = None
         try:
             # Container IDs are resolved locally by the launcher from compose ps.
@@ -126,7 +126,7 @@ def _container_swap_bytes(docker_bin: str, cid: str) -> int | None:
                 timeout=5,
             ).strip()
             pid = int(pid_text)
-            for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
+            for line in (_PROC / str(pid) / "cgroup").read_text().splitlines():
                 if line.startswith("0::"):
                     rel = line.removeprefix("0::").strip().lstrip("/")
                     candidate = Path("/sys/fs/cgroup") / rel / "memory.swap.current"
@@ -136,12 +136,18 @@ def _container_swap_bytes(docker_bin: str, cid: str) -> int | None:
         except OSError, subprocess.SubprocessError, ValueError:
             swap_path = None
         _SWAP_PATHS[cid] = swap_path
-    path = _SWAP_PATHS[cid]
-    if path is None:
-        return None
+    path = _SWAP_PATHS.get(cid)
     try:
-        return int(path.read_text().strip())
-    except OSError, ValueError:
+        if path is not None:
+            return int(path.read_text())
+        # On macOS the container cgroup lives inside Docker's Linux VM.
+        raw = subprocess.check_output(  # noqa: S603
+            [docker_bin, "exec", cid, "cat", "/sys/fs/cgroup/memory.swap.current"],
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        return int(raw)
+    except OSError, subprocess.SubprocessError, ValueError:
         return None
 
 
