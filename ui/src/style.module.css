@@ -496,3 +496,19 @@ details[open] > *:not(summary) {
   min-width: 260px;
   white-space: normal;
 }
+
+.logStorage {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 12px 0 4px;
+  color: var(--mute);
+}
+.logStorage strong {
+  color: var(--ink);
+}
+.logStorage progress {
+  accent-color: var(--accent);
+  width: min(200px, 100%);
+}

@@ -68,6 +68,10 @@ queuecumber run logs "$RUN_ID" --attempt "$ATTEMPT_ID" --cluster demo \
 
 The panel keeps a bounded copy of up to 500 log entries or 256 KiB per attempt, whichever limit is reached first. Default log retention is three days after the attempt ends. If `incomplete` is true, check the external log store. `queuecumber_log_drops` counts incomplete buffers in the journal. It does not count individual lost lines.
 
+The attempt log response includes `availability`. A buffer can be complete (`available`), incomplete (`partial`), past its TTL (`expired`) or cleared early (`evicted`). The API reports `disabled` when journal storage is off and `unavailable` when no buffer is available. See [log storage settings](../backend/maintenance.md).
+
+With `QUEUECUMBER_LOG_STORAGE_ENABLED=false`, this worker skips the journal copy. Look for its messages in stdout. The API reports `unavailable` for a missing buffer while journal storage is enabled.
+
 ## 4. Link the management panel to external tools
 
 Set these URL templates on the management API process. Replace the sample hosts and paths with links that open your backend's search or trace view. Keep the literal `{id}` and restart the API.

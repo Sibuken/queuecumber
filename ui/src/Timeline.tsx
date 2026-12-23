@@ -161,6 +161,18 @@ function Chart({
     </div>
   );
 }
+const emptyLogText: Record<
+  NonNullable<Reply<"getAttemptLogs">["availability"]>,
+  string
+> = {
+  available: "No log entries",
+  partial: "Logs partially available",
+  disabled: "Log storage disabled",
+  expired: "Logs expired",
+  evicted: "Logs evicted due to storage limits",
+  unavailable: "Logs unavailable",
+};
+
 function Attempt({
   v,
   id,
@@ -213,13 +225,16 @@ function Attempt({
         error || "Loading…"
       ) : (
         <>
-          {data.incomplete && (
+          {data.incomplete && data.items.length > 0 && (
             <p role="alert">
-              Gaps detected · last batch {date(data.last_batch_at)}
+              Logs partially available
+              {data.last_batch_at && (
+                <> · last batch {date(data.last_batch_at)}</>
+              )}
             </p>
           )}
           {!data.items.length
-            ? "Logs unavailable or deleted"
+            ? emptyLogText[data.availability ?? "unavailable"]
             : data.items.map((e) => (
                 <pre key={e.entry_id}>
                   {date(e.timestamp)} {e.level} {e.message}

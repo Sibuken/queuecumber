@@ -49,6 +49,11 @@ Use a PostgreSQL connection URI for native processes. For encrypted connections 
 | Variable | Process | Purpose |
 | --- | --- | --- |
 | `QUEUECUMBER_HTTP` | Worker | Serves [Prometheus metrics](../observability/metrics.md) and probes on the same address |
+| `QUEUECUMBER_LOG_STORAGE_ENABLED` | Worker | Save this worker’s attempt logs in the journal. Default `true`. Set `false` or `0` to skip storage. The [journal policy](../backend/maintenance.md) still applies. |
+| `QUEUECUMBER_LOG_MAX_SIZE` | `db migrate` | Journal budget in bytes or with B, KiB, MiB, GiB. Default `1GiB`. Use `0` to disable storage. |
+| `QUEUECUMBER_LOG_RETENTION` | `db migrate` | Positive duration in seconds or with s, m, h, d. Default `72h`. |
+| `QUEUECUMBER_LOG_EVICTION_HIGH` | `db migrate` | Start at this percentage. Default `90`. |
+| `QUEUECUMBER_LOG_EVICTION_LOW` | `db migrate` | Stop at this percentage. Default `75`. Require `0 ≤ low < high ≤ 100`. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Worker | Full OTLP/HTTP URL including the trace path. Unset disables trace export. |
 | `QUEUECUMBER_TRACE_URL` | Management API | HTTPS template with `{id}` for the trace ID |
 | `QUEUECUMBER_LOGS_URL` | Management API | HTTPS template with `{id}` for the attempt ID |

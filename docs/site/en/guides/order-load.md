@@ -29,6 +29,31 @@ The main gain was worker memory. Peak worker usage fell from 305.73 to 238.05 Mi
 
 Single-order throughput changed by −0.4% and stack CPU per order increased by 7.5%. Batch throughput rose by 2.4% and commit p95 increased by 3.6%. The ranges of individual trials overlap. These measurements do not show a consistent speedup. The largest CPU gap with Procrastinate was in the orchestration database for individual orders.
 
+### How much does log storage cost?
+
+On 23 December we compared three [log storage policies](../backend/maintenance.md) on the same V9 build with one worker and four activity processes. Each stack started with a fresh journal and handled two bursts of 200 orders per request size. We ran 1 GiB, 64 KiB, zero, then repeated in reverse order. All 4,800 measured orders and 2,640 workflows completed. Each row pools four bursts. The 16 warmup orders per stack are excluded.
+
+CPU is in ms per order. PG CPU and WAL cover the journal alone. The p95 measures time to commit the quote. Memory is the peak for the stack. WAL is in KiB per completed workflow. The last two columns show total WAL divided by workflow count and the median of the four burst ratios.
+
+| Budget | Orders/request | Orders/s | Workflows/s | p95 ms | CPU | PG CPU | Peak MiB | WAL | Median WAL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 GiB | 1 | 33.11 | 32.97 | 5479.67 | 22.71 | 10.09 | 531.53 | 27.43 | 27.22 |
+| 64 KiB | 1 | 32.67 | 32.51 | 5512.60 | 23.19 | 10.32 | 532.46 | 28.14 | 28.18 |
+| Off | 1 | 32.24 | 32.07 | 5562.22 | 23.23 | 9.89 | 521.39 | 24.88 | 24.87 |
+| 1 GiB | 10 | 306.51 | 30.14 | 589.98 | 3.99 | 1.26 | 534.05 | 38.22 | 31.64 |
+| 64 KiB | 10 | 303.34 | 29.84 | 597.84 | 4.30 | 1.56 | 530.51 | 40.33 | 35.36 |
+| Off | 10 | 302.99 | 29.94 | 589.94 | 3.96 | 1.21 | 521.74 | 28.03 | 28.05 |
+
+Turning storage off reduced median WAL per workflow by 8.6% for single orders and 11.3% for batches. Journal connections peaked at 14 instead of 15. Throughput was 2.6% and 1.1% lower. Four bursts per case provide little evidence for a speed or CPU gain. One batch burst in each storage-enabled mode reached about 59 KiB per workflow. Both are included. No journal deadlocks or temporary file writes were recorded.
+
+Each 1 GiB run ended with 378,936 bytes in 1,368 buffers including warmup. Each 64 KiB run evicted 1,191 buffers and retained 49,029 bytes plus the markers. Both zero-budget runs left the table empty. Counts matched a separate sum of the JSON text sizes. A small budget controls retained text but adds work to clear it. These short runs do not measure disk space reclaimed after expiry.
+
+See [all 24 bursts](https://github.com/Sibuken/queuecumber/blob/master/examples/benchmark/orders/log-storage.csv). To reproduce, run the command below twice per size with `1GiB`, `64KiB` and `0`.
+
+```bash
+make bench-orders BENCH_ARGS="--queuecumber-only --processes 4 --count 200 --repeats 2 --log-max-size 0"
+```
+
 ### Short process scaling check
 
 Each cell gives orders/s for singles and then for batches of ten. These single bursts of 40 orders check the setup. Other checks ran on the host during part of the series. Only four batch requests were available, so eight processes could never all be busy. For Prefect the process count is the flow concurrency limit.

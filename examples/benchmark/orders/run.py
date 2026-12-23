@@ -304,6 +304,30 @@ def _configuration(compose: list[str], args: argparse.Namespace) -> dict:
     return config
 
 
+def _check_logs(compose: list[str], folder: Path) -> None:
+    """Reconcile the budget outside the timed interval, including warmup."""
+    with (
+        psycopg.connect(dsn(compose, "journal")) as db,
+        db.cursor(row_factory=dict_row) as cursor,
+    ):
+        row = cursor.execute(
+            """
+            select s.*, b.* from queuecumber.log_storage s cross join lateral (
+                select count(*) as buffers, count(*) filter(where evicted) as markers,
+                       coalesce(sum(octet_length(entries::text)),0) as measured
+                from queuecumber.log_buffers
+            ) b
+            """,
+        ).fetchone()
+        if row is None or row["bytes"] != row["measured"]:
+            msg = f"Log accounting mismatch: {row}"
+            raise RuntimeError(msg)
+        if not row["max_bytes"] and row["buffers"]:
+            msg = "Disabled logging stored attempt buffers"
+            raise RuntimeError(msg)
+        (folder / "logs.json").write_text(json.dumps(row, indent=2))
+
+
 async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> None:
     """Run the selected scenario and collect its results."""
     config = _configuration(compose, args)
@@ -346,6 +370,8 @@ async def run(compose: list[str], args: argparse.Namespace, folder: Path) -> Non
                             indent=2,
                         ),
                     )
+    if args.log_max_size is not None:
+        _check_logs(compose, folder)
     summary.write_text(
         json.dumps(
             {"status": "complete", "config": config, "results": results},
@@ -454,6 +480,10 @@ def _arguments() -> argparse.Namespace:
         action="store_true",
         help="Repeat the Queuecumber side with the original two-order warmup",
     )
+    parser.add_argument(
+        "--log-max-size",
+        help="Set the journal log budget in a Queuecumber-only run, e.g. 64KiB or 0",
+    )
     for name, value in TARGETS["profile"].items():
         parser.add_argument("--" + name.replace("_", "-"), type=int, default=value)
     args = parser.parse_args()
@@ -461,6 +491,8 @@ def _arguments() -> argparse.Namespace:
         args.processes = 2
     _validate_workers(args, parser)
     _validate_engines(args, parser)
+    if args.log_max_size is not None and not args.queuecumber_only:
+        parser.error("--log-max-size requires --queuecumber-only")
     if args.compare_to and (
         args.queuecumber_only
         or args.prefect_only
@@ -501,6 +533,11 @@ def _wait_for_workers(compose: list[str], expected: int) -> None:
 
 
 def _overrides(compose: list[str], folder: Path, args: argparse.Namespace) -> None:
+    if args.log_max_size is not None:
+        policy = {"environment": {"QUEUECUMBER_LOG_MAX_SIZE": args.log_max_size}}
+        budget = folder / "log-policy.json"
+        budget.write_text(json.dumps({"services": {"migrate": policy}}))
+        compose.extend(["-f", str(budget.resolve())])
     if args.procrastinate_only:
         compose.extend(["--profile", "procrastinate"])
         command = (

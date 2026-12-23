@@ -97,6 +97,10 @@ pub struct LogBatch {
 
 #[async_trait]
 pub trait LogSink: Send + Sync {
+    /// A disabled journal still emits stdout and traces.
+    fn stores_logs(&self) -> bool {
+        true
+    }
     async fn store(&self, batch: &LogBatch) -> Result<()>;
     async fn store_many(&self, batches: &[LogBatch]) -> Result<()> {
         for batch in batches {

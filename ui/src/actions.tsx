@@ -258,7 +258,8 @@ export function RunControls({ run: r }: { run: Run }) {
               title: "Cancel run",
               target: r.run_id,
               path: root + "cancel",
-              effect: "No new children will start. Existing children can finish.",
+              effect:
+                "No new children will start. Existing children can finish.",
               body: {},
             })
           }
@@ -305,7 +306,8 @@ export function RunControls({ run: r }: { run: Run }) {
                   signal_id: crypto.randomUUID(),
                   payload,
                 },
-                effect: "The signal will be saved until the workflow waits for it.",
+                effect:
+                  "The signal will be saved until the workflow waits for it.",
               })
             }
           />
@@ -314,7 +316,9 @@ export function RunControls({ run: r }: { run: Run }) {
     </div>
   );
 }
-type Item = Record<string, unknown>;
+type Item = Record<string, unknown> & {
+  log_storage?: Reply<"getDeployment">["log_storage"];
+};
 function pretty(v: unknown) {
   return typeof v === "object" ? JSON.stringify(v) : String(v ?? "—");
 }
@@ -453,7 +457,8 @@ function Review({ item }: { item: Item }) {
           nav.ask({
             title: "Confirm review",
             effect:
-              "Record the outcome without calling again. Revision " + item.revision,
+              "Record the outcome without calling again. Revision " +
+              item.revision,
             target: String(item.effect_id),
             path: "runs/" + item.run_id + "/review",
             body: {
@@ -481,9 +486,7 @@ function Review({ item }: { item: Item }) {
         <option value="confirm_failure">Failure</option>
       </select>
       <label>
-        {decision === "confirm_success"
-          ? "Verified result JSON"
-          : "Error code"}
+        {decision === "confirm_success" ? "Verified result JSON" : "Error code"}
         <input required name="evidence" />
       </label>
       {error}
@@ -496,12 +499,12 @@ const queueReasons: Record<string, [string, string]> = {
     "Resource lock",
     "Check earlier runs using the same resource and any open reviews.",
   ],
-  QUOTA: ["Limit reached", "Compare occupied slots with the concurrency limit."],
-  DELAY: ["Deferred command", "Wait until the command is due."],
-  RATE: [
-    "Rate limit",
-    "Check the next eligible time and rate policy.",
+  QUOTA: [
+    "Limit reached",
+    "Compare occupied slots with the concurrency limit.",
   ],
+  DELAY: ["Deferred command", "Wait until the command is due."],
+  RATE: ["Rate limit", "Check the next eligible time and rate policy."],
   WINDOW: ["Waiting for a slot", "Check the execution window."],
   UNKNOWN_ROUTE: [
     "Unknown route",
@@ -515,18 +518,15 @@ const queueReasons: Record<string, [string, string]> = {
     "No matching build",
     "Compare the active build with the worker catalog.",
   ],
-  WAITING_SLOT: [
-    "Awaiting dispatch",
-    "Check free slots and queue throughput.",
-  ],
+  WAITING_SLOT: ["Awaiting dispatch", "Check free slots and queue throughput."],
 };
 
 function QueueRows({ rows }: { rows: Item[] }) {
   return (
     <div className={s.queues}>
       <p>
-        Age starts when the command becomes eligible. Resource locks
-        apply to runs Queuecumber.
+        Age starts when the command becomes eligible. Resource locks apply to
+        runs Queuecumber.
       </p>
       <div
         className={s.scroll}
@@ -575,6 +575,55 @@ function QueueRows({ rows }: { rows: Item[] }) {
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function formatBytes(bytes: number) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return `${Number(bytes.toFixed(2))} ${units[unit]}`;
+}
+
+function LogStorage({
+  storage,
+}: {
+  storage: NonNullable<Reply<"getDeployment">["log_storage"]>;
+}) {
+  const { bytes, max_bytes, active, high, low, evicted, evictions_per_second } =
+    storage;
+  return (
+    <div className={s.logStorage}>
+      <strong>Log storage</strong>
+      {!max_bytes ? (
+        <span>Disabled</span>
+      ) : (
+        <>
+          <span>
+            {formatBytes(bytes)} of {formatBytes(max_bytes)} ·{" "}
+            {Number(((bytes * 100) / max_bytes).toFixed(1))}%
+          </span>
+          <progress
+            aria-label="Log storage usage"
+            value={Math.min(bytes, max_bytes)}
+            max={max_bytes}
+          />
+          <span>
+            {active ? "Eviction active" : "Eviction starts at " + high + "%"} ·
+            stops at {low}%
+          </span>
+          <span>
+            {evicted.toLocaleString()} buffers evicted
+            {evictions_per_second !== undefined && (
+              <> · {Number(evictions_per_second.toFixed(1))}/s</>
+            )}
+          </span>
+        </>
+      )}
     </div>
   );
 }
@@ -633,15 +682,22 @@ function List({
             key={String(item.run_id || item.id || item.worker_session_id || i)}
           >
             <dl>
-              {Object.entries(item).map(([k, v]) => (
-                <div key={k}>
-                  <dt>
-                    {k === "generation" ? "Generation" : k.replaceAll("_", " ")}
-                  </dt>
-                  <dd>{k.endsWith("_at") ? date(String(v)) : pretty(v)}</dd>
-                </div>
-              ))}
+              {Object.entries(item)
+                .filter(([k]) => k !== "log_storage")
+                .map(([k, v]) => (
+                  <div key={k}>
+                    <dt>
+                      {k === "generation"
+                        ? "Generation"
+                        : k.replaceAll("_", " ")}
+                    </dt>
+                    <dd>{k.endsWith("_at") ? date(String(v)) : pretty(v)}</dd>
+                  </div>
+                ))}
             </dl>
+            {path === "deployments/cloud" && item.log_storage != null && (
+              <LogStorage storage={item.log_storage} />
+            )}
             {typeof item.run_id === "string" && (
               <button onClick={() => nav.open(String(item.run_id))}>
                 Open

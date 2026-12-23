@@ -321,17 +321,25 @@ async fn logs(
     result: &mut Value,
 ) -> Outcome<Vec<Value>> {
     let id = r.run();
-    let sql = "select to_jsonb(l) from attempts a left join log_buffers l on
-    l.attempt_id=a.attempt_id and
-    (a.ended_at is null or a.ended_at>now()-(select logs from retention))
-    and (expires_at is null or expires_at>now())
+    let sql = "select case
+      when log_max_bytes=0 then 'disabled'
+      when a.ended_at<=now()-logs or l.expires_at<=now() then 'expired'
+      when l.evicted then 'evicted'
+      when l.entries is null then 'unavailable'
+      when l.incomplete is not false then 'partial'
+      else 'available' end,
+      case when log_max_bytes>0 and (a.ended_at is null or a.ended_at>now()-logs)
+           and (l.expires_at is null or l.expires_at>now()) and not l.evicted
+           then to_jsonb(l) end
+    from attempts a cross join retention left join log_buffers l on l.attempt_id=a.attempt_id
     where a.run_id=$1::text::uuid and a.attempt_id=$2::text::uuid";
     let row = tx
         .query_opt(sql, &[&id, &r.path["attempt_id"].as_str()])
         .await
         .map_err(database)?
         .ok_or(MISSING)?;
-    let mut record: Value = row.get::<_, Option<Value>>(0).unwrap_or_default();
+    result["availability"] = json!(row.get::<_, &str>(0));
+    let mut record: Value = row.get::<_, Option<Value>>(1).unwrap_or_default();
     result["incomplete"] = json!(record["incomplete"].as_bool().unwrap_or(true));
     if !record["last_batch_at"].is_null() {
         result["last_batch_at"] = record["last_batch_at"].take();

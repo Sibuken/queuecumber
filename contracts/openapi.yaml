@@ -225,6 +225,9 @@ paths:
                 required: [items, incomplete]
                 properties:
                   incomplete: { type: boolean }
+                  availability:
+                    type: string
+                    enum: [available, partial, expired, evicted, disabled, unavailable]
                   last_batch_at: { $ref: '#/components/schemas/Timestamp' }
                   next_cursor: { type: string }
                   items:
@@ -857,6 +860,17 @@ paths:
                     $ref: '#/components/schemas/Name'
                   generation:
                     $ref: '#/components/schemas/Counter'
+                  log_storage:
+                    type: object
+                    required: [bytes, max_bytes, high, low, evicted, active]
+                    properties:
+                      bytes: { type: integer, minimum: 0 }
+                      max_bytes: { type: integer, minimum: 0 }
+                      high: { type: integer }
+                      low: { type: integer }
+                      evicted: { type: integer, minimum: 0 }
+                      active: { type: boolean }
+                      evictions_per_second: { type: number, minimum: 0 }
               example:
                 group: cloud
                 build_id: '001'

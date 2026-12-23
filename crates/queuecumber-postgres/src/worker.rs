@@ -8,7 +8,10 @@ use std::{
     collections::BTreeMap,
     future::poll_fn,
     io::{Error, ErrorKind, Result},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{sync::watch, time::sleep};
@@ -44,6 +47,7 @@ struct Finish<'a> {
 pub struct Postgres {
     pub(crate) sql: BTreeMap<&'static str, Histogram>,
     pub(crate) logs: Pool,
+    pub(crate) stores_logs: AtomicBool,
     scheduler: Pool,
     renewals: Pool,
     tasks: Pool,
@@ -88,6 +92,7 @@ impl Postgres {
             tasks: Pool::new(dsn, size - 2),
             renew_batch: Batch::default(),
             cancel_batch: Batch::default(),
+            stores_logs: AtomicBool::new(true),
             logs: Pool::new(listener.clone().into(), 1),
             listener,
             fault,
@@ -200,7 +205,8 @@ impl Journal for Postgres {
         let c = self.scheduler.get().await?;
         let sql = "select jsonb_build_object(
                     'session',gen_random_uuid(),
-                    'catalog',(select jsonb_object_agg(name,definition) from queuecumber.catalog))
+                    'catalog',(select jsonb_object_agg(name,definition) from queuecumber.catalog)),
+                   (select log_max_bytes>0 from queuecumber.retention)
                    from queuecumber.schema_version where version=1
                    and to_regprocedure('queuecumber.runtime(text,jsonb)') is not null";
         let timer = self.sql["init"].timer();
@@ -219,6 +225,7 @@ impl Journal for Postgres {
             return Err(Error::new(ErrorKind::InvalidData, "unsupported schema"));
         }
         c.recycle();
+        self.stores_logs.store(rows[0].get(1), Ordering::Relaxed);
         serde_json::from_value(rows[0].get(0)).map_err(|e| Error::new(ErrorKind::InvalidData, e))
     }
     async fn demand(&self, queue: &str, pool: &str, build: &str) -> Result<bool> {

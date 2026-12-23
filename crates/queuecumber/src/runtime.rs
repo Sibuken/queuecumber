@@ -2,6 +2,7 @@ mod admission;
 mod resources;
 mod sizing;
 use crate::{executor::Executor, health, wire::check};
+use queuecumber_core::LogSink;
 use queuecumber_core::journal::{
     Claim, Journal, LeasePolicy, MAX_CLAIM_BATCH, Mode, Owner, Session, WorkerInfo,
 };
@@ -153,6 +154,7 @@ impl ProcessControl {
 
 struct Process {
     db: Arc<dyn Journal>,
+    log_sink: Option<Arc<dyn LogSink>>,
     index: usize,
     pool: String,
     pools: Vec<String>,
@@ -197,7 +199,7 @@ impl Process {
             }
             let result = timeout(
                 Duration::from_secs(10),
-                Executor::start(&self.pool, self.slots, &init, Some(self.db.clone()), false),
+                Executor::start(&self.pool, self.slots, &init, self.log_sink.clone(), false),
             )
             .await;
             let error = match result {
@@ -380,6 +382,17 @@ pub async fn plan(db: Arc<dyn Journal>, json: bool) -> Result<()> {
 }
 
 pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
+    let store_logs = match resources::setting("QUEUECUMBER_LOG_STORAGE_ENABLED")?.as_deref() {
+        None | Some("1") => true,
+        Some("0") => false,
+        Some(v) if v.eq_ignore_ascii_case("true") => true,
+        Some(v) if v.eq_ignore_ascii_case("false") => false,
+        _ => {
+            return Err(Error::other(
+                "QUEUECUMBER_LOG_STORAGE_ENABLED must be true, false, 1 or 0",
+            ));
+        }
+    };
     db.lease_policy().validate()?;
     let (health, snapshot) = health::start(db.clone()).await?;
     let warn = duration("QUEUECUMBER_DRAIN_WARN_MS", 300000)?;
@@ -458,6 +471,7 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
         }
         let process = Process {
             db: db.clone(),
+            log_sink: if store_logs { Some(db.clone()) } else { None },
             index,
             pool: spec.pool,
             pools: spec.pools,

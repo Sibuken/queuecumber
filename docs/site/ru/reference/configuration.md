@@ -49,6 +49,11 @@ Python-процессы используют настройки из `queuecumbe
 | Переменная | Процесс | Назначение |
 | --- | --- | --- |
 | `QUEUECUMBER_HTTP` | Воркер | Общий адрес для [метрик Prometheus](../observability/metrics.md) и проверок состояния |
+| `QUEUECUMBER_LOG_STORAGE_ENABLED` | Воркер | Записывать логи попыток этого воркера в журнал. По умолчанию `true`. Значения `false` и `0` отключают запись. [Общий лимит журнала](../backend/maintenance.md) сохраняет силу. |
+| `QUEUECUMBER_LOG_MAX_SIZE` | `db migrate` | Общий объём в байтах или с суффиксом B, KiB, MiB, GiB. По умолчанию `1GiB`. Значение `0` отключает хранение. |
+| `QUEUECUMBER_LOG_RETENTION` | `db migrate` | Положительный срок в секундах или с суффиксом s, m, h, d. По умолчанию `72h`. |
+| `QUEUECUMBER_LOG_EVICTION_HIGH` | `db migrate` | Порог запуска в процентах. По умолчанию `90`. |
+| `QUEUECUMBER_LOG_EVICTION_LOW` | `db migrate` | Порог остановки в процентах. По умолчанию `75`. Требуется `0 ≤ low < high ≤ 100`. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Воркер | Полный адрес OTLP/HTTP с путём приёма трасс. Без этой переменной экспорт отключён. |
 | `QUEUECUMBER_TRACE_URL` | API управления | Шаблон HTTPS со вставкой `{id}` для идентификатора трассы |
 | `QUEUECUMBER_LOGS_URL` | API управления | Шаблон HTTPS со вставкой `{id}` для идентификатора попытки |

@@ -42,6 +42,7 @@ _JOURNAL_MIGRATIONS = [
     (6, "retention_backlog"),
     (7, "retention_categories"),
     (8, "fifo_claim"),
+    (9, "log_budget"),
 ]
 
 
@@ -64,6 +65,44 @@ def start(db: psycopg.Connection) -> str:
         key=str(uuid4()),
         run=str(uuid4()),
     )
+
+
+def test_ac102_log_policy(db: psycopg.Connection) -> None:
+    def migrate(env: dict[str, str] | None = None) -> int:
+        return subprocess.run(
+            ["queuecumber", "db", "migrate", "--schema-only"],
+            env=env,
+            check=False,
+            timeout=10,
+        ).returncode
+
+    policy = "select log_max_bytes, log_high, log_low, logs from retention"
+    original = db.execute(policy).fetchone()
+    assert original
+    settings = os.environ | {
+        "QUEUECUMBER_LOG_MAX_SIZE": "16KiB",
+        "QUEUECUMBER_LOG_EVICTION_HIGH": "80",
+        "QUEUECUMBER_LOG_EVICTION_LOW": "60",
+        "QUEUECUMBER_LOG_RETENTION": "24h",
+    }
+    try:
+        assert migrate(settings) == 0
+        assert migrate() == 0
+        current = db.execute(policy).fetchone()
+        assert current
+        assert current[:3] == (16384, 80, 60)
+        assert current[3].total_seconds() == 86400
+        settings.update(
+            QUEUECUMBER_LOG_MAX_SIZE="0",
+            QUEUECUMBER_LOG_EVICTION_HIGH="60",
+        )
+        assert migrate(settings) != 0
+        assert db.execute(policy).fetchone() == current
+    finally:
+        db.execute(
+            "update retention set log_max_bytes=%s, log_high=%s, log_low=%s, logs=%s",
+            original,
+        )
 
 
 def test_ac102(db: psycopg.Connection) -> None:

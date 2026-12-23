@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Проверка | Ожидаемый результат |
 | --- | --- |
-| `queuecumber.schema_migrations` | Версия 0.5.0 устанавливает `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories` и `8 fifo_claim` |
+| `queuecumber.schema_migrations` | Текущая сборка устанавливает `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim` и `9 log_budget` |
 | `queuecumber.schema_version` | Версия протокола хранения воркера `1` |
 | `queuecumber.catalog` | В этом примере оба обработчика этикеток |
 
@@ -65,3 +65,5 @@ ORDER BY name;
 ## Существующие установки
 
 Журнал версии 0.4.1 можно обновить на месте командой `queuecumber db migrate`. Для версий до 0.4.1 нужен новый журнал. Перенос истории из прежних установщиков Queuecumber не предусмотрен. Сохраните существующий журнал вместе с подходящей версией бинарника. Проверяйте эту сборку в отдельной базе. Если контрольная сумма не совпала, остановите обновление и проверьте сборку. Не подменяйте сохранённую сумму вручную.
+
+V9 вычисляет размер существующих логов и строит индекс по времени. Запланируйте окно обслуживания для перезаписи `log_buffers`. Если используете `qc_worker`, повторно примените права из `queuecumber db sql roles`. Перед запуском воркеров проверьте [общий лимит логов](maintenance.md). При настройках по умолчанию старые сообщения могут удалиться до истечения срока хранения.

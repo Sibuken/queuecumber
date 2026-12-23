@@ -1039,6 +1039,8 @@ export interface operations {
                 content: {
                     "application/json": {
                         incomplete: boolean;
+                        /** @enum {string} */
+                        availability?: "available" | "partial" | "expired" | "evicted" | "disabled" | "unavailable";
                         last_batch_at?: components["schemas"]["Timestamp"];
                         next_cursor?: string;
                         items: {
@@ -1733,6 +1735,15 @@ export interface operations {
                         group: components["schemas"]["Name"];
                         build_id: components["schemas"]["Name"];
                         generation: components["schemas"]["Counter"];
+                        log_storage?: {
+                            bytes: number;
+                            max_bytes: number;
+                            high: number;
+                            low: number;
+                            evicted: number;
+                            active: boolean;
+                            evictions_per_second?: number;
+                        };
                     };
                 };
             };

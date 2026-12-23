@@ -96,6 +96,7 @@ pub async fn journal(dsn: String, catalog: Option<&Value>) -> Result<()> {
     if version.try_get::<_, i32>(0).map_err(Error::other)? != 1 {
         return Err(Error::other("unsupported schema"));
     }
+    crate::log_policy::configure(&tx).await?;
     if let Some(app) = catalog {
         publish(&tx, app).await?;
     }

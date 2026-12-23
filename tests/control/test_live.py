@@ -598,6 +598,25 @@ def test_ac502_cli() -> None:
     )
 
 
+def _check_log_visibility(c: Http, path: str, attempt: str) -> None:
+    response = c.request(path)
+    assert response["items"][0]["message"] == "safe"
+    assert response["availability"] == "partial"
+    with db() as con:
+        con.execute(
+            "update log_buffers set entries=null, evicted=true where attempt_id=%s",
+            (attempt,),
+        )
+        response = c.request(path)
+        assert response["availability"] == "evicted"
+        assert response["items"] == []
+        con.execute(
+            "update log_buffers set expires_at=now() where attempt_id=%s",
+            (attempt,),
+        )
+        assert c.request(path)["availability"] == "expired"
+
+
 def test_ac501_objects_and_ac502_pages() -> None:
     reader = Http("reader")
     c = Http("operator")
@@ -636,7 +655,7 @@ def test_ac501_objects_and_ac502_pages() -> None:
     reader.request(BASE + "/runs/" + foreign + SCOPE, status=404)
     c.request(BASE + "/runs/" + other + logs, status=404)
     reader.request(root + logs, status=403)
-    assert c.request(root + logs)["items"][0]["message"] == "safe"
+    _check_log_visibility(c, root + logs, attempt)
     for action in ("input", "result"):
         reader.request(root + "/" + action + SCOPE, status=403)
     assert c.request(root + "/input" + SCOPE)["value"] == {"volume_id": "vol-17"}

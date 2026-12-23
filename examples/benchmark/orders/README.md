@@ -21,6 +21,20 @@ make bench-orders BENCH_ARGS="--count 10 --batch 5 --concurrency 4 --repeats 1"
 
 The [driver](run.py) warms up each backend with two orders. It runs each of the four cases three times with 400 orders and at most 12 outstanding HTTP submissions. The default two-engine mode alternates the order of the engines. A new request can start as soon as another returns 202. Each case drains before the next case starts.
 
+## Measure the cost of storing logs
+
+Run each budget in a fresh journal. Repeat in reverse order to reduce the effect of host drift.
+
+```sh
+for size in 1GiB 64KiB 0 0 64KiB 1GiB; do
+    make bench-orders BENCH_ARGS="--queuecumber-only --processes 4 --count 200 --repeats 2 --log-max-size $size" || exit 1
+done
+```
+
+The default budget holds this workload. A 64 KiB budget forces eviction. Zero keeps stdout enabled and skips journal storage. After the measured rounds the runner checks the usage counter against the actual JSON text size. It also checks for an empty buffer table at zero. Inspect `logs.json` in the printed directory. Its counters include warmup. A marker is an evicted buffer with no log text.
+
+[Recorded bursts](log-storage.csv) list one row per timed round and batch size. Columns starting with `run_final_` repeat the same snapshot for each stack. Count it once per run. CPU time and peak memory include the API, worker, carrier and both databases. The journal columns refer only to the workflow database.
+
 ## Compare process counts with Procrastinate
 
 Run each engine separately on the same host. Each command creates a new Compose project, starts only the selected backend and prints its report directory. Use the same order count, request size, concurrency, delay and number of trials in every comparison.

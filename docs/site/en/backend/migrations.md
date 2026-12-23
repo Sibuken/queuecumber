@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Check | Expected result |
 | --- | --- |
-| `queuecumber.schema_migrations` | 0.5.0 installs `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories` and `8 fifo_claim` |
+| `queuecumber.schema_migrations` | This checkout installs `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim` and `9 log_budget` |
 | `queuecumber.schema_version` | Worker storage protocol `1` |
 | `queuecumber.catalog` | Both label handlers for this example |
 
@@ -65,3 +65,5 @@ The application can keep its own Alembic version table in its schema. If applica
 ## Existing installations
 
 A journal created by 0.4.1 can be upgraded in place with `queuecumber db migrate`. Installations from 0.4.0 or earlier require a fresh journal. It does not import history from earlier Queuecumber installers. Keep an existing journal and its matching binary together. Test this build in a separate database. A checksum mismatch means an applied migration differs from the binary. Stop and check the build before proceeding. Never change a recorded checksum to bypass the check.
+
+V9 computes the size of existing attempt logs and builds an age index. Schedule a maintenance window for the rewrite of `log_buffers`. Reapply the grants from `queuecumber db sql roles` if you use `qc_worker`. Review the [shared log budget](maintenance.md) before restarting workers. The default may remove older log text before expiry.

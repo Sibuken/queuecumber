@@ -64,7 +64,10 @@ pub fn attach(
     print: bool,
 ) -> Result<Option<Pair>> {
     cmd.env_remove(EVENTS);
-    let Some(db) = db else { return Ok(None) };
+    // A worker without a journal sink still needs the stream for stdout and spans.
+    if db.is_none() && !print {
+        return Ok(None);
+    }
     let (input, child) = stream(cmd, EVENTS)?;
     let traces = std::env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
         .ok()
@@ -75,11 +78,15 @@ pub fn attach(
             tx
         });
     tokio::spawn(async move {
+        let Some(db) = db.filter(|sink| sink.stores_logs()) else {
+            let _ = read(input, None, traces, print).await;
+            return;
+        };
         let buffers = Mutex::new(Buffers::default());
         let full = Notify::new();
         let (done, mut closed) = tokio::sync::oneshot::channel();
         let receive = async {
-            let _ = read(input, &buffers, &full, traces, print).await;
+            let _ = read(input, Some((&buffers, &full)), traces, print).await;
             let _ = done.send(());
         };
         let persist = async {
@@ -100,8 +107,7 @@ pub fn attach(
 
 async fn read(
     mut input: UnixStream,
-    buffers: &Mutex<Buffers>,
-    full: &Notify,
+    storage: Option<(&Mutex<Buffers>, &Notify)>,
     traces: Option<mpsc::Sender<Value>>,
     print: bool,
 ) -> Result<()> {
@@ -113,13 +119,21 @@ async fn read(
         let mut bytes = vec![0; n];
         input.read_exact(&mut bytes).await?;
         let mut event: Value = serde_json::from_slice(&bytes)?;
-        let flush = if let Some(id) = event["gap"].as_str() {
-            buffers.lock().unwrap().record(id, None, true)
-        } else if event.get("start_ns").is_some() {
+        if event.get("start_ns").is_some() {
             if let Some(tx) = &traces {
                 let _ = tx.try_send(event);
             }
             continue;
+        }
+        let Some((buffers, full)) = storage else {
+            if print && event.get("gap").is_none() {
+                event["entry_id"] = json!(uuid::Uuid::new_v4().simple().to_string());
+                stdout(event);
+            }
+            continue;
+        };
+        let flush = if let Some(id) = event["gap"].as_str() {
+            buffers.lock().unwrap().record(id, None, true)
         } else {
             let id = event["attempt_id"]
                 .as_str()

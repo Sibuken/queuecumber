@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import TYPE_CHECKING
 from urllib.request import urlopen
@@ -21,7 +22,7 @@ from queuecumber import diagnostics
 from queuecumber.diagnostics import context, log
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 
@@ -84,8 +85,59 @@ def test_ac601_context(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
 
-def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
+@contextmanager
+def _log_storage(c: psycopg.Connection, *, enabled: bool) -> Iterator[None]:
+    if enabled:
+        yield
+        return
+    original = c.execute("select log_max_bytes from retention").fetchone()
+    assert original
+    c.execute("update retention set log_max_bytes=0")
+    try:
+        yield
+    finally:
+        c.execute("update retention set log_max_bytes=%s", original)
+
+
+def _check_stdout(tmp_path: Path, run: str) -> None:
+    stdout = (tmp_path / "out").read_text()
+    assert "do-not-log" not in stdout
+    assert "[redacted]" in stdout
+    assert any(
+        json.loads(line).get("run_id") == run
+        for line in stdout.splitlines()
+        if line.startswith("{") and line.endswith("}")
+    )
+
+
+def test_ac601_invalid_worker_log_setting() -> None:
+    result = subprocess.run(
+        ["queuecumber", "worker", "start"],
+        env=os.environ | {"QUEUECUMBER_LOG_STORAGE_ENABLED": "flase"},
+        capture_output=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode != 0
+    assert b"QUEUECUMBER_LOG_STORAGE_ENABLED" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("journal", "worker_setting"),
+    [(True, "false"), (True, None), (False, "true")],
+)
+def test_ac602_traces_and_ac601_outage(
+    tmp_path: Path,
+    worker_setting: str | None,
+    *,
+    journal: bool,
+) -> None:
     traces = []
+    env = os.environ.copy()
+    if worker_setting is None:
+        env.pop("QUEUECUMBER_LOG_STORAGE_ENABLED", None)
+    else:
+        env["QUEUECUMBER_LOG_STORAGE_ENABLED"] = worker_setting
 
     class Sink(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -100,13 +152,14 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
     with (
         HTTPServer(("127.0.0.1", 0), Sink) as sink,
         db() as c,
+        _log_storage(c, enabled=journal),
         (tmp_path / "out").open("w") as out,
     ):
         threading.Thread(target=sink.serve_forever, daemon=True).start()
         p = subprocess.Popen(
             ["queuecumber", "worker", "start"],
             stdout=out,
-            env=os.environ
+            env=env
             | {
                 "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{sink.server_port}/v1/traces",
             },
@@ -121,6 +174,9 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
 
             r = start(c, "cloud.noisy.v1")
             wait(lambda: complete(r))
+            assert c.execute("select log_max_bytes>0 from retention").fetchone() == (
+                journal,
+            )
             ids = c.execute(
                 "select attempt_id,trace_id from attempts where run_id=%s and "
                 "step_id='s1' order by epoch",
@@ -134,6 +190,22 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
             wait(lambda: all(i in spans() for _, i in ids))
             assert spans()[ids[1][1]]["links"][0]["traceId"] == ids[0][1]
             assert any(s["name"] == "activation" for s in traces)
+            _check_stdout(tmp_path, r)
+            if not journal or worker_setting == "false":
+                sink.shutdown()
+                metrics = urlopen("http://127.0.0.1:8080/metrics", timeout=3).read()
+                assert (
+                    b'queuecumber_postgres_sql_seconds_count{operation="log_batch"} 0'
+                    in metrics.splitlines()
+                )
+                p.terminate()
+                p.wait(timeout=12)
+                assert c.execute(
+                    "select count(*) from log_buffers join attempts using (attempt_id)"
+                    " where run_id=%s",
+                    (r,),
+                ).fetchone() == (0,)
+                return
             row = wait(
                 lambda: c.execute(
                     "select incomplete,jsonb_array_length(entries),"
@@ -182,16 +254,11 @@ def test_ac602_traces_and_ac601_outage(tmp_path: Path) -> None:
                 "drain_seconds",
                 "cleanup_lag_seconds",
                 "log_drops",
+                "log_storage_bytes",
+                "log_storage_max_bytes",
+                "log_evictions_total",
             ]:
                 assert "queuecumber_" + name in metrics
-            stdout = (tmp_path / "out").read_text()
-            assert "do-not-log" not in stdout
-            assert "[redacted]" in stdout
-            assert any(
-                json.loads(line).get("run_id") == r
-                for line in stdout.splitlines()
-                if line.startswith("{") and line.endswith("}")
-            )
         finally:
             p.terminate()
             p.wait(timeout=12)

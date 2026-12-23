@@ -169,11 +169,38 @@ async fn cleanup(dsn: &str, metrics: watch::Sender<Value>) {
                 }
             }
         }
+        // Use the existing maintenance connection, with an independent budget.
+        // Leave the ordinary TTL categories on their own retry schedules.
+        let error = !matches!(timeout(SECOND, evict(&pool)).await, Ok(Ok(())));
+        let changed = gauges["log_eviction_failed"] != u8::from(error);
+        gauges["log_eviction_failed"] = json!(u8::from(error));
         if ran && !failed {
             gauges["cleanup_batch_full"] = json!(u8::from(full));
             metrics.send_replace(gauges.clone());
+        } else if changed {
+            metrics.send_modify(|current| current["log_eviction_failed"] = json!(u8::from(error)));
         }
     }
+}
+
+// Each statement commits separately and releases the previous batch's locks.
+async fn evict(pool: &Pool) -> Result<()> {
+    let start = tokio::time::Instant::now();
+    let db = pool.get().await?;
+    db.batch_execute("SET statement_timeout=500")
+        .await
+        .map_err(Error::other)?;
+    for _ in 0..16 {
+        let row = db
+            .query_one("select queuecumber.evict_logs(now(),$1)", &[&CLEANUP_BATCH])
+            .await
+            .map_err(Error::other)?;
+        if !row.get::<_, bool>(0) || start.elapsed() >= Duration::from_millis(250) {
+            break;
+        }
+    }
+    db.recycle();
+    Ok(())
 }
 
 async fn collect(
@@ -183,6 +210,7 @@ async fn collect(
     cleanup: watch::Receiver<Value>,
 ) {
     let pool = Pool::new(dsn.into(), 1).named("qc-metrics");
+    let mut previous = None;
     let mut timer = interval(2 * SECOND);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -195,12 +223,24 @@ async fn collect(
             let cleanup_metrics = cleanup.borrow().clone();
             let row = db
                 .query_one(
-                    "select queuecumber.monitoring() || $1::jsonb",
+                    "select queuecumber.monitoring() || $1::jsonb || jsonb_build_object(
+                    'log_storage_bytes',bytes,'log_storage_max_bytes',max_bytes,
+                    'log_evictions_total',evicted,'log_eviction_active',active::int)
+                    from queuecumber.log_storage",
                     &[&cleanup_metrics],
                 )
                 .await
                 .map_err(Error::other)?;
-            let data: Value = row.get(0);
+            let mut data: Value = row.get(0);
+            let now = tokio::time::Instant::now();
+            let total = data["log_evictions_total"].as_u64().unwrap_or_default();
+            if let Some((last, count)) = previous.replace((now, total)) {
+                let elapsed = now.duration_since(last).as_secs_f64();
+                if elapsed > 0.0 {
+                    data["log_evictions_per_second"] =
+                        json!(total.saturating_sub(count) as f64 / elapsed);
+                }
+            }
             // Do the expensive read before taking the session row lock.
             db.execute(
                 "update queuecumber.worker_sessions set sampled_at=clock_timestamp(), metrics=$2 where id=$1::text::uuid",

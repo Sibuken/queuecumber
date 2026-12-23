@@ -153,6 +153,9 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   await button("Confirm").click();
   await expect(page.getByRole("status").first()).toContainText("Run created");
   await button("Infrastructure").click();
+  await expect(
+    page.getByRole("progressbar", { name: "Log storage usage" }),
+  ).toBeVisible();
   const queues = page.getByRole("table", { name: "Queue diagnostics" });
   const delayed = queues.getByRole("row").filter({ hasText: "Rate limit" });
   await expect(

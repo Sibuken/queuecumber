@@ -6,12 +6,16 @@ use tokio_postgres::types::{Json, Type};
 
 #[async_trait]
 impl LogSink for Postgres {
+    fn stores_logs(&self) -> bool {
+        self.stores_logs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     async fn store(&self, batch: &LogBatch) -> Result<()> {
         self.store_many(std::slice::from_ref(batch)).await
     }
 
     async fn store_many(&self, batches: &[LogBatch]) -> Result<()> {
-        if batches.is_empty() {
+        if !self.stores_logs() || batches.is_empty() {
             return Ok(());
         }
         let mut c = self.logs.get().await?;
@@ -42,9 +46,10 @@ impl LogSink for Postgres {
              ) b
              join queuecumber.attempts a using (attempt_id)
              cross join queuecumber.retention
-             where a.ended_at is null or a.ended_at>now()-logs
+             where log_max_bytes>0 and (a.ended_at is null or a.ended_at>now()-logs)
              on conflict(attempt_id) do update set entries=excluded.entries,
-                last_batch_at=excluded.last_batch_at,incomplete=excluded.incomplete",
+                last_batch_at=excluded.last_batch_at,incomplete=excluded.incomplete
+             where not log_buffers.evicted",
             &[
                 (&ids, Type::TEXT_ARRAY),
                 (&gaps, Type::BOOL_ARRAY),

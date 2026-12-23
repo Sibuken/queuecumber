@@ -40,7 +40,11 @@ impl ReadModel for Views {
                 active and expires_at>now() active,
                 (select count(*) from attempts where session_id=u.id and state='RUNNING') draining,
                 ready and expires_at>now() ready from worker_sessions u", vec![]),
-            View::GetDeployment => ("select worker_group \"group\",build build_id,generation from deployments
+            View::GetDeployment => ("select worker_group \"group\",build build_id,generation,
+                (select to_jsonb(s) || jsonb_strip_nulls(jsonb_build_object('evictions_per_second',
+                 (select metrics->'log_evictions_per_second' from worker_sessions
+                  where sampled_at>now()-interval '10 seconds' order by sampled_at desc limit 1)))
+                 from log_storage s) log_storage from deployments
                 where namespace=$1 and worker_group=$2", vec![text(ns), text(&group)]),
             View::ListQueues => ("with pending as (
                 select w.queue,w.pool,w.reason,greatest(q.due_at,q.retry_at) as due
