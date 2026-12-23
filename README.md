@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="#run-your-first-workflow">Quickstart</a> ·
+  <a href="#architecture">Architecture</a> ·
   <a href="https://sibuken.github.io/queuecumber/en/">Documentation</a> ·
   <a href="https://sibuken.github.io/queuecumber/ru/">Russian documentation</a> ·
   <a href="examples/README.md">Examples</a> ·
@@ -87,6 +88,14 @@ For [one local workflow](docs/site/en/tutorial/quickstart.md), omit `[postgres]`
 **Upgrading from 0.5.0 or earlier?** Export any operator audit history you need before migrating. Revision 12 removes those records and keeps technical receipts for retries. Follow the [upgrade procedure](docs/site/en/deployment/upgrade.md) before switching workers and clients.
 
 The [0.6.1 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.6.1) includes a ready-to-serve [management panel](docs/site/en/deployment/access.md). Upgrade the gateway and panel together. The journal schema is unchanged from 0.6.0.
+
+## Architecture
+
+The Python client starts a run in PostgreSQL. A Rust worker claims the next command and sends it to a Python executor. When the label is ready, the worker records the result in PostgreSQL. Operators can inspect the run through the management gateway.
+
+[![Queuecumber architecture showing the application, PostgreSQL journal, Rust worker and Python executors](docs/site/assets/architecture.svg)](docs/site/assets/architecture.svg)
+
+[Open the full diagram](docs/site/assets/architecture.svg) · [Follow one order through the system](docs/site/en/concepts/architecture.md)
 
 ## Build a workflow for your application
 
