@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.error import URLError
@@ -32,7 +33,7 @@ from tests.support.postgres import call, claim, connect, finish, race, session
 from tests.support.queries import one
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
 
 _JOURNAL_MIGRATIONS = [
     (1, "journal"),
@@ -43,6 +44,8 @@ _JOURNAL_MIGRATIONS = [
     (7, "retention_categories"),
     (8, "fifo_claim"),
     (9, "log_budget"),
+    (10, "completion_writes"),
+    (11, "retention_probes"),
 ]
 
 
@@ -557,7 +560,7 @@ def schedule(db: psycopg.Connection, name: str) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("final", ["success", "failure"])
-def test_ac110_retry(db: psycopg.Connection, *, final: bool) -> None:
+def test_ac110_retry(db: psycopg.Connection, *, final: str) -> None:
     r, a = schedule(db, "cloud.safe.v1")
     first = claim(db, a, "async_io")
     finish(db, first, failure="TEMPORARY", retryable=True)
@@ -568,10 +571,7 @@ def test_ac110_retry(db: psycopg.Connection, *, final: bool) -> None:
         "select state from steps where run_id=%s and step_id='s1'",
         (r,),
     ).fetchone() == ("RETRY_WAIT",)
-    due = db.execute(
-        "select due_at from commands where run_id=%s and state='READY'",
-        (r,),
-    ).fetchone()[0]
+    due = one(db, "select due_at from commands where run_id=%s and state='READY'", r)
     db.execute(
         "select pg_sleep(greatest(0,extract(epoch from %s-clock_timestamp())))",
         (due,),
@@ -601,7 +601,7 @@ def test_ac110_retry(db: psycopg.Connection, *, final: bool) -> None:
 
 
 @pytest.mark.parametrize("proof", ["present", "absent", "inconclusive"])
-def test_ac110_reconcile(db: psycopg.Connection, proof: dict) -> None:
+def test_ac110_reconcile(db: psycopg.Connection, proof: str) -> None:
     r, a = schedule(db, "cloud.checked.v1")
     job = claim(db, a, "async_io")
     finish(db, job, unknown="disconnect")
@@ -672,6 +672,7 @@ def test_tick_expired_reconciliation(db: psycopg.Connection) -> None:
 @pytest.mark.parametrize("winner", ["cancel", "claim"])
 def test_ac110_cancel_barrier(db: psycopg.Connection, winner: str) -> None:
     r, s = schedule(db, "cloud.unsafe.v1")
+    j = None
     with connect() as other, db.transaction():
         if winner == "cancel":
             call(db, "cancel", run=r)
@@ -680,12 +681,13 @@ def test_ac110_cancel_barrier(db: psycopg.Connection, winner: str) -> None:
             j = claim(db, s, "async_io")
             assert not claim(other, s, "async_io")
     if winner == "claim":
+        assert j is not None
         call(db, "cancel", run=r)
         finish(db, j, unknown="disconnect")
     assert not claim(db, s, "async_io")
-    assert db.execute("select status from runs where run_id=%s", (r,)).fetchone()[
-        0
-    ] == ("CANCELLED" if winner == "cancel" else "NEEDS_REVIEW")
+    assert one(db, "select status from runs where run_id=%s", r) == (
+        "CANCELLED" if winner == "cancel" else "NEEDS_REVIEW"
+    )
 
 
 def test_ac104_generation(db: psycopg.Connection) -> None:
@@ -768,10 +770,7 @@ def test_ac105_reconnect_capacity_earlier_timer(db: psycopg.Connection) -> None:
             wait_for(ready, 30)
             pid = wait_for(listener)[0]
             gate.touch()
-            assert db.execute(
-                "select pg_terminate_backend(%s,2000)",
-                (pid,),
-            ).fetchone()[0]
+            assert one(db, "select pg_terminate_backend(%s,2000)", pid)
             wait_for(lambda: not listener())
             first = start(db)
             gate.unlink()
@@ -984,14 +983,19 @@ def test_ac102_native_installation(db: psycopg.Connection, tmp_path: Path) -> No
         db.execute(sql.SQL("drop database {}").format(sql.Identifier(name)))
 
 
-def test_ac102_parent_upgrade(db: psycopg.Connection) -> None:
-    """Deliver the last child under V4, then repair the stranded parent once."""
+@contextmanager
+def _old_journal(
+    db: psycopg.Connection,
+    through: int,
+) -> Generator[tuple[psycopg.Connection, str]]:
+    """Install a historical migration prefix in a disposable database."""
     name = "upgrade_" + uuid4().hex
     dsn = os.environ["QUEUECUMBER_LISTEN_DSN"].rsplit("/", 1)[0] + "/" + name
     migrations = Path(__file__).parents[2] / "crates/queuecumber-postgres/migrations"
     history = db.execute(
         "select version, name, applied_on, checksum from queuecumber.schema_migrations "
-        "where version <= 4 order by version",
+        "where version <= %s order by version",
+        (through,),
     ).fetchall()
     db.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
     try:
@@ -1004,56 +1008,203 @@ def test_ac102_parent_upgrade(db: psycopg.Connection) -> None:
             )
             for version, migration, applied, checksum in history:
                 path = migrations / f"V{version}__{migration}.sql"
-                isolated.execute(path.read_text())
+                isolated.execute(path.read_bytes())
                 isolated.execute(
                     "insert into schema_migrations values (%s,%s,%s,%s)",
                     (version, migration, applied, checksum),
                 )
 
-            isolated.execute(
-                """
-                do $$
-                declare p uuid := gen_random_uuid(); c uuid := gen_random_uuid();
-                begin
-                    insert into catalog(name, registration_id, definition)
-                    values ('flow', 'v1',
-                            '{"kind":"workflow","registration":"v1","version":"1"}');
-                    insert into runs(run_id, namespace, tenant, workflow, input,
-                                     status, closing)
-                    values (p, 'cloud', 't', 'flow', '{}', 'WAITING', '{"success":42}');
-                    insert into steps(run_id, step_id, state)
-                    values (p, 'undo', 'WAITING');
-                    insert into compensations(run_id, step_id) values (p, 'undo');
-                    insert into runs(run_id, namespace, tenant, workflow, input,
-                                     status, closed_at)
-                    values (c, 'cloud', 't', 'flow', '{}', 'SUCCEEDED', now());
-                    insert into children(parent, path, child) values (p, 'child', c);
-                    perform deliver(p);
-                end$$;
-                """,
-            )
-            assert isolated.execute(
-                "select status, outcome is not null from runs "
-                "join children on run_id=parent",
-            ).fetchall() == [("WAITING", True)]
-            for _ in range(2):
-                subprocess.run(
-                    ["queuecumber", "db", "migrate", "--schema-only"],
-                    env={**os.environ, "QUEUECUMBER_LISTEN_DSN": dsn},
-                    check=True,
-                    timeout=10,
-                )
-                versions = isolated.execute(
-                    "select version, name from schema_migrations order by version",
-                ).fetchall()
-                assert versions == _JOURNAL_MIGRATIONS
-                assert isolated.execute(
-                    "select status, result, state, data->>'event' from runs "
-                    "join compensations using(run_id) join history using(run_id) "
-                    "order by seq",
-                ).fetchall() == [
-                    ("SUCCEEDED", 42, "DISMISSED", "ChildSucceeded"),
-                    ("SUCCEEDED", 42, "DISMISSED", "WorkflowSucceeded"),
-                ]
+            yield isolated, dsn
     finally:
         db.execute(sql.SQL("drop database {}").format(sql.Identifier(name)))
+
+
+def test_ac102_parent_upgrade(db: psycopg.Connection) -> None:
+    """Deliver the last child under V4, then repair the stranded parent once."""
+    with _old_journal(db, 4) as (isolated, dsn):
+        isolated.execute(
+            """
+            do $$
+            declare p uuid := gen_random_uuid(); c uuid := gen_random_uuid();
+            begin
+                insert into catalog(name, registration_id, definition)
+                values ('flow', 'v1',
+                        '{"kind":"workflow","registration":"v1","version":"1"}');
+                insert into runs(run_id, namespace, tenant, workflow, input,
+                                 status, closing)
+                values (p, 'cloud', 't', 'flow', '{}', 'WAITING', '{"success":42}');
+                insert into steps(run_id, step_id, state)
+                values (p, 'undo', 'WAITING');
+                insert into compensations(run_id, step_id) values (p, 'undo');
+                insert into runs(run_id, namespace, tenant, workflow, input,
+                                 status, closed_at)
+                values (c, 'cloud', 't', 'flow', '{}', 'SUCCEEDED', now());
+                insert into children(parent, path, child) values (p, 'child', c);
+                perform deliver(p);
+            end$$;
+            """,
+        )
+        assert isolated.execute(
+            "select status, outcome is not null from runs "
+            "join children on run_id=parent",
+        ).fetchall() == [("WAITING", True)]
+        for _ in range(2):
+            subprocess.run(
+                ["queuecumber", "db", "migrate", "--schema-only"],
+                env={**os.environ, "QUEUECUMBER_LISTEN_DSN": dsn},
+                check=True,
+                timeout=10,
+            )
+            versions = isolated.execute(
+                "select version, name from schema_migrations order by version",
+            ).fetchall()
+            assert versions == _JOURNAL_MIGRATIONS
+            assert isolated.execute(
+                "select status, result, state, data->>'event' from runs "
+                "join compensations using(run_id) join history using(run_id) "
+                "order by seq",
+            ).fetchall() == [
+                ("SUCCEEDED", 42, "DISMISSED", "ChildSucceeded"),
+                ("SUCCEEDED", 42, "DISMISSED", "WorkflowSucceeded"),
+            ]
+
+
+def test_ac102_completion_upgrade(db: psycopg.Connection) -> None:
+    """Replay a V9 result and finish an outstanding claim after upgrading."""
+    with _old_journal(db, 9) as (journal, dsn):
+        journal.execute(
+            """insert into catalog(name, registration_id, definition)
+            values ('cloud.prepare_snapshot.v1','v1',
+              '{"kind":"workflow","pool":"workflow","registration":"v1"}')""",
+        )
+        sid = session(journal)
+        start(journal)
+        old = claim(journal, sid)
+        assert finish(journal, old, success=1)["status"] == "COMMITTED"
+        start(journal)
+        pending = claim(journal, sid)
+        subprocess.run(
+            ["queuecumber", "db", "migrate", "--schema-only"],
+            env={**os.environ, "QUEUECUMBER_LISTEN_DSN": dsn},
+            check=True,
+            timeout=10,
+        )
+        assert finish(journal, pending, success=1)["status"] == "COMMITTED"
+        for job, legacy in ((old, True), (pending, False)):
+            assert journal.execute(
+                "select token, message->'token', state, ended_at is not null "
+                "from attempts where attempt_id=%s",
+                (job["token"]["attempt_id"],),
+            ).fetchone() == (
+                job["token"],
+                job["token"] if legacy else None,
+                "DONE",
+                True,
+            )
+            assert finish(journal, job, success=1) == {
+                "status": "DUPLICATE",
+                "revision": 2,
+            }
+            assert finish(journal, job, success=2)["status"] == "CONFLICT"
+            forged = job | {"token": job["token"] | {"tenant_id": "other"}}
+            assert finish(journal, forged, success=1)["status"] == "STALE"
+            other = job | {"session": str(uuid4())}
+            assert finish(journal, other, success=1)["status"] == "STALE"
+
+
+def test_ac104_completion_writes(db: psycopg.Connection) -> None:
+    """A normal activity and resume update each claimed attempt only once."""
+    with db.transaction(force_rollback=True):
+        sid = session(db)
+        run = start(db)
+        assert finish(db, claim(db, sid), command=activity())["revision"] == 2
+        job = claim(db, sid, "async_io")
+        assert finish(db, job, success="ok")["revision"] == 3
+        assert finish(db, claim(db, sid), success="done")["revision"] == 4
+        assert db.execute(
+            "select seq,data->>'event' from history where run_id=%s order by seq",
+            (run,),
+        ).fetchall() == [
+            (1, "WorkflowStarted"),
+            (2, "CommandRecorded"),
+            (3, "ActivitySucceeded"),
+            (4, "WorkflowSucceeded"),
+        ]
+        updates = dict(
+            db.execute(
+                "select relname, n_tup_upd from pg_stat_xact_user_tables "
+                "where schemaname='queuecumber'",
+            ),
+        )
+        assert updates["attempts"] == 3
+        assert updates["runs"] <= 7
+        assert updates["steps"] <= 9
+
+
+@pytest.mark.parametrize(
+    ("zone", "success", "failure"),
+    [
+        ("UTC", "7 days", "30 days"),
+        ("Etc/UTC", "30 days", "7 days"),
+        ("UTC", "1 month", "1 month"),
+        ("America/New_York", "2 days", "1 day"),
+    ],
+)
+def test_ac603_retention_probe(
+    db: psycopg.Connection,
+    zone: str,
+    success: str,
+    failure: str,
+) -> None:
+    """Keep the original lag and cleanup cutoffs for each retention policy."""
+    with db.transaction(force_rollback=True):
+        db.execute("select set_config('TimeZone', %s, true)", (zone,))
+        db.execute("update retention set success=%s, failure=%s", (success, failure))
+        db.execute("update runs set purged_at=now() where closed_at is not null")
+        db.execute(
+            """insert into runs(run_id,namespace,tenant,workflow,input,status,closed_at)
+            select gen_random_uuid(),'cloud','probe','cloud.prepare_snapshot.v1',
+                   '{}',status,closed_at from (values
+              ('SUCCEEDED', now()-interval '16 days'),
+              ('CANCELLED', now()-interval '20 days'),
+              ('FAILED', now()-interval '31 days'),
+              ('TIMED_OUT', now()-interval '9 days'),
+              ('SUCCEEDED', now()-interval '8 days'),
+              ('CANCELLED', now())
+            ) sample(status,closed_at)""",
+        )
+        if success == "1 month":
+            # Both dates expire on February 29, in reverse order by time.
+            db.execute(
+                """update runs set closed_at=case status
+                     when 'SUCCEEDED' then '2024-01-30 20:00'::timestamptz
+                     else '2024-01-31 01:00'::timestamptz end
+                   where tenant='probe' and status in ('SUCCEEDED','CANCELLED')""",
+            )
+        assert one(
+            db,
+            """select (monitoring()->>'cleanup_lag_seconds')::numeric =
+               greatest(0,extract(epoch from now()-min(closed_at+
+                 case when status in ('FAILED','TIMED_OUT')
+                 then failure else success end)))
+               from runs cross join retention
+               where purged_at is null and closed_at is not null""",
+        )
+        expected = db.execute(
+            """select run_id from runs cross join retention
+               where purged_at is null and closed_at<=now()-
+               case when status in ('FAILED','TIMED_OUT') then failure else success end
+               order by run_id""",
+        ).fetchall()
+        assert one(
+            db,
+            "select processed from cleanup_category(now(),200,'history')",
+        ) == len(expected)
+        assert (
+            db.execute(
+                "select run_id from runs where tenant='probe' "
+                "and purged_at is not null order by run_id",
+            ).fetchall()
+            == expected
+        )
+        assert one(db, "select monitoring()->>'cleanup_lag_seconds'") == "0"

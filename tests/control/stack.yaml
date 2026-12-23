@@ -3,7 +3,8 @@ services:
     image: postgres:15@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd
     environment: {POSTGRES_USER: qc, POSTGRES_DB: qc, POSTGRES_PASSWORD: test}
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "qc"]
+      # The temporary initialization server accepts only local socket connections.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "qc", "-d", "qc"]
       interval: 1s
       timeout: 2s
       retries: 30
