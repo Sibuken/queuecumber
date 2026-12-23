@@ -12,7 +12,7 @@ Suppose you want Queuecumber to run on Redis with PostgreSQL completely absent. 
 | Schema and handler registrations | Rust `Backend::migrate` in `crates/queuecumber-core/src/backend.rs` | Versioned functions, index format and catalog with an installation lock and compatibility checks |
 | Sessions, claims, leases, completions, timers and retries | Rust `Journal` in `crates/queuecumber-core/src/journal.rs` | An authoritative journal plus recoverable indexes for eligible work |
 | Attempt logs and metrics | `LogSink` and `Journal::maintain` | Bounded snapshots, retention and metrics independent of lease renewal |
-| API, UI and live updates | `ClusterCache`, `Management`, `ReadModel` | Offline snapshots, consistent pages, audit, idempotency receipts and a change feed |
+| API, UI and live updates | `ClusterCache`, `Management`, `ReadModel` | Offline snapshots, consistent pages, idempotency receipts and a change feed |
 | Optional integrations | `Demand`, `Notifications`, `StartTarget`, `IntentSource` | Scale-to-zero, webhook delivery, outbox receiver and source, respectively |
 
 Start with the worker and the Python producer. Add other capabilities explicitly. Unimplemented factories return an unsupported-operation error. Never send an unsupported operation to a PostgreSQL fallback. The workflow and activity functions stay unchanged.
@@ -102,7 +102,7 @@ Implement all five [Python client methods](contract.md) in a driver-specific mod
 
 Reject a supplied SQLAlchemy session when the driver cannot join the caller's transaction. In a Redis-only installation leave the PostgreSQL [business outbox](outbox.md) disabled. If an application already uses PostgreSQL, a PostgreSQL source can deliver to a Redis `StartTarget` after that target is implemented. Select the source separately with `QUEUECUMBER_OUTBOX_BACKEND`.
 
-For the management API, use Redis connections for the configured clusters and snapshot cache. Manual starts require a trusted `Management::manual_module` that commits the application change, start, audit and receipt together. Leave these starts disabled if the hook depends on psycopg. Publish the exact capabilities and limits of each deployment.
+For the management API, use Redis connections for the configured clusters and snapshot cache. Manual starts require a trusted `Management::manual_module` that commits the application change, start and receipt together. Leave these starts disabled if the hook depends on psycopg. Publish the exact capabilities and limits of each deployment.
 
 ## 5. Verify the replacement
 

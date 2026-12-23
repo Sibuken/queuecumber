@@ -19,7 +19,7 @@ impl ReadModel for Views {
     async fn read(&self, request: &Projection) -> Result<Option<Value>> {
         let Projection {
             operation,
-            cluster,
+            cluster: _,
             namespace: ns,
             tenant,
             path,
@@ -59,10 +59,6 @@ impl ReadModel for Views {
                 reservations using(namespace,name,key) where namespace=$1 group by name,key,capacity", vec![text(ns)]),
             View::ListReviews => ("select run_id,revision,attempt_id,effect_id,step_id from open_reviews
                 where namespace=$1 and tenant=$2", vec![text(ns), text(tenant)]),
-            View::ListAudit => ("select decision as command_id,actor as subject,binding->>2 as target,
-                binding->>1 as action,at,outcome,reason from audit
-                where binding->0->>'cluster'=$1 and binding->0->>'namespace'=$2
-                and binding->0->>'tenant'=$3 order by at desc", vec![text(cluster), text(ns), text(tenant)]),
             View::ListNotifications => ("select event_id,kind,total,state,attempts from outbox
                 where namespace=$1 and tenant=$2 order by created_at desc", vec![text(ns), text(tenant)]),
             View::ListSchedules | View::GetSchedule => ("select name id,owner,version,paused,skipped,next_at,merged,

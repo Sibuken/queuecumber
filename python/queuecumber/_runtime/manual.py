@@ -31,7 +31,7 @@ def _submit(app: App, c: psycopg.Connection[dict[str, Any]], args: dict) -> dict
         (binding, key),
     )
     if c.execute(
-        "select 1 from audit where binding=%s and request_hashes ? %s",
+        "select 1 from command_receipts where binding=%s and request_hashes ? %s",
         (binding, key),
     ).fetchone():
         return {"existing": True}
@@ -66,13 +66,10 @@ def _submit(app: App, c: psycopg.Connection[dict[str, Any]], args: dict) -> dict
     accepted = args["created" if created else "joined"]
     result = dict(accepted["response"], run_id=row["id"])
     c.execute(
-        "insert into audit(decision,actor,reason,outcome,binding,request_hashes,"
-        "status,response) values(%s,%s,%s,%s,%s,%s,%s,%s)",
+        "insert into command_receipts(decision,binding,request_hashes,"
+        "status,response) values(%s,%s,%s,%s,%s)",
         (
             receipt,
-            user,
-            args["reason"],
-            result["outcome"],
             binding,
             Jsonb({key: bytes(args["fingerprint"]).hex()}),
             accepted["status"],

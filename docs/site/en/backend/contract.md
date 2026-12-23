@@ -79,7 +79,7 @@ The `queuecumber-core` crate defines the storage contracts. The `queuecumber-pos
 | `IntentSource` and `StartTarget` | Lease a committed request, start it with a stable key and acknowledge the same lease. The source and destination may use different databases. |
 | `ReadModel` | Read a permitted view within the authorized cluster, namespace and tenant scope. |
 | `ClusterCache` | Share the latest per-user snapshot and cluster sync time across API replicas. The gateway handles authentication. |
-| `Management` | Read a consistent page and return the next position for the gateway to sign. Commit each command together with its audit record and replay data. |
+| `Management` | Read a consistent page and return the next position for the gateway to sign. Commit each command together with its receipt. |
 | `Notifications` | Lease a delivery and record its outcome only for that attempt. |
 | `Demand` | Refresh the observer lease and check for work that needs a worker. |
 | `LogSink` | Save bounded log snapshots outside the workflow commit path. |

@@ -10,52 +10,53 @@ import {
   type Run,
   type Reply,
   type Intent,
+  type Scope,
 } from "./client";
+import { EmptyAttention, type SectionPage, type RunIssue } from "./Sections";
+import type { Shape } from "./input";
 import { date } from "./time";
 import s from "./style.module.css";
 
-export function Confirm({
-  intent,
-  csrf,
-  close,
-}: {
-  intent: Intent;
-  csrf: string;
-  close: (msg: string) => void;
-}) {
-  const { scope, stale } = useNav();
-  const ref = useRef<HTMLDialogElement>(null);
-  const [waiting, set] = useState(false),
-    [uncertain, retry] = useState(false),
-    [error, fail] = useState("");
-  const pending = useRef<{ key: string; body: string } | null>(null);
-  const running = useRef(false);
-  const abort = useRef(new AbortController());
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => {
-      abort.current.abort();
-      dialog.close();
-    };
-  }, []);
-  async function send(form: HTMLFormElement) {
-    if (stale || running.current) return;
-    if (!pending.current) {
-      const reason = String(new FormData(form).get("reason")).trim();
-      if (!reason) {
-        fail("Enter a reason");
-        return;
-      }
-      pending.current = {
-        key: crypto.randomUUID(),
-        body: JSON.stringify({ ...intent.body, reason }),
-      };
-    }
-    running.current = true;
-    set(true);
+type Command = { intent: Intent; key: string; body: string };
+
+export function useCommands(
+  scope: Scope,
+  csrf: string,
+  stale: boolean,
+  done: (msg: string) => void,
+) {
+  const [dialog, show] = useState<Command>();
+  const [waiting, setWaiting] = useState(false);
+  const [error, fail] = useState("");
+  const [uncertain, retry] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  function close(msg: string) {
+    show(undefined);
     fail("");
-    const { key, body } = pending.current;
+    retry(false);
+    done(msg);
+  }
+
+  function ask(intent: Intent) {
+    if (stale || active.current || dialog) return;
+    const command = {
+      intent,
+      key: crypto.randomUUID(),
+      body: JSON.stringify(intent.body),
+    };
+    if (intent.path === "runs") void send(command);
+    else show(command);
+  }
+
+  async function send(command: Command) {
+    if (stale || active.current) return;
+    const { intent, key, body } = command;
+    const controller = new AbortController();
+    active.current = controller;
+    setWaiting(true);
+    fail("");
     try {
       const result = await request<{
         run_id?: string;
@@ -69,8 +70,9 @@ export function Confirm({
           "Content-Type": "application/json",
         },
         body,
-        signal: abort.current.signal,
+        signal: controller.signal,
       });
+      intent.onSuccess?.();
       close(
         (result.outcome === "created"
           ? "Run created"
@@ -81,25 +83,38 @@ export function Confirm({
           (result.run_id || result.receipt_id || intent.target),
       );
     } catch (e) {
-      if (abort.current.signal.aborted) return;
+      if (controller.signal.aborted) return;
       if (e instanceof ApiError && e.status < 500) {
-        if (e.status === 409) {
-          close(e.message + " · " + e.code + ". Confirm again.");
+        const message = e.message + " · " + e.code;
+        if (intent.onReject) {
+          close("");
+          intent.onReject(message);
           return;
         }
-        pending.current = null;
+        if (e.status === 409) {
+          close(message);
+          return;
+        }
         retry(false);
-        fail(e.message + " · " + e.code);
+        fail(message);
       } else {
+        show(command);
         retry(true);
         fail("Outcome unknown. Key saved " + key);
       }
     } finally {
-      running.current = false;
-      set(false);
+      active.current = null;
+      setWaiting(false);
     }
   }
-  return (
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = ref.current;
+    element?.showModal();
+    return () => element?.close();
+  }, [dialog]);
+
+  const confirmation = dialog && (
     <dialog
       ref={ref}
       onCancel={(e) => {
@@ -110,16 +125,12 @@ export function Confirm({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void send(e.currentTarget);
+          void send(dialog);
         }}
       >
-        <h2>{intent.title}</h2>
-        <code>{intent.target}</code>
-        <p>{intent.effect}</p>
-        <label>
-          Reason
-          <input name="reason" maxLength={1024} required readOnly={uncertain} />
-        </label>
+        <h2>{dialog.intent.title}</h2>
+        <code>{dialog.intent.target}</code>
+        <p>{dialog.intent.effect}</p>
         {error && <p role="alert">{error}</p>}
         <footer>
           <button type="button" disabled={waiting} onClick={() => close("")}>
@@ -132,13 +143,9 @@ export function Confirm({
       </form>
     </dialog>
   );
+  return { ask, confirmation, waiting };
 }
 
-type Shape = {
-  type?: string;
-  properties?: Record<string, Shape>;
-  required?: string[];
-};
 function Fields({
   shape,
   value,
@@ -197,48 +204,6 @@ function Fields({
   );
 }
 type Workflow = Reply<"listWorkflows">["items"][number];
-export function Catalog() {
-  const nav = useNav(),
-    [stack, set] = useState<string[]>([]);
-  const { data, error } = useRead<Reply<"listWorkflows">>(
-    "workflows" + (stack.length ? "?cursor=" + stack.at(-1) : ""),
-  );
-  return (
-    <>
-      {!data ? (
-        <p role={error ? "alert" : undefined}>{error || "Loading…"}</p>
-      ) : !data.items.length ? (
-        "Empty catalog"
-      ) : (
-        data.items.map((w) => (
-          <section key={w.workflow}>
-            <small>WORKFLOW · V{w.version}</small>
-            <h2>{w.workflow}</h2>
-            <Fields
-              shape={w.input_schema}
-              button="Start"
-              disabled={!w.manual_start || nav.stale}
-              submit={(input) =>
-                nav.ask({
-                  title: "Start workflow",
-                  path: "runs",
-                  target: w.workflow,
-                  effect: "New request in project " + nav.scope.tenant,
-                  body: { workflow: w.workflow, version: w.version, input },
-                })
-              }
-            />
-          </section>
-        ))
-      )}
-      <Paging
-        next={data?.next_cursor}
-        go={(c) => set([...stack, c])}
-        back={stack.length ? () => set(stack.slice(0, -1)) : undefined}
-      />
-    </>
-  );
-}
 export function RunControls({ run: r }: { run: Run }) {
   const nav = useNav(),
     root = "runs/" + r.run_id + "/";
@@ -524,10 +489,7 @@ const queueReasons: Record<string, [string, string]> = {
 function QueueRows({ rows }: { rows: Item[] }) {
   return (
     <div className={s.queues}>
-      <p>
-        Age starts when the command becomes eligible. Resource locks apply to
-        runs Queuecumber.
-      </p>
+      <p>Age starts when the command becomes eligible.</p>
       <div
         className={s.scroll}
         tabIndex={0}
@@ -596,17 +558,18 @@ function LogStorage({
 }) {
   const { bytes, max_bytes, active, high, low, evicted, evictions_per_second } =
     storage;
+  const percent = max_bytes ? (bytes * 100) / max_bytes : 0;
   return (
     <div className={s.logStorage}>
-      <strong>Log storage</strong>
       {!max_bytes ? (
-        <span>Disabled</span>
+        <strong>Log storage is disabled.</strong>
       ) : (
         <>
-          <span>
+          <strong>
             {formatBytes(bytes)} of {formatBytes(max_bytes)} ·{" "}
-            {Number(((bytes * 100) / max_bytes).toFixed(1))}%
-          </span>
+            {percent > 0 && percent < 0.1 ? "<0.1" : Number(percent.toFixed(1))}
+            %
+          </strong>
           <progress
             aria-label="Log storage usage"
             value={Math.min(bytes, max_bytes)}
@@ -628,110 +591,101 @@ function LogStorage({
   );
 }
 
-function List({
-  path,
-  title,
-  infra = false,
-  attention = false,
-  workflows = [],
-}: {
-  path: string;
-  title: string;
-  infra?: boolean;
-  attention?: boolean;
-  workflows?: Workflow[];
-}) {
+function Workers({ rows, attention }: { rows: Item[]; attention: boolean }) {
   const nav = useNav();
-  const { data, error } = useRead<{ items?: Item[] } & Item>(path, infra);
+  const [drained, setDrained] = useState(false);
+  const completed = rows.filter((item) => item.state === "DRAINED");
+  const current = rows.filter((item) => item.state !== "DRAINED");
+  const visible = drained ? completed : current;
   const deployment = useRead<{ generation: number }>(
-    path === "workers" && nav.infra.includes("deployments.read")
+    !drained &&
+      nav.infra.includes("deployments.read") &&
+      (nav.infra.includes("workers.drain") ||
+        nav.infra.includes("deployments.activate"))
       ? "deployments/cloud"
       : "",
     true,
   ).data;
-  const rows = data
-    ? (data.items || [data]).filter(
-        (i) =>
-          !attention ||
-          (path === "workers"
-            ? i.overdue
-            : path === "queues"
-              ? [
-                  "UNAVAILABLE_BUILD",
-                  "SLEEPING_POOL",
-                  "UNKNOWN_ROUTE",
-                ].includes(String(i.reason))
-              : path === "notifications"
-                ? i.state === "exhausted"
-                : true),
-      )
-    : [];
   return (
-    <section>
-      <h2>{title}</h2>
-      {!data ? (
-        <p role={error ? "alert" : undefined}>{error || "Loading…"}</p>
-      ) : !rows.length ? (
-        "No entries"
-      ) : path === "queues" ? (
-        <QueueRows rows={rows} />
-      ) : (
-        rows.map((item, i) => (
-          <div
-            className={s.entry}
-            key={String(item.run_id || item.id || item.worker_session_id || i)}
-          >
-            <dl>
-              {Object.entries(item)
-                .filter(([k]) => k !== "log_storage")
-                .map(([k, v]) => (
-                  <div key={k}>
-                    <dt>
-                      {k === "generation"
-                        ? "Generation"
-                        : k.replaceAll("_", " ")}
-                    </dt>
-                    <dd>{k.endsWith("_at") ? date(String(v)) : pretty(v)}</dd>
+    <>
+      {!attention && (
+        <div className={s.tabs} role="group" aria-label="Worker sessions">
+          <button aria-pressed={!drained} onClick={() => setDrained(false)}>
+            Current ({current.length})
+          </button>
+          <button aria-pressed={drained} onClick={() => setDrained(true)}>
+            Drained ({completed.length})
+          </button>
+        </div>
+      )}
+      {!visible.length && (
+        <p className={s.emptyList}>
+          {drained
+            ? "No drained sessions."
+            : "No sessions are serving or draining."}
+        </p>
+      )}
+      {visible.map((item) => {
+        const slots = Object.entries(item.slots ?? {});
+        return (
+          <div key={String(item.worker_session_id)} className={s.entry}>
+            <div className={s.workerHeader}>
+              <span className={s.state} data-status={String(item.state)}>
+                {String(item.state)}
+              </span>
+              <strong>Build {String(item.build_id)}</strong>
+              <span>Queue {String(item.queue)}</span>
+            </div>
+            <dl className={s.workerDetails}>
+              <div>
+                <dt>Worker session ID</dt>
+                <dd>
+                  <code>{String(item.worker_session_id)}</code>
+                </dd>
+              </div>
+              {!drained && (
+                <>
+                  <div>
+                    <dt>Active</dt>
+                    <dd>{pretty(item.active)}</dd>
                   </div>
-                ))}
+                  <div>
+                    <dt>Ready</dt>
+                    <dd>{pretty(item.ready)}</dd>
+                  </div>
+                  <div>
+                    <dt>Draining</dt>
+                    <dd>{pretty(item.draining)}</dd>
+                  </div>
+                  <div>
+                    <dt>Slots by pool</dt>
+                    <dd>
+                      {slots.length
+                        ? slots.map(([pool, n]) => (
+                            <span key={pool}>
+                              {pool} <b>{String(n)}</b>
+                            </span>
+                          ))
+                        : "—"}
+                    </dd>
+                  </div>
+                </>
+              )}
+              {typeof item.draining_at === "string" && (
+                <div>
+                  <dt>Drain started</dt>
+                  <dd>{date(item.draining_at)}</dd>
+                </div>
+              )}
+              {item.overdue === true && (
+                <div>
+                  <dt>Deadline</dt>
+                  <dd className={s.overdue}>Overdue</dd>
+                </div>
+              )}
             </dl>
-            {path === "deployments/cloud" && item.log_storage != null && (
-              <LogStorage storage={item.log_storage} />
-            )}
-            {typeof item.run_id === "string" && (
-              <button onClick={() => nav.open(String(item.run_id))}>
-                Open
-              </button>
-            )}
-            {path === "reviews" && <Review item={item} />}
-            {path === "schedules" && nav.rights.includes("schedules.write") && (
-              <>
-                <button
-                  disabled={nav.stale}
-                  onClick={() =>
-                    nav.ask({
-                      title: "Schedule",
-                      target: String(item.id),
-                      effect: item.paused
-                        ? "Resume creating requests"
-                        : "Pause future runs",
-                      path:
-                        "schedules/" +
-                        segment(String(item.id)) +
-                        (item.paused ? "/resume" : "/pause"),
-                      body: { expected_version: item.version },
-                    })
-                  }
-                >
-                  {item.paused ? "Resume" : "Pause"}
-                </button>
-                {item.owner === "api" && (
-                  <Schedule item={item} workflows={workflows} />
-                )}
-              </>
-            )}
-            {path === "workers" && deployment && (
-              <>
+            {!drained && deployment && (
+              <div className={s.workerActions}>
                 {nav.infra.includes("workers.drain") && (
                   <button
                     disabled={nav.stale || item.state !== "SERVING"}
@@ -775,6 +729,142 @@ function List({
                     Activate
                   </button>
                 )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function Limits({ rows }: { rows: Item[] }) {
+  return (
+    <div className={s.limits}>
+      {rows.map(({ name, used, capacity }, index) => (
+        <div key={index}>
+          <strong>{String(name)}</strong>
+          <span>
+            {String(used)} of {String(capacity)} slots used
+          </span>
+          {Number(capacity) > 0 && (
+            <progress
+              aria-label={String(name)}
+              max={Number(capacity)}
+              value={Number(used)}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function List({
+  section,
+  workflows = [],
+}: {
+  section?: Exclude<SectionPage, RunIssue>;
+  workflows?: Workflow[];
+}) {
+  const nav = useNav();
+  const path = section?.path ?? "schedules";
+  const title = section?.title ?? "Run plan";
+  const attention = section?.group === "Attention";
+  const { data, error } = useRead<{ items?: Item[] } & Item>(
+    path,
+    section?.infra,
+  );
+  const rows = data
+    ? (data.items || [data]).filter(
+        (i) =>
+          !attention ||
+          (path === "workers"
+            ? i.overdue
+            : path === "queues"
+              ? [
+                  "UNAVAILABLE_BUILD",
+                  "SLEEPING_POOL",
+                  "UNKNOWN_ROUTE",
+                ].includes(String(i.reason))
+              : path === "notifications"
+                ? i.state === "exhausted"
+                : true),
+      )
+    : [];
+  return (
+    <section aria-label={title}>
+      {!section && <h2 className={s.listTitle}>{title}</h2>}
+      {!data ? (
+        <p role={error ? "alert" : undefined}>{error || "Loading…"}</p>
+      ) : title === "Log storage" ? (
+        data.log_storage ? (
+          <LogStorage storage={data.log_storage} />
+        ) : (
+          <p>{section?.empty}</p>
+        )
+      ) : !rows.length ? (
+        attention ? (
+          <EmptyAttention message={section.empty} />
+        ) : (
+          <p className={s.emptyList}>{section?.empty ?? "No entries"}</p>
+        )
+      ) : path === "workers" ? (
+        <Workers rows={rows} attention={attention} />
+      ) : path === "limits" ? (
+        <Limits rows={rows} />
+      ) : path === "queues" ? (
+        <QueueRows rows={rows} />
+      ) : (
+        rows.map((item, i) => (
+          <div
+            className={s.entry}
+            key={String(item.run_id || item.id || item.worker_session_id || i)}
+          >
+            <dl className={s.properties}>
+              {Object.entries(item)
+                .filter(([k]) => k !== "log_storage")
+                .map(([k, v]) => (
+                  <div key={k}>
+                    <dt>
+                      {k === "generation"
+                        ? "Generation"
+                        : k.replaceAll("_", " ")}
+                    </dt>
+                    <dd>{k.endsWith("_at") ? date(String(v)) : pretty(v)}</dd>
+                  </div>
+                ))}
+            </dl>
+            {typeof item.run_id === "string" && (
+              <button onClick={() => nav.open(String(item.run_id))}>
+                Open
+              </button>
+            )}
+            {path === "reviews" && <Review item={item} />}
+            {path === "schedules" && nav.rights.includes("schedules.write") && (
+              <>
+                <button
+                  disabled={nav.stale}
+                  onClick={() =>
+                    nav.ask({
+                      title: "Schedule",
+                      target: String(item.id),
+                      effect: item.paused
+                        ? "Resume creating requests"
+                        : "Pause future runs",
+                      path:
+                        "schedules/" +
+                        segment(String(item.id)) +
+                        (item.paused ? "/resume" : "/pause"),
+                      body: { expected_version: item.version },
+                    })
+                  }
+                >
+                  {item.paused ? "Resume" : "Pause"}
+                </button>
+                {item.owner === "api" && (
+                  <Schedule item={item} workflows={workflows} />
+                )}
               </>
             )}
           </div>
@@ -783,75 +873,22 @@ function List({
     </section>
   );
 }
-export function Operations({ page }: { page: number }) {
+export function Schedules() {
   const nav = useNav(),
     [create, set] = useState(false);
   const workflows =
-    useRead<Reply<"listWorkflows">>(page === 3 ? "workflows?limit=200" : "")
-      .data?.items || [];
-  if (page === 5)
-    return (
-      <>
-        {nav.rights.includes("audit.read") && (
-          <List path="audit" title="Project commands" />
-        )}
-        {nav.infra.includes("audit.read") && (
-          <List path="audit" infra title="Infrastructure" />
-        )}
-      </>
-    );
-  if (page === 3)
-    return (
-      <>
-        {nav.rights.includes("schedules.write") && (
-          <button onClick={() => set(!create)}>Create schedule</button>
-        )}
-        {create && (
-          <section>
-            <Schedule workflows={workflows} />
-          </section>
-        )}
-        <List path="schedules" title="Run plan" workflows={workflows} />
-      </>
-    );
+    useRead<Reply<"listWorkflows">>("workflows?limit=200").data?.items || [];
   return (
     <>
-      {page === 2 ? (
-        <>
-          <List path="runs?has_errors=true" title="Failed" />
-          <List
-            path="runs?view=flat&state=NON_DETERMINISTIC"
-            title="History divergence"
-          />
-          <List
-            path="runs?view=flat&state=NEEDS_REVIEW"
-            title="Stopped steps and compensations"
-          />
-          {nav.rights.includes("review.resolve") && (
-            <List path="reviews" title="Reviews" />
-          )}
-          {nav.rights.includes("notifications.read") && (
-            <List attention path="notifications" title="Delivery failures" />
-          )}
-        </>
-      ) : (
-        <>
-          <List infra path="deployments/cloud" title="Active build" />
-          <List infra path="limits" title="Limits" />
-        </>
+      {nav.rights.includes("schedules.write") && (
+        <button onClick={() => set(!create)}>Create schedule</button>
       )}
-      <List
-        infra
-        attention={page === 2}
-        path="queues"
-        title={page === 2 ? "No executor" : "Queues"}
-      />
-      <List
-        infra
-        attention={page === 2}
-        path="workers"
-        title={page === 2 ? "Overdue drain" : "Workers"}
-      />
+      {create && (
+        <section>
+          <Schedule workflows={workflows} />
+        </section>
+      )}
+      <List workflows={workflows} />
     </>
   );
 }

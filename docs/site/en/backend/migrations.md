@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Check | Expected result |
 | --- | --- |
-| `queuecumber.schema_migrations` | This checkout installs `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes` and `11 retention_probes` |
+| `queuecumber.schema_migrations` | This checkout installs `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes` and `12 command_receipts` |
 | `queuecumber.schema_version` | Worker storage protocol `1` |
 | `queuecumber.catalog` | Both label handlers for this example |
 
@@ -64,10 +64,12 @@ The application can keep its own Alembic version table in its schema. If applica
 
 ## Existing installations
 
-A journal created by 0.4.1 can be upgraded in place with `queuecumber db migrate`. Installations from 0.4.0 or earlier require a fresh journal. It does not import history from earlier Queuecumber installers. Keep an existing journal and its matching binary together. Test this build in a separate database. A checksum mismatch means an applied migration differs from the binary. Stop and check the build before proceeding. Never change a recorded checksum to bypass the check.
+A journal created by 0.4.1 or 0.5.0 can be upgraded in place with `queuecumber db migrate`. Installations from 0.4.0 or earlier require a fresh journal. It does not import history from earlier Queuecumber installers. Keep an existing journal and its matching binary together. Test this build in a separate database. A checksum mismatch means an applied migration differs from the binary. Stop and check the build before proceeding. Never change a recorded checksum to bypass the check.
 
 V9 computes the size of existing attempt logs and builds an age index. Schedule a maintenance window for the rewrite of `log_buffers`. Reapply the grants from `queuecumber db sql roles` if you use `qc_worker`. Review the [shared log budget](maintenance.md) before restarting workers. The default may remove older log text before expiry.
 
 V10 stores the attempt token once and writes the completion status and acknowledgement together. It can replay acknowledgements written before the upgrade. Existing messages keep their original format. V11 uses the existing cleanup index to narrow the search for expired history. Both migrations replace PostgreSQL functions without rewriting journal tables. They leave retention periods and result notifications unchanged.
 
-Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for V10 or V11.
+V12 replaces `audit` with `command_receipts`. **Export the operator audit history before migration.** The old metadata is permanently removed. Follow the [upgrade procedure](../deployment/upgrade.md) to switch clients and gateways together.
+
+Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 12.

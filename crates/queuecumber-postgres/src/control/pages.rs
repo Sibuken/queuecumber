@@ -37,7 +37,7 @@ impl Management for Views {
             .query_opt(
                 "select decode(request_hashes->>$2::text,'hex'), response, exists(
                 select from queuecumber.history where run_id=(response->>'run_id')::uuid
-             ) from queuecumber.audit where binding=$1 and request_hashes ? $2",
+             ) from queuecumber.command_receipts where binding=$1 and request_hashes ? $2",
                 &[binding, &key],
             )
             .await
@@ -186,9 +186,10 @@ async fn read(tx: &Transaction<'_>, r: &Operation<'_>) -> Outcome<Value> {
 async fn workflows(tx: &Transaction<'_>, r: &Operation<'_>, offset: i64) -> Outcome<Vec<Value>> {
     let mut list = Vec::new();
     let sql = "select name,registration_id from catalog where name=any($1) and
-    definition->>'kind'='workflow' order by name";
+    definition->>'kind'='workflow' and
+    ($2::text is null or strpos(lower(name), lower($2)) > 0) order by name";
     for row in tx
-        .query(sql, &[&r.grant.workflows])
+        .query(sql, &[&r.grant.workflows, &r.query["search"].as_str()])
         .await
         .map_err(database)?
     {

@@ -183,7 +183,6 @@ def start(
             "workflow": WF,
             "version": "1",
             "input": {"volume_id": volume},
-            "reason": "test",
         },
         status,
         key=key,
@@ -234,7 +233,7 @@ def test_ac502() -> None:
     for workflow in ("cloud.unsafe.v1", "os.system", "cloud.create_snapshot.v1"):
         c.request(
             BASE + "/runs" + SCOPE,
-            {"workflow": workflow, "version": "1", "input": {}, "reason": "test"},
+            {"workflow": workflow, "version": "1", "input": {}},
             422,
         )
     for data in ({"input": {}}, {"unknown": "bad"}, {"reason": " "}):
@@ -244,15 +243,16 @@ def test_ac502() -> None:
                 "workflow": WF,
                 "version": "1",
                 "input": {"volume_id": "a"},
-                "reason": "test",
             }
             | data,
             422,
         )
     c.request(BASE + "/runs" + SCOPE + "&limit=201", status=400)
-    assert [w["workflow"] for w in c.request(BASE + "/workflows" + SCOPE)["items"]] == [
-        WF,
-    ]
+    catalog = BASE + "/workflows" + SCOPE
+    for query in ("", "&search=PREPARE"):
+        assert [w["workflow"] for w in c.request(catalog + query)["items"]] == [WF]
+    assert not c.request(catalog + "&search=missing")["items"]
+    assert not c.request(catalog + "&search=%25")["items"]
     with db() as conn:
         assert conn.execute(
             "select count(*) from snapshot_example.manual_operations where run_id=%s",
@@ -285,6 +285,7 @@ def servers(panel: Path) -> Iterator[list]:
                     "sessions",
                     "receipts",
                     "management_audit",
+                    "audit",
                     "page_tokens",
                 ],
             ),
@@ -369,7 +370,6 @@ def review_case(c: Http) -> tuple:
         "attempt_id": attempt,
         "effect_id": "effect",
         "expected_revision": item["revision"],
-        "reason": "verified",
         "decision": "confirm_success",
         "result": "snap",
     }
@@ -389,13 +389,6 @@ def test_ac503() -> None:
     receipt = c.request(path, b, 202, key=key)
     Http("second", 8171).request(path, b | {"result": "different"}, 409)
     assert c.request(path, b, 202, key=key, port=8171) == receipt
-    entries = [
-        i
-        for i in c.request(BASE + "/audit" + SCOPE)["items"]
-        if i["action"] == "resolveReview" and i["target"] == run
-    ]
-    assert len(entries) == 1
-    assert entries[0]["subject"] == "operator"
     with db() as conn:
         assert conn.execute(
             "select count(*) from history where run_id=%s and "
@@ -479,7 +472,7 @@ def test_ac505() -> None:
                 "datname='qc'",
             )
             c.request(west + SCOPE, status=503)
-            c.request(west + "/cancel" + SCOPE, {"reason": "offline"}, 503)
+            c.request(west + "/cancel" + SCOPE, {}, 503)
             connection, resp = c.request(
                 "/api/v1/events" + SCOPE + "&clusters=east,west",
                 port=8171,
@@ -577,8 +570,6 @@ def test_ac502_cli() -> None:
         *flags,
         "--workflow-version",
         "1",
-        "--reason",
-        "test",
         "--input-file",
         "-",
         "--idempotency-key",
@@ -687,7 +678,7 @@ def test_ac501_objects_and_ac502_pages() -> None:
         r["state"] == "NEEDS_REVIEW"
         for r in c.request(page + "&state=NEEDS_REVIEW")["items"]
     )
-    c.request(BASE + "/runs/" + other + "/cancel" + SCOPE, {"reason": "cancel"}, 202)
+    c.request(BASE + "/runs/" + other + "/cancel" + SCOPE, {}, 202)
     with db() as con:
         con.execute(
             "update runs set status='NON_DETERMINISTIC' where run_id=%s",
@@ -714,26 +705,24 @@ def test_ac502_signal_rerun() -> None:
             "signal_id": "s",
             "signal_type": "builtins.str",
             "payload": "yes",
-            "reason": "approved",
         }
         c.request(path, signal | {"payload": 1}, 422)
         receipt = c.request(path, signal, 202)
         assert c.request(path, signal, 202) == receipt
-        # A second HTTP request may deliver the same signal for another reason.
-        duplicate = signal | {"reason": "retry after reconnect"}
         alias = str(uuid4())
-        assert c.request(path, duplicate, 202, key=alias) == receipt
-        assert c.request(path, duplicate, 202, key=alias, port=8171) == receipt
-        c.request(path, signal, 409, key=alias)
+        assert c.request(path, signal, 202, key=alias) == receipt
+        assert c.request(path, signal, 202, key=alias, port=8171) == receipt
+        c.request(path, signal | {"payload": "no"}, 409, key=alias)
         assert conn.execute(
-            "select count(*) from audit where binding->>2=%s and signal_id='s'",
+            "select count(*) from command_receipts "
+            "where binding->>2=%s and signal_id='s'",
             (run,),
         ).fetchone() == (1,)
         c.request(path, signal | {"payload": "no"}, 409)
         conn.execute("""select close_run(%s,'{"failure":"FAILED"}')""", (run,))
         c.request(path, signal | {"signal_id": "new"}, 422)
         rerun = BASE + "/runs/" + run + "/reruns" + SCOPE
-        payload = {"failed_only": False, "reason": "retry"}
+        payload = {"failed_only": False}
         result = c.request(rerun, payload, 202)
         assert result["run_id"] != run
         c.request(rerun, payload, 409)
@@ -743,7 +732,6 @@ def test_ac503_schedule() -> None:
     c = Http("operator")
     path = BASE + "/schedules"
     b = {
-        "reason": "backup",
         "expected_version": 0,
         "id": "nightly",
         "workflow": WF,
@@ -761,7 +749,7 @@ def test_ac503_schedule() -> None:
     for i, verb in enumerate(("pause", "resume"), 1):
         c.request(
             path + "/nightly/" + verb + SCOPE,
-            {"reason": "changing", "expected_version": i},
+            {"expected_version": i},
             202,
         )
         item = c.request(path + "/nightly" + SCOPE)
@@ -827,13 +815,13 @@ def test_ac502_infrastructure() -> None:
                 """,
             (session,),
         )
-        b = {"expected_generation": 1, "build_id": "test", "reason": "deploy"}
+        b = {"expected_generation": 1, "build_id": "test"}
         path = BASE + "/deployments/cloud/activate" + q
         assert c.request(path, b)["generation"] == 2
         c.request(path, b, 409)
         path = BASE + "/workers/" + session + "/drain" + q
-        c.request(path, {"expected_generation": 1, "reason": "drain"}, 409)
-        c.request(path, {"expected_generation": 2, "reason": "drain"}, 202)
+        c.request(path, {"expected_generation": 1}, 409)
+        c.request(path, {"expected_generation": 2}, 202)
         conn.execute(
             "update deployments set build='001',generation=3 where namespace='cloud'",
         )
@@ -896,12 +884,12 @@ def test_ac503_lost_reply() -> None:
     conn.close()
     Http("reader").request(path, b, 403, key=key, port=8171)
     previous = c.request(path, b, 202, key=key, port=8171)
-    assert previous["receipt_id"] == next(
-        item["command_id"]
-        for item in c.request(BASE + "/audit" + SCOPE)["items"]
-        if item["target"] == run
-    )
     with db() as d:
+        assert d.execute(
+            "select data->>'decision',data->>'outcome' from history "
+            "where run_id=%s and data->>'event'='Resolved'",
+            (run,),
+        ).fetchall() == [(previous["receipt_id"], "confirm_failure")]
         assert d.execute(
             "select result from steps where run_id=%s and step_id='1'",
             (run,),
@@ -1025,23 +1013,13 @@ def test_management_retention() -> None:
     start(Http("operator"), key)
     with db() as conn, conn.transaction():
         receipt = conn.execute(
-            "update audit set at=now()-interval '91 days' "
+            "update command_receipts set at=now()-interval '91 days' "
             "where request_hashes ? %s returning decision",
             (key,),
         ).fetchone()[0]
         conn.execute("select cleanup(now(),32)")
-        assert conn.execute(
-            "select actor,request_hashes,response,status,binding->>1 "
-            "from audit where decision=%s",
-            (receipt,),
-        ).fetchone() == ("operator", None, None, None, "startWorkflow")
-        conn.execute(
-            "update audit set at=now()-interval '366 days' where decision=%s",
-            (receipt,),
-        )
-        conn.execute("select cleanup(now(),32)")
         assert not conn.execute(
-            "select 1 from audit where decision=%s",
+            "select 1 from command_receipts where decision=%s",
             (receipt,),
         ).fetchone()
 
@@ -1059,9 +1037,15 @@ def test_ac502_retention() -> None:
     c.request(BASE + "/runs/" + run + SCOPE, status=410)
 
 
-def test_ac503_infrastructure_audit() -> None:
-    entries = Http("operator").request(BASE + "/audit?namespace=cloud")["items"]
-    assert {v["action"] for v in entries} == {"activateBuild", "drainWorker"}
+def test_no_management_audit() -> None:
+    client = Http("operator")
+    conn = http.client.HTTPConnection("127.0.0.1", client.port, timeout=5)
+    try:
+        conn.request("GET", BASE + "/audit" + SCOPE, headers=client.headers)
+        assert conn.getresponse().status == 404
+    finally:
+        conn.close()
+    assert "listAudit" not in operations
 
 
 def test_ac502_cli_memory_and_uncertain_outcome() -> None:
@@ -1124,8 +1108,6 @@ def test_ac502_cli_memory_and_uncertain_outcome() -> None:
                     "cloud",
                     "--tenant",
                     "t",
-                    "--reason",
-                    "test",
                     "--idempotency-key",
                     "recover-original",
                     "--token-stdin",
@@ -1160,7 +1142,7 @@ def test_failed_manual_callback_rolls_back_start_and_receipt() -> None:
                 "select count(*) from runs where input->>'volume_id'='vol-rollback'",
             ).fetchone() == (0,)
             assert c.execute(
-                "select count(*) from audit where request_hashes ? %s",
+                "select count(*) from command_receipts where request_hashes ? %s",
                 (key,),
             ).fetchone() == (0,)
         finally:
@@ -1178,7 +1160,6 @@ def test_concurrent_manual_start_uses_one_transaction() -> None:
         "workflow": WF,
         "version": "1",
         "input": {"volume_id": "vol-concurrent"},
-        "reason": "concurrent submission",
     }
     clients = [Http("operator", port) for port in (8170, 8171)]
     ready = threading.Barrier(len(clients), timeout=5)
@@ -1208,7 +1189,7 @@ def test_concurrent_manual_start_uses_one_transaction() -> None:
             (first[1],),
         ).fetchone() == (1,)
         assert c.execute(
-            "select count(*) from audit "
+            "select count(*) from command_receipts "
             "where request_hashes ? %s and binding->>1='startWorkflow'",
             (key,),
         ).fetchone() == (1,)
@@ -1300,7 +1281,7 @@ def test_native_gateway_without_python(tmp_path: Path) -> None:
         finally:
             connection.close()
         key = str(uuid4())
-        body = {"reason": "native request"}
+        body = {}
         accepted = client.request(url + "/cancel" + SCOPE, body, 202, key=key)
         assert (
             Http("operator").request(url + "/cancel" + SCOPE, body, 202, key=key)
@@ -1336,7 +1317,7 @@ def test_ac501_probe_and_api_outage(servers: list) -> None:
         probe.request(
             "POST",
             BASE + "/runs/" + run + "/cancel" + SCOPE,
-            '{"reason":"cancel"}',
+            "{}",
             c.headers,
         )
         assert probe.getresponse().status == 404

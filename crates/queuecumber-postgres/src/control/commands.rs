@@ -1,4 +1,4 @@
-//! Write the command, audit row and reusable receipts in one transaction.
+//! Write the command and reusable receipts in one transaction.
 use super::database;
 use queuecumber_core::management::*;
 use serde_json::{Value, json};
@@ -75,14 +75,6 @@ async fn review(tx: &Transaction<'_>, r: &Operation<'_>, receipt: &str) -> Outco
         )?;
         json!({"failure":b["error_code"]})
     };
-    let sql = "insert into audit(decision,run_id,step_id,actor,reason,request)
-        values($1::text::uuid,$2::text::uuid,$3,$4,$5,$6)";
-    tx.execute(
-        sql,
-        &[&receipt, &run, &step, &r.user, &b["reason"].as_str(), b],
-    )
-    .await
-    .map_err(database)?;
     let event = json!({"event":"Resolved","step_id":step,"effect_id":b["effect_id"],"decision":receipt,"outcome":b["decision"]});
     tx.query_one(
         "select emit($1::text::uuid,$2,$3::text::uuid)",
@@ -115,7 +107,7 @@ async fn signal(
         .map_err(database)?;
     let old = tx
         .query_opt(
-            "select response from audit where binding=$1 and signal_id=$2 for update",
+            "select response from command_receipts where binding=$1 and signal_id=$2 for update",
             &[binding, &b["signal_id"].as_str()],
         )
         .await
@@ -258,7 +250,7 @@ pub(super) async fn apply(
     if let Some(row) = tx
         .query_opt(
             "select decode(request_hashes->>$2::text,'hex'),status,response
-            from audit where binding=$1 and request_hashes ? $2",
+            from command_receipts where binding=$1 and request_hashes ? $2",
             &[&binding, &key],
         )
         .await
@@ -279,13 +271,15 @@ pub(super) async fn apply(
             action(tx, r, "cancel", json!({"run":target})).await? == true,
             failure(409, "CLOSED"),
         )?,
-        "rerun" => result["run_id"] = action(
-            tx,
-            r,
-            "rerun",
-            json!({"run":target,"reason":b["reason"],"key":receipt,"failed_only":b["failed_only"]}),
-        )
-        .await?,
+        "rerun" => {
+            result["run_id"] = action(
+                tx,
+                r,
+                "rerun",
+                json!({"run":target,"key":receipt,"failed_only":b["failed_only"]}),
+            )
+            .await?
+        }
         "sendSignal" => {
             if let Some(old) = signal(tx, r, &binding).await? {
                 receipt = old["receipt_id"].as_str().ok_or(INTERNAL)?.into();
@@ -301,7 +295,7 @@ pub(super) async fn apply(
     }
     if reused {
         tx.execute(
-            "update audit set request_hashes=request_hashes ||
+            "update command_receipts set request_hashes=request_hashes ||
                 jsonb_build_object($1::text,encode($2,'hex'))
                 where decision=$3::text::uuid",
             &[&key, &fingerprint, &receipt],
@@ -309,18 +303,12 @@ pub(super) async fn apply(
         .await
         .map_err(database)?;
     } else {
-        // A review already has a decision row with its run, step and evidence.
-        let sql = "insert into audit(decision,actor,reason,binding,request_hashes,signal_id,status,response,outcome)
-            values($1::text::uuid,$2,$3,$4,jsonb_build_object($5::text,encode($7,'hex')),$6,$8,$9,'accepted')
-            on conflict(decision) do update set binding=excluded.binding,
-            request_hashes=excluded.request_hashes,
-            status=excluded.status,response=excluded.response,outcome=excluded.outcome";
+        let sql = "insert into command_receipts(decision,binding,request_hashes,signal_id,status,response)
+            values($1::text::uuid,$2,jsonb_build_object($3::text,encode($5,'hex')),$4,$6,$7)";
         tx.execute(
             sql,
             &[
                 &receipt,
-                &r.user,
-                &b["reason"].as_str(),
                 &binding,
                 &key,
                 &b["signal_id"].as_str(),

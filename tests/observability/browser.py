@@ -121,6 +121,8 @@ def seed(db: psycopg.Connection) -> None:
                         "start_at": stamp(a),
                         "end_at": stamp(b),
                         "attempt_id": str(aid),
+                        "outcome": "DONE",
+                        **({"error_code": "UNAVAILABLE"} if n < len(bars) else {}),
                         "trace_id": aid.hex,
                         "build_id": "release-1",
                     },
@@ -200,7 +202,7 @@ def verify(db: psycopg.Connection) -> None:
             (tenant,),
         ).fetchall() == [("97",), ("98",), ("99",)]
         assert db.execute(
-            "select count(*) from audit where binding->>1='rerun' "
+            "select count(*) from command_receipts where binding->>1='rerun' "
             "and binding->0->>'tenant'=%s",
             (tenant,),
         ).fetchone() == (1,)

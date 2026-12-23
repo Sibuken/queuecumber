@@ -138,7 +138,7 @@ async fn cleanup(dsn: &str, metrics: watch::Sender<Value>) {
     let pool = Pool::new(dsn.into(), 1).named("qc-cleanup");
     let mut timer = interval(2 * SECOND);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut categories = ["history", "logs", "keys", "receipts", "audit"].map(|name| (name, 0));
+    let mut categories = ["history", "logs", "keys", "receipts"].map(|name| (name, 0));
     let mut gauges = json!({"cleanup_failed": 0});
     loop {
         timer.tick().await;

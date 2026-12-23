@@ -1,7 +1,7 @@
 import { useEffect, useState, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { MantineProvider, UnstyledButton } from "@mantine/core";
-import { useLocalStorage } from "@mantine/hooks";
+import { useLocalStorage, useMediaQuery } from "@mantine/hooks";
 import {
   ApiError,
   Context,
@@ -10,14 +10,22 @@ import {
   useNav,
   useRead,
   Paging,
-  type Intent,
   type Run,
   type Reply,
   type Session,
   type Scope,
 } from "./client";
 import { date, duration, reconcile } from "./time";
-import { Catalog, Operations, Confirm, RunControls } from "./actions";
+import { Catalog } from "./Catalog";
+import {
+  SectionMenu,
+  sections,
+  EmptyAttention,
+  type Section,
+  type SectionPage,
+  type RunIssue,
+} from "./Sections";
+import { List, Schedules, useCommands, RunControls } from "./actions";
 import s from "./style.module.css";
 const Timeline = lazy(() => import("./Timeline"));
 const sessionPath = "/api/v1/session";
@@ -30,9 +38,15 @@ const pages = [
   "Attention",
   "Schedules",
   "Infrastructure",
-  "Audit",
+] as const;
+type Page = (typeof pages)[number];
+const icons = [
+  "M4 5h16M4 19h16M4 12h4l3-4 3 8 3-4h3",
+  "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  "M12 3 2 20h20L12 3ZM12 9v4m0 3v.5",
+  "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 3v4m10-4v4M3 10h18M7 14h3m4 0h3m-10 3h3",
+  "M3 4h18v6H3zM3 14h18v6H3zM6 7h1m-1 10h1",
 ];
-const icons = ["▤", "⊞", "△", "◷", "⬡", "☷"];
 function Brand() {
   return (
     <div className={s.brand}>
@@ -198,13 +212,24 @@ function Workspace({
   top: React.ReactNode;
   update: (v: Session | null) => void;
 }) {
-  const [page, show] = useState(0),
+  const [page, show] = useState<Page>("Runs"),
     [run, open] = useState(""),
+    [expanded, expand] = useState<Section>(),
+    [selected, choose] = useState<Partial<Record<Section, SectionPage>>>({}),
     [revision, tick] = useState(0),
     [stale, offline] = useState(true),
     [sync, last] = useState(""),
-    [intent, ask] = useState<Intent>(),
     [notice, say] = useState("");
+  const [filters, setFilters] = useState("");
+  const { ask, confirmation, waiting } = useCommands(
+    scope,
+    user.csrf,
+    stale,
+    (msg) => {
+      say(msg);
+      tick((v) => v + 1);
+    },
+  );
   const rights = scope.permissions;
   const infra =
     user.scopes?.find(
@@ -213,6 +238,18 @@ function Workspace({
         v.namespace === scope.namespace &&
         !v.tenant,
     )?.permissions || [];
+  const narrow = useMediaQuery("(max-width: 850px)");
+  const groups = sections(rights, infra);
+  const isSection = (name: Page): name is Section => name in groups;
+  const group = isSection(page) ? page : undefined;
+  const items: readonly SectionPage[] = group ? groups[group] : [];
+  const current =
+    group && (items.find((item) => item === selected[group]) ?? items[0]);
+  function selectPage(name: Section, item: SectionPage) {
+    choose((prev) => ({ ...prev, [name]: item }));
+    expand(name);
+    navigate(name);
+  }
   useEffect(() => {
     let closed = false,
       timer = 0,
@@ -285,11 +322,10 @@ function Workspace({
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [run, scope, user, update]);
-  function navigate(i: number) {
-    show(i);
+  function navigate(name: Page) {
+    show(name);
     open("");
     say("");
-    ask(undefined);
   }
   const nav = {
     scope,
@@ -299,7 +335,7 @@ function Workspace({
     revision,
     open: (id: string) => {
       open(id);
-      show(0);
+      if (page !== "Attention") show("Runs");
       say("");
     },
     ask,
@@ -310,57 +346,131 @@ function Workspace({
         <aside>
           <Brand />
           <small>WORKSPACE</small>
-          {pages.map((name, i) => (
-            <UnstyledButton
-              key={name}
-              data-active={page === i}
-              onClick={() => navigate(i)}
-            >
-              <i aria-hidden="true">{icons[i]}</i>
-              {name}
-            </UnstyledButton>
-          ))}
+          {pages.map((name, i) => {
+            const section = isSection(name) ? name : undefined;
+            if (section && !groups[section].length) return null;
+            const tree = section && !narrow;
+            return (
+              <div className={s.navItem} key={name}>
+                {name === "Infrastructure" && <small>OPERATIONS</small>}
+                <UnstyledButton
+                  aria-current={page === name && !tree ? "page" : undefined}
+                  aria-expanded={tree ? expanded === name : undefined}
+                  aria-controls={tree ? name + "-pages" : undefined}
+                  data-active={page === name}
+                  onClick={() => {
+                    if (tree && page === name && !run && expanded === name) {
+                      expand(undefined);
+                      return;
+                    }
+                    expand(section);
+                    navigate(name);
+                  }}
+                >
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d={icons[i]} />
+                  </svg>
+                  {name}
+                  {tree && <span className={s.disclosure} aria-hidden="true" />}
+                </UnstyledButton>
+                {section && !narrow && (
+                  <SectionMenu
+                    group={section}
+                    items={groups[section]}
+                    active={page === section ? current : undefined}
+                    select={(item) => selectPage(section, item)}
+                    expanded={expanded === section}
+                  />
+                )}
+              </div>
+            );
+          })}
           <div className={s.grow} />
-          <small>QUEUECUMBER　 /　 API V1</small>
+          <small>QUEUECUMBER · API V1</small>
         </aside>
         <main>
           <header>{top}</header>
           <article>
             <div className={s.heading}>
               <div>
-                <small>
-                  {scope.cluster}　 /　 {scope.tenant}
-                </small>
-                <h1>{run ? "Run details" : pages[page]}</h1>
+                {run ? (
+                  <button className={s.back} onClick={() => open("")}>
+                    {current ? "← " + current.title : "← All runs"}
+                  </button>
+                ) : current ? (
+                  <>
+                    <div className={s.breadcrumb}>{group}</div>
+                    <h1>{current.title}</h1>
+                  </>
+                ) : (
+                  <h1>{page}</h1>
+                )}
               </div>
-              <div className={s.sync} data-off={stale}>
-                {stale ? "Offline · actions disabled" : "Online"} · {date(sync)}
+              <div className={s.row}>
+                <div className={s.sync} data-off={stale}>
+                  {stale ? "Offline · actions disabled" : "Online"} ·{" "}
+                  {date(sync)}
+                </div>
+                {!run && page === "Runs" && rights.includes("runs.start") && (
+                  <button
+                    className={s.primary}
+                    onClick={() => navigate("Catalog")}
+                  >
+                    Run workflow →
+                  </button>
+                )}
               </div>
             </div>
+            {group && current && !run && (
+              <>
+                {narrow && (
+                  <label className={s.sectionPicker}>
+                    {group} page
+                    <select
+                      value={current.title}
+                      onChange={(event) =>
+                        selectPage(group, items[event.target.selectedIndex])
+                      }
+                    >
+                      {items.map((item) => (
+                        <option key={item.title}>{item.title}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <p className={s.sectionHint}>{current.hint}</p>
+              </>
+            )}
             {notice && <p role="status">{notice}</p>}
             {run ? (
               <Card key={run} id={run} />
-            ) : page === 0 ? (
-              <Runs />
-            ) : page === 1 ? (
-              <Catalog />
+            ) : page === "Runs" ? (
+              <Runs filters={filters} setFilters={setFilters} />
+            ) : page === "Catalog" ? (
+              <Catalog waiting={waiting} />
+            ) : current ? (
+              current.path === "runs" ? (
+                <Runs key={current.title} issue={current} />
+              ) : (
+                <List key={current.title} section={current} />
+              )
             ) : (
-              <Operations key={page} page={page} />
+              <Schedules />
             )}
           </article>
         </main>
       </div>
-      {intent && (
-        <Confirm
-          intent={intent}
-          csrf={user.csrf}
-          close={(msg) => {
-            ask(undefined);
-            say(msg);
-            tick((v) => v + 1);
-          }}
-        />
-      )}
+      {confirmation}
     </Context.Provider>
   );
 }
@@ -374,9 +484,15 @@ function State({ v }: { v: string }) {
 function Runs({
   parent = "",
   initial = false,
+  filters = "",
+  issue,
+  setFilters,
 }: {
   parent?: string;
   initial?: boolean;
+  filters?: string;
+  issue?: RunIssue;
+  setFilters?: (v: string) => void;
 }) {
   const nav = useNav();
   const [prefs, save] = useLocalStorage({
@@ -384,13 +500,18 @@ function Runs({
     defaultValue: { flat: false, errors: false },
     getInitialValueInEffect: false,
   });
-  const flat = !parent && prefs.flat,
-    errors = parent ? initial : prefs.errors;
-  const [filters, set] = useState(""),
-    [expanded, expand] = useState(""),
+  const flat = issue ? "state" in issue : !parent && prefs.flat,
+    errors = issue ? !flat : parent ? initial : prefs.errors;
+  const [expanded, expand] = useState(""),
     [stack, paginate] = useState<string[]>([]);
-  const query = new URLSearchParams(filters);
+  const applied = new URLSearchParams(filters);
+  const query = new URLSearchParams(applied);
+  for (const key of ["since", "until"]) {
+    const value = applied.get(key);
+    if (value) query.set(key, new Date(value).toISOString());
+  }
   query.set("view", parent ? "children" : flat ? "flat" : "roots");
+  if (issue && "state" in issue) query.set("state", issue.state);
   if (parent) query.set("parent_run_id", parent);
   if (errors) query.set("has_errors", "true");
   if (stack.length) query.set("cursor", stack.at(-1)!);
@@ -402,7 +523,7 @@ function Runs({
   };
   return (
     <>
-      {!parent && (
+      {!parent && !issue && (
         <div className={s.filters}>
           <div className={s.switch}>
             <button
@@ -422,31 +543,36 @@ function Runs({
             aria-pressed={errors}
             onClick={() => change({ ...prefs, errors: !errors })}
           >
-            Failed
+            With errors
           </button>
           <form
+            key={filters}
+            onReset={() => {
+              setFilters?.("");
+              change({ ...prefs, errors: false });
+            }}
             onSubmit={(e) => {
               e.preventDefault();
               const p = new URLSearchParams();
               new FormData(e.currentTarget).forEach((v, k) => {
-                if (v)
-                  p.set(
-                    k,
-                    k === "since" || k === "until"
-                      ? new Date(String(v)).toISOString()
-                      : String(v),
-                  );
+                if (v) p.set(k, String(v));
               });
-              set(p.toString());
+              setFilters?.(p.toString());
+              expand("");
               paginate([]);
             }}
           >
             <input
               name="workflow"
-              placeholder="Name workflow"
+              defaultValue={applied.get("workflow") ?? ""}
+              placeholder="Workflow name"
               aria-label="Workflow"
             />
-            <select name="state" aria-label="Status">
+            <select
+              name="state"
+              aria-label="Status"
+              defaultValue={applied.get("state") ?? ""}
+            >
               <option value="">All statuses</option>
               {"RUNNING QUEUED WAITING NEEDS_REVIEW FAILED SUCCEEDED CANCELLED TIMED_OUT NON_DETERMINISTIC CANCELLING"
                 .split(" ")
@@ -455,30 +581,52 @@ function Runs({
                 ))}
             </select>
             <details>
-              <summary>Period</summary>
+              <summary>
+                {applied.has("since") || applied.has("until")
+                  ? "Period set"
+                  : "Period"}
+              </summary>
               <div>
                 <label>
                   From
-                  <input name="since" type="datetime-local" />
+                  <input
+                    name="since"
+                    type="datetime-local"
+                    defaultValue={applied.get("since") ?? ""}
+                  />
                 </label>
                 <label>
                   Until
-                  <input name="until" type="datetime-local" />
+                  <input
+                    name="until"
+                    type="datetime-local"
+                    defaultValue={applied.get("until") ?? ""}
+                  />
                 </label>
               </div>
             </details>
             <button>Apply</button>
+            {(filters || errors) && (
+              <button type="reset" className={s.clear}>
+                Clear filters
+              </button>
+            )}
           </form>
         </div>
       )}
-      <section className={parent ? s.nested : ""}>
+      <section className={parent ? s.nested : s.runList}>
+        {parent && <h3>{errors ? "Children with errors" : "Child runs"}</h3>}
         {!data ? (
           <p>{error || "Loading…"}</p>
         ) : data.items.length === 0 ? (
-          <p>No runs match the selected filters</p>
+          issue ? (
+            <EmptyAttention message={issue.empty} />
+          ) : (
+            <p>No runs match the selected filters</p>
+          )
         ) : (
           <div className={s.scroll}>
-            <table>
+            <table aria-label={parent ? "Children" : "Workflow runs"}>
               <thead>
                 <tr>
                   <th>Workflow and ID</th>
@@ -486,16 +634,21 @@ function Runs({
                   <th>Queue</th>
                   <th>Start</th>
                   <th>Duration</th>
-                  <th>Resources</th>
+                  <th>Child outcomes</th>
                 </tr>
               </thead>
               {data.items.map((r) => (
                 <tbody key={r.run_id}>
-                  <tr data-testid={parent ? "child" : undefined}>
+                  <tr
+                    data-testid={parent ? "child" : undefined}
+                    data-run={r.state}
+                    data-errors={r.has_errors}
+                  >
                     <td>
                       <div className={s.row}>
                         {!!Object.keys(r.summary).length && (
                           <button
+                            aria-expanded={expanded === r.run_id}
                             aria-label={
                               expanded === r.run_id ? "Collapse" : "Expand"
                             }
@@ -512,7 +665,7 @@ function Runs({
                           onClick={() => nav.open(r.run_id)}
                         >
                           {r.workflow}
-                          <code>{r.run_id.slice(0, 12)}</code>
+                          <code title={r.run_id}>{r.run_id.slice(0, 12)}</code>
                         </button>
                       </div>
                     </td>
@@ -520,9 +673,13 @@ function Runs({
                       <State v={r.state} />
                       <small>{r.wait_reason}</small>
                     </td>
-                    <td>{r.queue}</td>
-                    <td>{date(r.started_at || r.created_at)}</td>
-                    <td>
+                    <td data-label="Queue">
+                      <span className={s.queueName}>{r.queue}</span>
+                    </td>
+                    <td data-label={r.started_at ? "Started" : "Created"}>
+                      {date(r.started_at || r.created_at)}
+                    </td>
+                    <td data-label="Duration">
                       {r.started_at
                         ? duration(
                             (r.closed_at
@@ -532,7 +689,7 @@ function Runs({
                           )
                         : "—"}
                     </td>
-                    <td>
+                    <td data-label="Children">
                       <Counts run={r} />
                     </td>
                   </tr>
@@ -562,7 +719,7 @@ function Counts({ run }: { run: Run }) {
     <div className={s.counts}>
       {Object.entries(run.summary).map(([k, n]) => (
         <span key={k} data-kind={k}>
-          {k === "succeeded" ? "✓" : k === "failed" ? "×" : k} {n}
+          {n} {k.replaceAll("_", " ")}
         </span>
       ))}
     </div>
@@ -575,21 +732,55 @@ function Card({ id }: { id: string }) {
   const { data: r, error } = useRead<Run>(path);
   return (
     <>
-      <button onClick={() => nav.open("")}>← All runs</button>
       {r ? (
         <>
-          <section className={s.card}>
-            <div className={s.row}>
-              <h2>{r.workflow}</h2>
-              <State v={r.state} />
-              <Counts run={r} />
+          <section
+            className={s.card}
+            data-run={r.state}
+            data-errors={r.has_errors}
+          >
+            <div className={s.runHeading}>
+              <div>
+                <div className={s.runTitle}>
+                  <h1>{r.workflow}</h1>
+                  <State v={r.state} />
+                </div>
+                <code>{id}</code>
+              </div>
+              <RunControls run={r} />
             </div>
-            <code>{id}</code>
-            <p>
-              Revision {r.revision} · {r.queue} · {date(r.started_at)}{" "}
-              {r.wait_reason}{" "}
-              {r.next_wake_at && " until " + date(r.next_wake_at)}
-            </p>
+            <dl className={s.metadata}>
+              <div>
+                <dt>Queue</dt>
+                <dd>{r.queue}</dd>
+              </div>
+              <div>
+                <dt>{r.started_at ? "Started" : "Created"}</dt>
+                <dd>{date(r.started_at ?? r.created_at)}</dd>
+              </div>
+              <div>
+                <dt>{r.next_wake_at ? "Next wake" : "Finished"}</dt>
+                <dd>{date(r.next_wake_at ?? r.closed_at)}</dd>
+              </div>
+              <div>
+                <dt>Revision · version</dt>
+                <dd>
+                  Revision {r.revision} · v{r.version}
+                </dd>
+              </div>
+            </dl>
+            {r.wait_reason && <p>Waiting · {r.wait_reason}</p>}
+            {Object.keys(r.summary).length > 0 && (
+              <div className={s.outcomes}>
+                <strong>Child outcomes</strong>
+                <Counts run={r} />
+                {r.summary.failed || r.summary.timed_out ? (
+                  <button onClick={() => select("Failed children")}>
+                    View failed children
+                  </button>
+                ) : null}
+              </div>
+            )}
             {r.parent_run_id && (
               <button onClick={() => nav.open(r.parent_run_id!)}>
                 Go to parent
@@ -600,9 +791,8 @@ function Card({ id }: { id: string }) {
                 Original request
               </button>
             )}
-            <RunControls run={r} />
           </section>
-          <div className={s.row}>
+          <div className={s.tabs} role="group" aria-label="Run information">
             {[
               "Graph",
               "History",
@@ -612,7 +802,9 @@ function Card({ id }: { id: string }) {
             ].map((t) => (
               <button
                 key={t}
-                aria-pressed={tab === t}
+                aria-pressed={
+                  tab === t || (tab === "Failed children" && t === "Children")
+                }
                 onClick={() => select(t)}
               >
                 {t}
@@ -623,8 +815,15 @@ function Card({ id }: { id: string }) {
             <Suspense fallback="Loading graph…">
               <Timeline run={r} />
             </Suspense>
-          ) : tab === "Children" ? (
-            <Runs parent={id} />
+          ) : tab === "Children" || tab === "Failed children" ? (
+            <>
+              {tab === "Failed children" && (
+                <button onClick={() => select("Children")}>
+                  Show all children
+                </button>
+              )}
+              <Runs key={tab} parent={id} initial={tab === "Failed children"} />
+            </>
           ) : (
             <Detail
               key={tab}
@@ -655,15 +854,33 @@ function Detail({ path }: { path: string }) {
   }>(path + (stack.length ? "?cursor=" + stack.at(-1) : ""));
   return (
     <section>
-      {data
-        ? data.items?.map((item) => (
-            <p key={String(item.seq)}>
-              #{String(item.seq)}　{date(String(item.occurred_at))}　
-              <strong>{String(item.kind)}</strong> {String(item.step_id || "")}{" "}
-              <code>{String(item.attempt_id || "")}</code>
-            </p>
-          )) || <pre>{JSON.stringify(data.value, null, 2)}</pre>
-        : error || "Loading…"}
+      {!data ? (
+        error || "Loading…"
+      ) : data.items ? (
+        data.items.length ? (
+          <ol aria-label="Run history" className={s.history}>
+            {data.items.map((item) => (
+              <li key={String(item.seq)} data-event={String(item.kind)}>
+                <code>#{String(item.seq)}</code>
+                <div>
+                  <strong>{String(item.kind)}</strong>
+                  {item.step_id ? (
+                    <span className={s.queueName}>{String(item.step_id)}</span>
+                  ) : null}
+                  {item.attempt_id ? (
+                    <code>{String(item.attempt_id)}</code>
+                  ) : null}
+                </div>
+                <time>{date(String(item.occurred_at))}</time>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          "No recorded events"
+        )
+      ) : (
+        <pre>{JSON.stringify(data.value, null, 2)}</pre>
+      )}
       <Paging
         next={data?.next_cursor}
         go={(c) => set([...stack, c])}

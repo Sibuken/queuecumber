@@ -60,7 +60,7 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     page.getByText("Cluster unavailable", { exact: true }),
   ).toBeVisible();
   await page.getByLabel("Scope").selectOption("0");
-  await button("Failed").click();
+  await button("With errors").click();
   const row = page.getByRole("row").filter({ hasText: "batch" }).first();
   await expect(row).toContainText("97");
   await expect(row).toContainText("3");
@@ -68,10 +68,18 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   await row.getByRole("button", { name: "Expand" }).click();
   await expect(page.getByTestId("child")).toHaveCount(3);
   await page.screenshot({ path: out + "-light.png" });
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(row.getByText("3 failed")).toBeInViewport();
+  await expect(page.getByTestId("child").first()).toBeInViewport();
+  await page.screenshot({ path: out + "-mobile-runs.png", fullPage: true });
+  await page.setViewportSize(desktop);
   await button("Flat list").click();
   await page.reload();
   await expect(button("Flat list")).toHaveAttribute("aria-pressed", "true");
   await button("Requests").click();
+  await page.getByLabel("Workflow", { exact: true }).fill("batch");
+  await button("Apply").click();
   await row.getByRole("button", { name: "Open" }).click();
   await expect(page.locator("canvas").first()).toBeVisible();
   await expect(page.getByText("7.00 s", { exact: true }).first()).toBeVisible();
@@ -117,7 +125,9 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await button("Zoom in").click();
+  await expect(button("A · attempt 1")).toContainText("UNAVAILABLE");
   const second = button("A · attempt 2");
+  await expect(second).not.toContainText("UNAVAILABLE");
   await second.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("attempt")).toContainText("trace");
@@ -129,6 +139,20 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
   await button("Zoom out").click();
   await button("Theme").click();
   await page.screenshot({ animations: "disabled", path: out + "-dark.png" });
+  await button("View failed children").click();
+  await expect(page.getByTestId("child")).toHaveCount(3);
+  await button("History").click();
+  await expect(page.getByRole("list", { name: "Run history" })).toBeVisible();
+  await page.screenshot({ path: out + "-history.png" });
+  await button("← All runs").click();
+  await expect(page.getByLabel("Workflow", { exact: true })).toHaveValue(
+    "batch",
+  );
+  await button("Clear filters").click();
+  await expect(button("With errors")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByLabel("Workflow", { exact: true })).toHaveValue("");
+  await button("With errors").click();
+  await row.getByRole("button", { name: "Open" }).click();
   let dropped = false;
   const keys: string[] = [];
   await page.route("**/reruns?*", async (route) => {
@@ -140,22 +164,62 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     } else await route.continue();
   });
   await button("Retry failed items").click();
-  await page.getByLabel("Reason").fill("Reviewed");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByLabel("Reason")).toHaveCount(0);
   await button("Confirm").dblclick();
   await button("Retry request").click();
   await expect(page.getByRole("status").first()).toContainText("Accepted");
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBe(keys[1]);
   await button("Catalog").click();
+  const search = page.getByLabel("Search workflows");
+  await search.fill("missing");
+  await expect(page.getByText("No workflows match this search.")).toBeVisible();
+  await search.fill("SNAPSHOT");
+  const launch = button("Run cloud.prepare_snapshot.v1");
+  await launch.click();
   await page.getByLabel("volume_id").fill("vol-17");
+  await button("JSON").click();
+  const raw = page.getByLabel("Workflow input JSON");
+  expect(JSON.parse(await raw.inputValue())).toEqual({ volume_id: "vol-17" });
+  await raw.fill('{"volume_id":');
   await button("Start").click();
-  await page.getByLabel("Reason").fill("Check");
-  await button("Confirm").click();
-  await expect(page.getByRole("status").first()).toContainText("Run created");
+  await expect(page.getByRole("alert")).toContainText("Invalid JSON");
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await raw.fill('{"volume_id":17}');
+  await button("Form").click();
+  await expect(page.getByRole("alert")).toContainText("volume_id");
+  await expect(raw).toHaveValue('{"volume_id":17}');
+  await raw.fill('{"volume_id":"vol-17"}');
+  await button("Form").click();
+  await expect(page.getByLabel("volume_id")).toHaveValue("vol-17");
+  const submissions: string[] = [];
+  await page.route("**/runs?*", async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.continue();
+    submissions.push(req.headers()["idempotency-key"]);
+    expect(req.postDataJSON()).not.toHaveProperty("reason");
+    if (submissions.length === 1) {
+      expect((await route.fetch()).status()).toBe(201);
+      return route.abort();
+    }
+    await route.continue();
+  });
+  await button("Start").click();
+  await button("Retry request").click();
+  await expect(page.getByRole("status").first()).toContainText("Run found");
+  expect(submissions).toHaveLength(2);
+  expect(submissions[0]).toBe(submissions[1]);
+  await expect(button("Audit")).toHaveCount(0);
   await button("Infrastructure").click();
+  await expect(
+    page.getByText("Generation", { exact: false }).first(),
+  ).toBeVisible();
+  await button("Log storage").click();
   await expect(
     page.getByRole("progressbar", { name: "Log storage usage" }),
   ).toBeVisible();
+  await button("Queues").click();
   const queues = page.getByRole("table", { name: "Queue diagnostics" });
   const delayed = queues.getByRole("row").filter({ hasText: "Rate limit" });
   await expect(
@@ -166,13 +230,10 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     animations: "disabled",
     path: out + "-queues.png",
   });
-  await expect(
-    page.getByText("Generation", { exact: false }).first(),
-  ).toBeVisible();
   await button("Schedules").click();
   await expect(button("Create schedule")).toBeVisible();
   await button("Runs").click();
-  await button("Failed").click();
+  await button("With errors").click();
   const large = page.getByRole("row").filter({ hasText: "2500" }).first();
   const response = page.waitForResponse(
     (r) => r.url().includes("/graph?") && r.status() === 200,
@@ -203,11 +264,13 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     .not.toBe(script);
   await page.getByLabel("API key").fill(process.env["QC_" + browser]!);
   await button("Sign in").click();
-  await button("Failed").click();
+  await button("With errors").click();
   await row.getByRole("button", { name: "Open" }).click();
   await expect(page.locator("canvas").first()).toBeVisible();
   await button("Catalog").click();
+  await launch.click();
   await expect(page.getByLabel("volume_id")).toBeVisible();
+  await button("Close workflow").click();
   await button("Sign out").click();
   await expect(page.getByLabel("API key")).toBeVisible();
   await page.reload();

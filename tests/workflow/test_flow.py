@@ -200,7 +200,6 @@ async def test_parent_completion_during_compensation(
         await c.resume(
             r,
             step="s1",
-            reason="repaired",
             decision=str(uuid4()),
             revision=len(events(db, r)),
         )
@@ -250,7 +249,6 @@ async def test_parent_completion_with_pending_intent(
         await c.resume(
             r,
             step="s1",
-            reason="repaired",
             decision=str(uuid4()),
             revision=len(events(db, r)),
         )
@@ -290,7 +288,6 @@ async def test_parent_completion_unknown_after_resume(
     assert await c.resume(
         r,
         step="s1",
-        reason="repaired",
         decision=str(uuid4()),
         revision=len(events(db, r)),
     )
@@ -312,7 +309,6 @@ async def test_parent_completion_unknown_after_resume(
         decision=str(uuid4()),
         revision=len(events(db, r)),
         value="released",
-        reason="provider confirmed",
     )
     assert status(db, r) == "CANCELLED"
     assert not one(db, "select count(*) from reservations where run_id=%s", r)
@@ -345,7 +341,6 @@ async def test_ac302_collect_and_wait(lab: tuple[psycopg.Connection, Client]) ->
             run=d,
             namespace="cloud",
             tenant="tenant",
-            reason="verified",
             revision=len(events(db, d)),
             step="s1",
             decision=str(uuid4()),
@@ -439,11 +434,10 @@ async def test_ac304(lab: tuple[psycopg.Connection, Client]) -> None:
     assert 0 <= retry["delay_ms"] <= 10
     assert retry["due_at"]
     with pytest.raises(DBAPIError):
-        await c.rerun(r, idempotency_key="unsafe", reason="test")
+        await c.rerun(r, idempotency_key="unsafe")
     await c.resume(
         r,
         step="s2",
-        reason="disk service repaired",
         decision=str(uuid4()),
         revision=len(events(db, r)),
     )
@@ -477,7 +471,7 @@ async def test_ac304(lab: tuple[psycopg.Connection, Client]) -> None:
             == "DONE"
         )
         with pytest.raises(DBAPIError):
-            await c.rerun(cont.run_id, idempotency_key="unsafe", reason="test")
+            await c.rerun(cont.run_id, idempotency_key="unsafe")
 
 
 async def test_ac305(lab: tuple[psycopg.Connection, Client]) -> None:
@@ -562,7 +556,7 @@ async def test_ac306(lab: tuple[psycopg.Connection, Client]) -> None:
     finish(db, j, unknown="lost")
     assert await h.status() == "NEEDS_REVIEW"
     with pytest.raises(DBAPIError):
-        await c.rerun(h.run_id, idempotency_key="no", reason="test")
+        await c.rerun(h.run_id, idempotency_key="no")
 
     with pytest.raises(DBAPIError):
         await c.start(sync, "abc")
@@ -576,7 +570,6 @@ async def test_ac306(lab: tuple[psycopg.Connection, Client]) -> None:
         decision=str(uuid4()),
         revision=len(events(db, h.run_id)),
         value="verified",
-        reason="provider confirmed",
     )
     assert await h.status() == "TIMED_OUT"
 
@@ -622,11 +615,11 @@ async def test_ac308(lab: tuple[psycopg.Connection, Client]) -> None:
         assert await h.result(30) == ["ok"] * 97 + ["failed"] * 3
     old = events(db, r)
     ids = children(db, r)
-    opts = {"idempotency_key": "retry", "reason": "approved", "failed_only": True}
+    opts = {"idempotency_key": "retry", "failed_only": True}
     a, b = await asyncio.gather(c.rerun(r, **opts), c.rerun(r, **opts))
     assert a.run_id == b.run_id
     with pytest.raises(DBAPIError):
-        await c.rerun(ids[-1], idempotency_key="single", reason="conflict")
+        await c.rerun(ids[-1], idempotency_key="single")
     with worker():
         assert await a.result(15) == ["failed"] * 3
     assert (
@@ -764,7 +757,6 @@ async def test_ac306_cancel_during_uncertain_retry(
         decision=str(uuid4()),
         revision=len(events(db, r)),
         value="confirmed",
-        reason="provider confirmed",
     )
     assert status(db, r) == "CANCELLED"
 
@@ -859,7 +851,7 @@ async def test_ac308_single(lab: tuple[psycopg.Connection, Client]) -> None:
     with worker():
         assert await h.result(10) == ["failed"]
     z = children(db, h.run_id)[0]
-    target = await c.rerun(z, idempotency_key="single", reason="retry")
+    target = await c.rerun(z, idempotency_key="single")
     assert (
         one(db, "select source_run::text from runs where run_id=%s", target.run_id) == z
     )
@@ -867,11 +859,8 @@ async def test_ac308_single(lab: tuple[psycopg.Connection, Client]) -> None:
         await c.rerun(
             h.run_id,
             idempotency_key="batch",
-            reason="conflict",
             failed_only=True,
         )
     with worker():
         await until(lambda: status(db, target.run_id) == "FAILED")
-    assert (
-        await c.rerun(z, idempotency_key="single", reason="retry")
-    ).run_id == target.run_id
+    assert (await c.rerun(z, idempotency_key="single")).run_id == target.run_id

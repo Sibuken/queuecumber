@@ -6,9 +6,41 @@ Start with the run ID returned by the client. The same order may have several de
 
 Open **Runs** in the [management panel](../deployment/access.md). Select the cluster, namespace and tenant in the top bar. Check the last sync time next to **Online** before taking action.
 
-![Runs in demo / cloud / shop showing a batch and a single order](../../assets/panel/runs.png)
+![A successful batch with one failed child and a separate successful order](../../assets/panel/runs.png)
 
 In this example, both runs succeeded. Expand **+** next to `orders.batch.v1` to [find the failed child](coordination.md). To investigate why the single order took seven seconds, click `orders.fulfill.v1` and check the full run ID.
+
+## Find work that needs attention
+
+Open **Attention** in the sidebar. Each entry opens its own page. On narrow screens, choose a page from the **Attention page** menu. You only see pages your key can access.
+
+![Attention menu with Run errors showing one failed child of orders.batch.v1](../../assets/panel/attention.png)
+
+| Page | What to check |
+| --- | --- |
+| Run errors | Expand a successful batch to find failed children before retrying them. |
+| Needs review | Open a run and inspect the interrupted step or compensation. |
+| History divergence | Compare the workflow build with the commands in the recorded history. |
+| Effect reviews | [Verify the external result](recovery.md) before recording a decision. |
+| Delivery failures | Check the receiving endpoint for notifications that exhausted their retries. |
+| No executor | Check the [queue](queues.md), route, build and worker pool. |
+| Overdue drains | Inspect active attempts before stopping a worker. |
+
+Use the back link above the run details to return to the same page.
+
+## Check infrastructure
+
+Open **Infrastructure** in the sidebar. On a narrow screen, use **Infrastructure page**. The menu shows only the pages available to your [API key](../deployment/access.md) for this cluster and namespace. When you switch between **Attention** and **Infrastructure**, each remembers the page you last opened.
+
+![Infrastructure menu with Queues showing three causes of delay](../../assets/panel/infrastructure.png)
+
+| Page | What to check |
+| --- | --- |
+| Active build | Compare the build ID and generation with the [deployment](deploy.md) you expect. |
+| Workers | Check the queue, build and readiness for each session. Verify the session ID before you [drain a worker](../deployment/shutdown.md). |
+| Queues | Find the oldest waiting [commands](queues.md) and check the cause of the delay. |
+| Limits | If a queue reports `QUOTA`, compare the number of used slots with the configured capacity. |
+| Log storage | Check [log volume and eviction thresholds](../backend/maintenance.md) if older logs have disappeared. |
 
 ## Follow the timeline
 

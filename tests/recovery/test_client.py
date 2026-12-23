@@ -100,13 +100,12 @@ async def test_backend_dispatch_and_scope() -> None:
     assert await client.summary(handle.run_id) == {"FAILED": 1}
     await client.signal("one", "ok", signal_id="event")
     await client.cancel("one")
-    await client.resume("one", step="s1", revision=2, reason="repair", decision="d")
+    await client.resume("one", step="s1", revision=2, decision="d")
     await client.schedule("daily", label, "BOX-17", interval=60)
     await client.pause_schedule("daily")
     other = await client.rerun(
         "one",
         idempotency_key="retry",
-        reason="retry",
         failed_only=True,
     )
     assert other.run_id == "two"
@@ -143,7 +142,6 @@ async def test_denied_child_blocks_rerun() -> None:
         await client.rerun(
             "one",
             idempotency_key="retry",
-            reason="repair",
             failed_only=True,
         )
     assert not backend.commands

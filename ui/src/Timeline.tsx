@@ -199,15 +199,34 @@ function Attempt({
   useEffect(() => back.current?.focus(), []);
   return (
     <section data-testid="attempt">
-      <button ref={back} onClick={close}>
-        Close attempt
-      </button>
-      <h2>Attempt · {v.outcome}</h2>
+      <div className={s.runHeading}>
+        <h2>Attempt{v.outcome && " · " + v.outcome}</h2>
+        <button ref={back} onClick={close}>
+          Close attempt
+        </button>
+      </div>
       <code>{v.attempt_id}</code>
-      <p>
-        {date(v.start_at)} → {v.end_at ? date(v.end_at) : "running"} ·{" "}
-        {v.build_id} · {v.worker_session_id} {v.error_code}
-      </p>
+      {v.error_code && <p className={s.problem}>Error · {v.error_code}</p>}
+      <dl className={s.metadata}>
+        <div>
+          <dt>Started</dt>
+          <dd>{date(v.start_at)}</dd>
+        </div>
+        <div>
+          <dt>Finished</dt>
+          <dd>{v.end_at ? date(v.end_at) : "Running"}</dd>
+        </div>
+        <div>
+          <dt>Build</dt>
+          <dd>{v.build_id || "—"}</dd>
+        </div>
+        <div>
+          <dt>Worker session</dt>
+          <dd>
+            <code>{v.worker_session_id || "—"}</code>
+          </dd>
+        </div>
+      </dl>
       <code>trace · {v.trace_id || "—"}</code>
       {[v.trace_url, v.logs_url].map(
         (link, i) =>
@@ -333,6 +352,25 @@ export default function Timeline({ run }: { run: Run }) {
           "No recorded steps"
         ) : (
           <>
+            <div className={s.legend} aria-label="Timeline colors">
+              {[
+                ...new Set(
+                  nodes.flatMap((n) => n.intervals.map((v) => v.kind)),
+                ),
+              ].map((kind) => (
+                <span key={kind}>
+                  <svg width="12" height="12" aria-hidden="true">
+                    <rect
+                      width="12"
+                      height="12"
+                      rx="3"
+                      fill={legend[kind][0]}
+                    />
+                  </svg>
+                  {legend[kind][1].slice(2)}
+                </span>
+              ))}
+            </div>
             <Chart nodes={nodes} now={now} zoom={zoom} select={select} />
             {nodes.map((n) => {
               let num = 0;
@@ -349,6 +387,7 @@ export default function Timeline({ run }: { run: Run }) {
                       v.attempt_id ? (
                         <button
                           aria-label={n.step_id + " · attempt " + ++num}
+                          aria-description={v.error_code || v.outcome}
                           key={v.attempt_id}
                           onClick={(e) => {
                             focus.current = e.currentTarget;
@@ -359,6 +398,11 @@ export default function Timeline({ run }: { run: Run }) {
                           {duration(
                             (v.end_at ? Date.parse(v.end_at) : now) -
                               Date.parse(v.start_at),
+                          )}
+                          {(v.error_code || v.outcome === "LOST") && (
+                            <span className={s.state} data-status="FAILED">
+                              {v.error_code || v.outcome}
+                            </span>
                           )}
                         </button>
                       ) : (

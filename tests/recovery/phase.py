@@ -141,14 +141,20 @@ def end(mode: str, r: str) -> None:
             "step": "s1",
             "namespace": "cloud",
             "tenant": "project-1",
-            "reason": "provider receipt",
             "decision": str(uuid4()),
             "revision": scalar("select revision from runs where run_id=%s", r),
             "value": "snap-42",
         }
         for _ in range(2):
             assert scalar("select apply('resolve',%s)", Jsonb(decision))
-        assert scalar("select count(*) from audit where run_id=%s", r) == 1
+        assert (
+            scalar(
+                "select count(*) from history where run_id=%s "
+                "and data->>'event'='Resolved'",
+                r,
+            )
+            == 1
+        )
     until(lambda: scalar("select status='SUCCEEDED' from runs where run_id=%s", r), 45)
     status, result, revision = db.execute(
         "select status,result,revision from runs where run_id=%s",
@@ -192,7 +198,11 @@ def end(mode: str, r: str) -> None:
                 "observed": observed,
                 "calls": calls,
                 "due_at": scalar("select min(due_at) from timers where run_id=%s", r),
-                "audit": scalar("select count(*) from audit where run_id=%s", r),
+                "resolutions": scalar(
+                    "select count(*) from history where run_id=%s "
+                    "and data->>'event'='Resolved'",
+                    r,
+                ),
             },
             default=str,
         ),

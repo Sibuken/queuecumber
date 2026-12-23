@@ -264,7 +264,7 @@ def test_ac602_traces_and_ac601_outage(
             p.wait(timeout=12)
 
 
-@pytest.mark.parametrize("blocked", ["request_keys", "audit"])
+@pytest.mark.parametrize("blocked", ["request_keys", "command_receipts"])
 def test_ac603_coordinator_drains_keys(blocked: str) -> None:
     """A second batch must run before the normal one-minute cleanup interval."""
     tenant = str(uuid4())
@@ -294,10 +294,10 @@ def test_ac603_coordinator_drains_keys(blocked: str) -> None:
         try:
             with c.transaction():
                 # A timeout in cleanup must not suppress the shared metrics.
-                if blocked == "audit":
+                if blocked == "command_receipts":
                     # Block cleanup writes while allowing apply() to resolve
-                    # the audit row type during worker registration.
-                    c.execute("lock table audit in share mode")
+                    # the command_receipts row type during worker registration.
+                    c.execute("lock table command_receipts in share mode")
                 else:
                     c.execute("lock table request_keys in access exclusive mode")
                 worker = subprocess.Popen(
@@ -312,8 +312,8 @@ def test_ac603_coordinator_drains_keys(blocked: str) -> None:
                     ).fetchone(),
                 )
 
-                if blocked == "audit":
-                    # A blocked audit pass cannot roll back either key batch.
+                if blocked == "command_receipts":
+                    # A blocked receipt pass cannot roll back either key batch.
                     wait(drained)
                     c.execute("lock table log_buffers in access exclusive mode")
                     wait(lambda: b"queuecumber_queue_depth " not in metrics())
@@ -321,7 +321,7 @@ def test_ac603_coordinator_drains_keys(blocked: str) -> None:
 
             wait(drained)
             wait(lambda: b"queuecumber_cleanup_failed 0\n" in metrics())
-            # Retrying the blocked audit must not rescan the drained keys
+            # Retrying the blocked receipt cleanup must not rescan the drained keys
             # and replace the lag of the final batch with an empty sample.
             lag = metrics().split(b"queuecumber_cleanup_keys_lag_seconds ")[1]
             assert float(lag.splitlines()[0]) >= 86400
@@ -333,7 +333,7 @@ def test_ac603_coordinator_drains_keys(blocked: str) -> None:
 
 @pytest.mark.parametrize(
     "category",
-    ["history", "logs", "keys", "receipts", "audit", "mixed"],
+    ["history", "logs", "keys", "receipts", "mixed"],
 )
 def test_ac603_cleanup_batch(category: str) -> None:
     with db() as c, c.transaction(force_rollback=True):
@@ -361,13 +361,8 @@ def test_ac603_cleanup_batch(category: str) -> None:
                 )
             if category in ("receipts", "mixed"):
                 c.execute(
-                    "insert into audit(decision,at,request_hashes) "
-                    "values(gen_random_uuid(),'2024-01-08'::date-90,'{}')",
-                )
-            if category in ("audit", "mixed"):
-                c.execute(
-                    "insert into audit(decision,at) "
-                    "values(gen_random_uuid(),'2024-01-08'::date-365)",
+                    "insert into command_receipts(decision,at,decision_hash) "
+                    "values(gen_random_uuid(),'2024-01-08'::date-90,'test')",
                 )
         for count in (2, 1, 0):
             purged, full, metrics = c.execute(
@@ -376,7 +371,7 @@ def test_ac603_cleanup_batch(category: str) -> None:
             assert purged == (count if category in ("history", "mixed") else 0)
             assert full is (count == 2)
             assert metrics["cleanup_batch_full"] == int(full)
-            for name in ("keys", "logs", "receipts", "audit"):
+            for name in ("keys", "logs", "receipts"):
                 lag = 86400 if count and category in (name, "mixed") else 0
                 assert metrics[f"cleanup_{name}_lag_seconds"] == lag
 

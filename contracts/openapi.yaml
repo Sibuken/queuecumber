@@ -17,6 +17,7 @@ paths:
       - $ref: '#/components/parameters/Tenant'
       - $ref: '#/components/parameters/Cursor'
       - $ref: '#/components/parameters/Limit'
+      - { name: search, in: query, description: Case-insensitive substring of the workflow name, schema: { type: string, minLength: 1, maxLength: 200 } }
     get:
       operationId: listWorkflows
       summary: Get permitted definitions of workflow and manual launch schemas
@@ -90,13 +91,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [workflow, version, input, reason]
+              required: [workflow, version, input]
               properties:
                 workflow: { $ref: '#/components/schemas/Name' }
                 version: { $ref: '#/components/schemas/Name' }
                 input: { description: JSON-value matching the registered schema }
-                reason: { $ref: '#/components/schemas/Reason' }
-            example: { workflow: cloud.prepare_snapshot.v1, version: '1', input: { volume_id: vol-17 }, reason: Recovery check }
+            example: { workflow: cloud.prepare_snapshot.v1, version: '1', input: { volume_id: vol-17 } }
       responses:
         '201': { $ref: '#/components/responses/Start' }
         '200': { $ref: '#/components/responses/Start' }
@@ -255,7 +255,12 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Key'
         - $ref: '#/components/parameters/Csrf'
-      requestBody: { $ref: '#/components/requestBodies/Reason' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, properties: {} }
+            example: {}
       responses:
         '202': { $ref: '#/components/responses/Accepted' }
         default: { $ref: '#/components/responses/Error' }
@@ -280,12 +285,11 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [signal_id, signal_type, payload, reason]
+              required: [signal_id, signal_type, payload]
               properties:
                 signal_id: { $ref: '#/components/schemas/Name' }
                 signal_type: { $ref: '#/components/schemas/Name' }
                 payload: { description: Value matching the declared signal schema }
-                reason: { $ref: '#/components/schemas/Reason' }
       responses:
         '202': { $ref: '#/components/responses/Accepted' }
         '409': { $ref: '#/components/responses/Error' }
@@ -312,7 +316,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [expected_revision, step_id, attempt_id, effect_id, decision, reason]
+              required: [expected_revision, step_id, attempt_id, effect_id, decision]
               properties:
                 expected_revision: { $ref: '#/components/schemas/Counter' }
                 step_id: { $ref: '#/components/schemas/Name' }
@@ -321,7 +325,6 @@ paths:
                 decision: { type: string, enum: [confirm_success, confirm_failure] }
                 result: { description: Typed result of a successful step }
                 error_code: { $ref: '#/components/schemas/Name' }
-                reason: { $ref: '#/components/schemas/Reason' }
               oneOf:
                 - properties: { decision: { const: confirm_success } }
                   required: [result]
@@ -353,10 +356,9 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [expected_generation, reason]
+              required: [expected_generation]
               properties:
                 expected_generation: { $ref: '#/components/schemas/Counter' }
-                reason: { $ref: '#/components/schemas/Reason' }
       responses:
         '202': { $ref: '#/components/responses/Accepted' }
         default: { $ref: '#/components/responses/Error' }
@@ -380,11 +382,10 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [build_id, expected_generation, reason]
+              required: [build_id, expected_generation]
               properties:
                 build_id: { $ref: '#/components/schemas/Name' }
                 expected_generation: { $ref: '#/components/schemas/Counter' }
-                reason: { $ref: '#/components/schemas/Reason' }
       responses:
         '200':
           description: Active build after the switch commits
@@ -673,16 +674,12 @@ paths:
             schema:
               type: object
               required:
-              - reason
               - failed_only
               properties:
-                reason:
-                  $ref: '#/components/schemas/Reason'
                 failed_only:
                   type: boolean
               additionalProperties: false
             example:
-              reason: repeat
               failed_only: true
   /api/v1/clusters/{cluster_id}/reviews:
     get:
@@ -732,62 +729,7 @@ paths:
         default:
           $ref: '#/components/responses/Error'
       x-permission: review.resolve
-  /api/v1/clusters/{cluster_id}/audit:
-    get:
-      operationId: listAudit
-      parameters:
-      - $ref: '#/components/parameters/Cluster'
-      - $ref: '#/components/parameters/Namespace'
-      - { name: tenant_id, in: query, schema: { $ref: '#/components/schemas/Name' }, description: Without a tenant only namespace infrastructure audit is available }
-      responses:
-        '200':
-          description: listAudit
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                - items
-                properties:
-                  items:
-                    type: array
-                    items:
-                      type: object
-                      required:
-                      - command_id
-                      - subject
-                      - action
-                      - target
-                      - at
-                      - outcome
-                      - reason
-                      properties:
-                        command_id:
-                          $ref: '#/components/schemas/Uuid'
-                        subject:
-                          $ref: '#/components/schemas/Name'
-                        action:
-                          $ref: '#/components/schemas/Name'
-                        target:
-                          $ref: '#/components/schemas/Name'
-                        at:
-                          $ref: '#/components/schemas/Timestamp'
-                        outcome:
-                          $ref: '#/components/schemas/Name'
-                        reason:
-                          $ref: '#/components/schemas/Reason'
-              example:
-                items:
-                - command_id: 11111111-1111-4111-8111-111111111111
-                  subject: operator
-                  action: cancelRun
-                  target: 11111111-1111-4111-8111-111111111111
-                  at: '2026-01-01T00:00:00Z'
-                  outcome: accepted
-                  reason: cancel
-        default:
-          $ref: '#/components/responses/Error'
-      x-permission: audit.read
+
   /api/v1/clusters/{cluster_id}/workers:
     get:
       operationId: listWorkers
@@ -1086,7 +1028,6 @@ paths:
             schema:
               type: object
               required:
-              - reason
               - expected_version
               - id
               - workflow
@@ -1097,8 +1038,6 @@ paths:
               - overlap
               - catch_up
               properties:
-                reason:
-                  $ref: '#/components/schemas/Reason'
                 expected_version:
                   $ref: '#/components/schemas/Counter'
                 id:
@@ -1142,7 +1081,6 @@ paths:
               - required:
                 - at
             example:
-              reason: maintenance
               expected_version: 0
               id: daily
               workflow: cloud.prepare_snapshot.v1
@@ -1237,16 +1175,12 @@ paths:
             schema:
               type: object
               required:
-              - reason
               - expected_version
               properties:
-                reason:
-                  $ref: '#/components/schemas/Reason'
                 expected_version:
                   $ref: '#/components/schemas/Counter'
               additionalProperties: false
             example:
-              reason: maintenance
               expected_version: 1
   /api/v1/clusters/{cluster_id}/schedules/{id}/resume:
     post:
@@ -1286,16 +1220,12 @@ paths:
             schema:
               type: object
               required:
-              - reason
               - expected_version
               properties:
-                reason:
-                  $ref: '#/components/schemas/Reason'
                 expected_version:
                   $ref: '#/components/schemas/Counter'
               additionalProperties: false
             example:
-              reason: maintenance
               expected_version: 1
 
   /startupz:
@@ -1352,17 +1282,6 @@ components:
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     Key: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
     Csrf: { name: X-CSRF-Token, in: header, description: Required for cookie-authenticated writes, required: false, schema: { type: string, minLength: 1 } }
-  requestBodies:
-    Reason:
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [reason]
-            properties:
-              reason: { $ref: '#/components/schemas/Reason' }
   responses:
     Healthy:
       description: Success without internal details
@@ -1405,7 +1324,6 @@ components:
     Segment: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' }
     Timestamp: { type: string, format: date-time }
     Counter: { type: integer, minimum: 0, maximum: 9007199254740991 }
-    Reason: { type: string, minLength: 1, maxLength: 1024 }
     RunState:
       type: string
       enum: [QUEUED, RUNNING, WAITING, CANCELLING, NEEDS_REVIEW, NON_DETERMINISTIC, SUCCEEDED, FAILED, CANCELLED, TIMED_OUT]

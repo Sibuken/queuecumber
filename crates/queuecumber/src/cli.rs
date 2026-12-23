@@ -35,7 +35,6 @@ fn route(cmd: &str) -> Result<&'static str> {
         "deployment get" => "deployments/{}",
         "deployment activate" => "deployments/{}/activate",
         "review list" => "reviews",
-        "audit list" => "audit",
         "queue list" => "queues",
         "limit list" => "limits",
         "schedule list" | "schedule apply" => "schedules",
@@ -106,7 +105,7 @@ impl Args {
         ) {
             return Ok(None);
         }
-        let mut body = json!({"reason":self.take("reason")?});
+        let mut body = json!({});
         match cmd {
             "run start" => {
                 body["workflow"] = json!(self.next()?);
@@ -411,14 +410,14 @@ mod tests {
             "/api/v1/clusters/east/runs/abc/attempts/xyz/logs"
         );
         assert_eq!(r.url.query().unwrap(), "namespace=cloud&tenant_id=t");
-        let s=parse("run start flow --cluster east --namespace cloud --workflow-version 1 --reason test --idempotency-key key --input-file -").unwrap();
+        let s=parse("run start flow --cluster east --namespace cloud --workflow-version 1 --idempotency-key key --input-file -").unwrap();
         assert_eq!(s.method, Method::POST);
         assert_eq!(
             s.body.unwrap(),
-            json!({"reason":"test","workflow":"flow","version":"1","input":{"id":7}})
+            json!({"workflow":"flow","version":"1","input":{"id":7}})
         );
         assert_eq!(s.key.as_deref(), Some("key"));
-        assert!(parse("worker drain id --cluster east --namespace cloud --reason test").is_err());
+        assert!(parse("worker drain id --cluster east --namespace cloud").is_err());
     }
     #[test]
     fn rejects_bad_origins_and_ambiguous_routes() {

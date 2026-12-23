@@ -46,12 +46,16 @@ console.table(page.items.map(({run_id, state}) => ({run_id, state})));
 
 A successful page has `items`, `as_of` and optionally `next_cursor`. To fetch the next page, send that token as `cursor` with the same filters. `limit` defaults to 50 and accepts 1–200. The default `view=roots` shows top-level starts. Use `view=children&parent_run_id=…` for a batch or `view=flat` for all runs. `GET /api/v1/session` returns the current session, CSRF token and scopes. Signed cursors expire after ten minutes and are bound to the key, route and filters.
 
+## Search the catalog
+
+Use `GET /api/v1/clusters/demo/workflows?namespace=cloud&tenant_id=shop&search=ship` to find accessible workflows such as `warehouse.shipment.v1`. The server matches a literal substring without regard to case before paginating. Omit `search` to list all permitted workflows. Check `manual_start` before offering a [manual launch](../guides/start.md).
+
 ## Request cancellation
 
 This function needs both `runs.read` and `runs.cancel`. The read-only account cannot run it. Obtain explicit confirmation and generate one key per operator action, for example with `crypto.randomUUID()`. Keep the key and request unchanged across retries.
 
 ```javascript
-async function requestCancel(runId, reason, key) {
+async function requestCancel(runId, key) {
     return api(runs + "/" + encodeURIComponent(runId) + "/cancel?" + scope, {
         method: "POST",
         headers: {
@@ -59,7 +63,7 @@ async function requestCancel(runId, reason, key) {
             "X-CSRF-Token": session.csrf,
             "Idempotency-Key": key
         },
-        body: JSON.stringify({reason})
+        body: JSON.stringify({})
     });
 }
 ```

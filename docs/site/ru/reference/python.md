@@ -1,6 +1,6 @@
 # Python SDK
 
-Импортируйте публичные имена из `queuecumber`. Queuecumber 0.5.0 поддерживает Python 3.14 и 3.15. Готовое приложение показано в [первом уроке](../tutorial/first-workflow.md).
+Импортируйте публичные имена из `queuecumber`. Queuecumber 0.6.0 поддерживает Python 3.14 и 3.15. Готовое приложение показано в [первом уроке](../tutorial/first-workflow.md).
 
 [Client](client.md) · [Обработчики и контексты](handlers.md) · [HTTP API](http.md)
 
@@ -39,7 +39,7 @@ client = Client(app, "cloud", "shop", backend=Postgres(engine))
 | `handle.result(timeout=30)` | Типизированный результат при успехе. При конечной ошибке возникает `WorkflowFailed` |
 | `client.signal(run_id, value, signal_id=key)` | Номер записанного события сигнала |
 | `client.cancel(run_id)` | Принят ли запрос отмены |
-| `client.rerun(run_id, idempotency_key=key, reason=reason)` | Объект нового запуска |
+| `client.rerun(run_id, idempotency_key=key)` | Объект нового запуска |
 
 ## Какой срок отсчитывается
 

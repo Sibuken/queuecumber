@@ -1,6 +1,6 @@
 # Give an operator read access
 
-A support engineer needs to check orders for `shop` in the `cloud` namespace of cluster `demo`. Give them a named API key. The gateway uses its name for the audit trail and checks the configured permissions on each request.
+A support engineer needs to check orders for `shop` in the `cloud` namespace of cluster `demo`. Give them a named API key. The gateway checks the configured permissions on each request.
 
 ## Configure the gateway
 

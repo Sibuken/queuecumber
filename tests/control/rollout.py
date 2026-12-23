@@ -36,8 +36,6 @@ def main() -> None:
         "cloud",
         "--expected-generation",
         opts["--generation"],
-        "--reason",
-        "rollout",
         "--idempotency-key",
         opts.get("--key", "drain-" + opts.get("--session", "")),
         "--token-stdin",

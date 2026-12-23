@@ -46,6 +46,7 @@ _JOURNAL_MIGRATIONS = [
     (9, "log_budget"),
     (10, "completion_writes"),
     (11, "retention_probes"),
+    (12, "command_receipts"),
 ]
 
 
@@ -536,7 +537,6 @@ def test_ac110(db: psycopg.Connection) -> None:
         "run": r,
         "step": "s1",
         "decision": str(uuid4()),
-        "reason": "provider receipt",
         "revision": 3,
         "value": "snap",
         "namespace": "cloud",
@@ -545,7 +545,7 @@ def test_ac110(db: psycopg.Connection) -> None:
     assert call(db, "resolve", **decision)
     assert call(db, "resolve", **decision)
     assert db.execute(
-        "select count(*) from audit where run_id=%s",
+        "select count(*) from history where run_id=%s and data->>'event'='Resolved'",
         (r,),
     ).fetchone() == (1,)
     finish(db, claim(db, a), success="snap")
@@ -890,20 +890,19 @@ def test_ac110_bad_decision(db: psycopg.Connection) -> None:
         "run": r,
         "step": "s1",
         "decision": str(uuid4()),
-        "reason": "receipt",
         "revision": 3,
         "value": "snap",
         "namespace": "cloud",
         "tenant": "project-1",
     }
-    for diff in ({"revision": 1}, {"reason": ""}, {"tenant": "other"}):
+    for diff in ({"revision": 1}, {"decision": None}, {"tenant": "other"}):
         with pytest.raises(psycopg.Error):
             call(db, "resolve", **(request | diff))
     assert call(db, "resolve", **request)
     with pytest.raises(psycopg.Error):
         call(db, "resolve", **(request | {"value": "other"}))
     assert db.execute(
-        "select count(*) from audit where run_id=%s",
+        "select count(*) from history where run_id=%s and data->>'event'='Resolved'",
         (r,),
     ).fetchone() == (1,)
     finish(db, claim(db, a), success="snap")
@@ -1110,6 +1109,42 @@ def test_ac102_completion_upgrade(db: psycopg.Connection) -> None:
             assert finish(journal, forged, success=1)["status"] == "STALE"
             other = job | {"session": str(uuid4())}
             assert finish(journal, other, success=1)["status"] == "STALE"
+
+
+def test_ac102_receipt_upgrade(db: psycopg.Connection) -> None:
+    """Keep live keys and recovery fingerprints across the V11 upgrade."""
+    with _old_journal(db, 11) as (journal, dsn):
+        journal.execute(
+            """insert into audit(decision,actor,reason,request_hashes,status,response)
+            values(gen_random_uuid(),'operator','private','{"retry":"abcd"}',202,
+                   '{"receipt_id":"accepted"}'),
+                  (gen_random_uuid(),'operator','expired',null,null,null)""",
+        )
+        journal.execute(
+            """insert into audit(decision,request)
+            values(gen_random_uuid(),'{"step":"s1","reason":"private"}')""",
+        )
+        subprocess.run(
+            ["queuecumber", "db", "migrate", "--schema-only"],
+            env={**os.environ, "QUEUECUMBER_LISTEN_DSN": dsn},
+            check=True,
+            timeout=10,
+        )
+        assert journal.execute(
+            """select request_hashes,status,response,
+                decision_hash=sha256(convert_to('{"step": "s1"}','UTF8'))
+            from command_receipts order by status""",
+        ).fetchall() == [
+            ({"retry": "abcd"}, 202, {"receipt_id": "accepted"}, None),
+            (None, None, None, True),
+        ]
+        assert not journal.execute(
+            """select column_name from information_schema.columns
+            where table_schema='queuecumber' and (
+              (table_name='command_receipts' and
+                column_name in ('actor','reason','request','outcome'))
+              or (table_name='retention' and column_name='audit_ttl'))""",
+        ).fetchall()
 
 
 def test_ac104_completion_writes(db: psycopg.Connection) -> None:

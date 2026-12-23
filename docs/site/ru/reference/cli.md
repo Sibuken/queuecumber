@@ -40,14 +40,14 @@ queuecumber run get "$RUN_ID" --cluster demo --namespace cloud \
 ```bash
 queuecumber deployment activate cloud --build-id b \
   --expected-generation 3 --cluster demo --namespace cloud \
-  --reason rollout --idempotency-key rollout-b-3 --token-stdin --json
+  --idempotency-key rollout-b-3 --token-stdin --json
 ```
 
 При успешном переключении новое поколение равно 4. При потере ответа повторите исходный запрос со API-ключом и тем же ключом идемпотентности. Если при новой операции поколение уже устарело, кто-то успел внести изменение. Прочитайте состояние развёртывания перед следующим решением.
 
 ## Команды управления
 
-Пример сеанса приведён в [диагностике заказа](../guides/cli.md). Для запросов к пространству имён укажите кластер и пространство. Для ресурсов арендатора добавьте его идентификатор. При изменениях укажите причину и ключ идемпотентности.
+Пример сеанса приведён в [диагностике заказа](../guides/cli.md). Для запросов к пространству имён укажите кластер и пространство. Для ресурсов арендатора добавьте его идентификатор. При изменениях укажите ключ идемпотентности.
 
 | Ресурс | Команды |
 | --- | --- |
@@ -57,4 +57,4 @@ queuecumber deployment activate cloud --build-id b \
 | Действия | `run start`, `run cancel`, `run signal`, `run review`, `run rerun` |
 | Расписания | `schedule list`, `schedule get`, `schedule apply`, `schedule pause`, `schedule resume` |
 | Инфраструктура | `worker list`, [worker drain](../deployment/shutdown.md), `deployment get`, `deployment activate`, [queue list](../guides/queues.md), `limit list` |
-| Диагностика | `review list`, `audit list`, `notification list` |
+| Диагностика | `review list`, `notification list` |

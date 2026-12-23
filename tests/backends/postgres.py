@@ -125,7 +125,6 @@ class Postgres:
             run=run,
             step="s1",
             decision=decision,
-            reason="provider receipt",
             revision=3,
             value="receipt",
             namespace="cloud",

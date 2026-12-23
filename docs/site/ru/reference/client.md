@@ -66,7 +66,7 @@ await client.start(
 | --- | --- |
 | `client.signal(run_id, value, *, signal_id)` | Возвращает порядковый номер записи. Для повторного [согласования](../guides/coordination.md) используйте тот же ID и значение того же типа. |
 | `client.cancel(run_id, *, timeout=None)` | Логический признак принятия [запроса](../guides/cancellation.md). Тайм-аут в секундах ограничивает вызов. При потере ответа уточните статус. |
-| `client.resume(run_id, *, step, revision, reason, decision)` | Логический результат повтора [остановленной компенсации](../guides/saga.md). Передайте актуальный шаг, ревизию и UUID решения. |
-| `client.rerun(run_id, *, idempotency_key, reason, failed_only=False)` | Объект нового запуска. При `failed_only=True` клиент также проверяет доступ к каждому сбойному дочернему запуску [совместимой группы](../guides/coordination.md). |
+| `client.resume(run_id, *, step, revision, decision)` | Логический результат повтора [остановленной компенсации](../guides/saga.md). Передайте актуальный шаг, ревизию и UUID решения. |
+| `client.rerun(run_id, *, idempotency_key, failed_only=False)` | Объект нового запуска. При `failed_only=True` клиент также проверяет доступ к каждому сбойному дочернему запуску [совместимой группы](../guides/coordination.md). |
 | `client.schedule(name, workflow, value, **options)` | Логический результат операции в хранилище. Выберите один [режим расписания](../guides/scheduling.md). Ошибочные настройки могут вызвать `ValueError`. |
 | `client.pause_schedule(name, paused=True)` | Логический результат операции в хранилище. Передайте `False`, чтобы возобновить будущие старты. |

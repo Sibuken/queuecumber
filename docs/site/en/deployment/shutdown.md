@@ -9,14 +9,14 @@ For planned maintenance, allow the worker to finish its accepted attempts. A wor
 
 ```bash
 queuecumber worker drain "$SESSION_ID" --expected-generation "$GENERATION" \
-  --cluster demo --namespace cloud --token-stdin --reason maintenance \
+  --cluster demo --namespace cloud --token-stdin \
   --idempotency-key "drain-$SESSION_ID" --json
 ```
 
 3. Look for `DRAINING` in the logs. The worker stops accepting attempts, drops readiness and continues renewing active leases. Executor lifespan hooks release resources on normal exit.
 4. Wait for `DRAINED` in the logs or `queuecumber.worker_sessions.mode` before removing the instance. A [build switch](../guides/deploy.md) initiates this automatically for old sessions.
 
-In **Infrastructure → Workers**, match the **worker session id** to the session you asked to drain. Here the first worker can accept work. The second shows `DRAINING`, **ready** is `false` and **draining** is `1`. Wait for that last attempt to finish and confirm `DRAINED` before stopping the worker.
+In **Infrastructure → Workers**, match the **worker session id** to the session you asked to drain. Here the first worker can accept work. The second shows `DRAINING`, **ready** is `false` and **draining** is `1`. Wait for that last attempt to finish and confirm `DRAINED` before stopping the worker. Open **Drained** to find completed sessions. **Current** includes both serving and draining sessions.
 
 ![Two workers on the same queue, one serving and one draining a single attempt](../../assets/panel/workers.png)
 

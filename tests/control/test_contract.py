@@ -20,7 +20,6 @@ from tests.control.contract import api, operations
         "getResult",
         "rerun",
         "listReviews",
-        "listAudit",
         "listWorkers",
         "getDeployment",
         "listQueues",

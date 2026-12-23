@@ -30,7 +30,7 @@ async def batch(ctx: WorkflowContext, orders: list[str]) -> int:
 
 Each order gets its own run and history. The window allows up to four concurrent branches in this batch. Results follow input order even if the last order finishes first.
 
-The parent returns a count. It can succeed even if a child fails. In **Runs → Requests**, enable **Failed** and expand `orders.batch.v1`. Here three orders succeeded and one failed. The filter shows just the failed order under the parent.
+The parent returns a count. It can succeed even if a child fails. In **Runs → Requests**, enable **With errors** and expand `orders.batch.v1`. Here three orders succeeded and one failed. The filter shows just the failed order under the parent. You can also open the parent and select **View failed children** to inspect failures before retrying.
 
 ![Successful batch with three successes and one failure, expanded to show the failed orders.pack.v1 run](../../assets/panel/failed-child.png)
 

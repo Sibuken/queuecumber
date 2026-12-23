@@ -46,12 +46,16 @@ console.table(page.items.map(({run_id, state}) => ({run_id, state})));
 
 Успешный ответ содержит `items`, `as_of` и иногда `next_cursor`. Передайте этот токен в `cursor` со старыми фильтрами для следующей страницы. Параметр `limit` по умолчанию равен 50, допустимы значения от 1 до 200. Режим `view=roots` показывает корневые запуски. Для группы используйте `view=children&parent_run_id=…`, для всех запусков — `view=flat`. Запрос `GET /api/v1/session` возвращает текущую сессию, CSRF-токен и области доступа. Подписанный курсор действует десять минут и привязан к ключу, маршруту и фильтрам.
 
+## Найдите workflow в каталоге
+
+Запрос `GET /api/v1/clusters/demo/workflows?namespace=cloud&tenant_id=shop&search=ship` находит доступные workflow, например `warehouse.shipment.v1`. Сервер ищет подстроку без учёта регистра до разбивки на страницы. Уберите `search`, чтобы получить весь доступный каталог. Перед [ручным запуском](../guides/start.md) проверьте поле `manual_start`.
+
 ## Запросите отмену
 
 Функции нужны права `runs.read` и `runs.cancel`. Учётная запись с правом чтения не сможет выполнить команду. Получите явное подтверждение и создайте ключ для каждого действия оператора, например через `crypto.randomUUID()`. При повторах сохраняйте ключ и запрос без изменений.
 
 ```javascript
-async function requestCancel(runId, reason, key) {
+async function requestCancel(runId, key) {
     return api(runs + "/" + encodeURIComponent(runId) + "/cancel?" + scope, {
         method: "POST",
         headers: {
@@ -59,7 +63,7 @@ async function requestCancel(runId, reason, key) {
             "X-CSRF-Token": session.csrf,
             "Idempotency-Key": key
         },
-        body: JSON.stringify({reason})
+        body: JSON.stringify({})
     });
 }
 ```

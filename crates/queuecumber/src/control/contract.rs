@@ -190,13 +190,7 @@ impl Route {
             BAD,
         )?;
         let data: Value = serde_json::from_str(raw).map_err(|_| failure(400, "INVALID_FORMAT"))?;
-        require(
-            schema.is_valid(&data)
-                && data
-                    .get("reason")
-                    .is_none_or(|s| s.as_str().is_some_and(|s| !s.trim().is_empty())),
-            INVALID,
-        )?;
+        require(schema.is_valid(&data), INVALID)?;
         Ok(data)
     }
 }
@@ -207,7 +201,7 @@ mod tests {
     #[test]
     fn rejects_unknown_duplicate_and_malformed_fields() {
         let routes = routes().unwrap();
-        assert_eq!(routes.len(), 33);
+        assert_eq!(routes.len(), 32);
         for bad in [
             "&limit=201",
             "&limit=0",

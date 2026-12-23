@@ -11,6 +11,8 @@ export interface paths {
                 tenant_id: components["parameters"]["Tenant"];
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Case-insensitive substring of the workflow name */
+                search?: string;
             };
             header?: never;
             path: {
@@ -397,22 +399,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/clusters/{cluster_id}/audit": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["listAudit"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/clusters/{cluster_id}/workers": {
         parameters: {
             query?: never;
@@ -636,7 +622,6 @@ export interface components {
         /** Format: date-time */
         Timestamp: string;
         Counter: number;
-        Reason: string;
         /** @enum {string} */
         RunState: "QUEUED" | "RUNNING" | "WAITING" | "CANCELLING" | "NEEDS_REVIEW" | "NON_DETERMINISTIC" | "SUCCEEDED" | "FAILED" | "CANCELLED" | "TIMED_OUT";
         Run: {
@@ -762,15 +747,7 @@ export interface components {
         /** @description Required for cookie-authenticated writes */
         Csrf: string;
     };
-    requestBodies: {
-        Reason: {
-            content: {
-                "application/json": {
-                    reason: components["schemas"]["Reason"];
-                };
-            };
-        };
-    };
+    requestBodies: never;
     headers: never;
     pathItems: never;
 }
@@ -783,6 +760,8 @@ export interface operations {
                 tenant_id: components["parameters"]["Tenant"];
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Case-insensitive substring of the workflow name */
+                search?: string;
             };
             header?: never;
             path: {
@@ -880,8 +859,7 @@ export interface operations {
                  *       "version": "1",
                  *       "input": {
                  *         "volume_id": "vol-17"
-                 *       },
-                 *       "reason": "Recovery check"
+                 *       }
                  *     }
                  */
                 "application/json": {
@@ -889,7 +867,6 @@ export interface operations {
                     version: components["schemas"]["Name"];
                     /** @description JSON-value matching the registered schema */
                     input: unknown;
-                    reason: components["schemas"]["Reason"];
                 };
             };
         };
@@ -1072,7 +1049,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: components["requestBodies"]["Reason"];
+        requestBody: {
+            content: {
+                /** @example {} */
+                "application/json": Record<string, never>;
+            };
+        };
         responses: {
             202: components["responses"]["Accepted"];
             default: components["responses"]["Error"];
@@ -1102,7 +1084,6 @@ export interface operations {
                     signal_type: components["schemas"]["Name"];
                     /** @description Value matching the declared signal schema */
                     payload: unknown;
-                    reason: components["schemas"]["Reason"];
                 };
             };
         };
@@ -1142,7 +1123,6 @@ export interface operations {
                     /** @description Typed result of a successful step */
                     result?: unknown;
                     error_code?: components["schemas"]["Name"];
-                    reason: components["schemas"]["Reason"];
                 } & ({
                     /** @constant */
                     decision?: "confirm_success";
@@ -1178,7 +1158,6 @@ export interface operations {
             content: {
                 "application/json": {
                     expected_generation: components["schemas"]["Counter"];
-                    reason: components["schemas"]["Reason"];
                 };
             };
         };
@@ -1208,7 +1187,6 @@ export interface operations {
                 "application/json": {
                     build_id: components["schemas"]["Name"];
                     expected_generation: components["schemas"]["Counter"];
-                    reason: components["schemas"]["Reason"];
                 };
             };
         };
@@ -1529,12 +1507,10 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "reason": "repeat",
                  *       "failed_only": true
                  *     }
                  */
                 "application/json": {
-                    reason: components["schemas"]["Reason"];
                     failed_only: boolean;
                 };
             };
@@ -1601,58 +1577,6 @@ export interface operations {
                             step_id: components["schemas"]["Name"];
                             attempt_id: components["schemas"]["Uuid"];
                             effect_id: components["schemas"]["Name"];
-                        }[];
-                    };
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    listAudit: {
-        parameters: {
-            query: {
-                namespace: components["parameters"]["Namespace"];
-                /** @description Without a tenant only namespace infrastructure audit is available */
-                tenant_id?: components["schemas"]["Name"];
-            };
-            header?: never;
-            path: {
-                cluster_id: components["parameters"]["Cluster"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description listAudit */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    /**
-                     * @example {
-                     *       "items": [
-                     *         {
-                     *           "command_id": "11111111-1111-4111-8111-111111111111",
-                     *           "subject": "operator",
-                     *           "action": "cancelRun",
-                     *           "target": "11111111-1111-4111-8111-111111111111",
-                     *           "at": "2026-01-01T00:00:00Z",
-                     *           "outcome": "accepted",
-                     *           "reason": "cancel"
-                     *         }
-                     *       ]
-                     *     }
-                     */
-                    "application/json": {
-                        items: {
-                            command_id: components["schemas"]["Uuid"];
-                            subject: components["schemas"]["Name"];
-                            action: components["schemas"]["Name"];
-                            target: components["schemas"]["Name"];
-                            at: components["schemas"]["Timestamp"];
-                            outcome: components["schemas"]["Name"];
-                            reason: components["schemas"]["Reason"];
                         }[];
                     };
                 };
@@ -1949,7 +1873,6 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "reason": "maintenance",
                  *       "expected_version": 0,
                  *       "id": "daily",
                  *       "workflow": "cloud.prepare_snapshot.v1",
@@ -1965,7 +1888,6 @@ export interface operations {
                  *     }
                  */
                 "application/json": {
-                    reason: components["schemas"]["Reason"];
                     expected_version: components["schemas"]["Counter"];
                     id: components["schemas"]["Segment"];
                     workflow: components["schemas"]["Name"];
@@ -2066,12 +1988,10 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "reason": "maintenance",
                  *       "expected_version": 1
                  *     }
                  */
                 "application/json": {
-                    reason: components["schemas"]["Reason"];
                     expected_version: components["schemas"]["Counter"];
                 };
             };
@@ -2117,12 +2037,10 @@ export interface operations {
             content: {
                 /**
                  * @example {
-                 *       "reason": "maintenance",
                  *       "expected_version": 1
                  *     }
                  */
                 "application/json": {
-                    reason: components["schemas"]["Reason"];
                     expected_version: components["schemas"]["Counter"];
                 };
             };

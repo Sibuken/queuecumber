@@ -45,7 +45,7 @@ pub async fn start(
     });
     let args = json!({
         "dsn_env":target.dsn_env,"actor":r.user,"binding":binding,"key":key,
-        "fields":fields,"reason":r.data["reason"],"fingerprint":fingerprint,
+        "fields":fields,"fingerprint":fingerprint,
         "created":{"status":201,"response":{"outcome":"created","history_available":true}},
         "joined":{"status":200,"response":{"outcome":"joined","history_available":true}}
     });

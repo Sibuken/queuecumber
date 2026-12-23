@@ -9,14 +9,14 @@
 
 ```bash
 queuecumber worker drain "$SESSION_ID" --expected-generation "$GENERATION" \
-  --cluster demo --namespace cloud --token-stdin --reason maintenance \
+  --cluster demo --namespace cloud --token-stdin \
   --idempotency-key "drain-$SESSION_ID" --json
 ```
 
 3. Найдите `DRAINING` в журналах. Воркер прекращает принимать попытки, снимает готовность и продолжает продлевать аренды текущих попыток. При штатном выходе исполнители освобождают ресурсы через lifespan.
 4. Дождитесь `DRAINED` в журналах или в `queuecumber.worker_sessions.mode` и только потом удаляйте экземпляр. При [переключении сборки](../guides/deploy.md) старые сессии переходят в этот режим автоматически.
 
-Откройте **Infrastructure → Workers** и найдите нужную сессию по **worker session id**. Первый воркер готов принимать работу. У второго статус `DRAINING`, поле **ready** равно `false`, а **draining** равно `1`. Дождитесь завершения последней попытки и проверьте статус `DRAINED` перед остановкой воркера.
+Откройте **Infrastructure → Workers** и найдите нужную сессию по **worker session id**. Первый воркер готов принимать работу. У второго статус `DRAINING`, поле **ready** равно `false`, а **draining** равно `1`. Дождитесь завершения последней попытки и проверьте статус `DRAINED` перед остановкой воркера. Завершённые сессии находятся на вкладке **Drained**. На вкладке **Current** остаются сессии со статусами `SERVING` и `DRAINING`.
 
 ![Два воркера одной очереди. Первый принимает работу, второй завершает одну попытку](../../assets/panel/workers.png)
 

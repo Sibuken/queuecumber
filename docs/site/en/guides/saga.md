@@ -70,7 +70,6 @@ async def resume_refund(client, run_id, step, revision, decision_id):
         run_id,
         step=step,
         revision=revision,
-        reason="Refund provider confirmed no transfer",
         decision=decision_id,
     )
 ```

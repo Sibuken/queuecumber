@@ -1,6 +1,6 @@
 # Python SDK
 
-Import public names from `queuecumber`. Queuecumber 0.5.0 supports Python 3.14 and 3.15. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
+Import public names from `queuecumber`. Queuecumber 0.6.0 supports Python 3.14 and 3.15. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
 
 [Client](client.md) · [Handlers and contexts](handlers.md) · [HTTP API](http.md)
 
@@ -39,7 +39,7 @@ Supply exactly one [client backend](../backend/client.md) through `engine` or `b
 | `handle.result(timeout=30)` | Typed result on success. A terminal failure raises `WorkflowFailed` |
 | `client.signal(run_id, value, signal_id=key)` | Sequence number of the recorded signal |
 | `client.cancel(run_id)` | Whether cancellation was accepted |
-| `client.rerun(run_id, idempotency_key=key, reason=reason)` | Handle for a new run |
+| `client.rerun(run_id, idempotency_key=key)` | Handle for a new run |
 
 ## Which clock is running?
 

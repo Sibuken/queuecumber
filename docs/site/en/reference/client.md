@@ -66,7 +66,7 @@ Returns a typed `RunHandle`. The workflow must belong to this app. The request m
 | --- | --- |
 | `client.signal(run_id, value, *, signal_id)` | Returns the recorded sequence number. Use the same ID and typed value for a repeated [approval](../guides/coordination.md). |
 | `client.cancel(run_id, *, timeout=None)` | Boolean acceptance of the [request](../guides/cancellation.md). A timeout in seconds bounds the call. Recheck status if the reply is lost. |
-| `client.resume(run_id, *, step, revision, reason, decision)` | Boolean result for retrying a [stopped compensation](../guides/saga.md). Use the observed step, revision and a decision UUID. |
-| `client.rerun(run_id, *, idempotency_key, reason, failed_only=False)` | Handle for a new run. With `failed_only=True` the client also checks rights for each failed child of a [compatible batch](../guides/coordination.md). |
+| `client.resume(run_id, *, step, revision, decision)` | Boolean result for retrying a [stopped compensation](../guides/saga.md). Use the observed step, revision and a decision UUID. |
+| `client.rerun(run_id, *, idempotency_key, failed_only=False)` | Handle for a new run. With `failed_only=True` the client also checks rights for each failed child of a [compatible batch](../guides/coordination.md). |
 | `client.schedule(name, workflow, value, **options)` | Boolean backend result. Choose one [schedule mode](../guides/scheduling.md). Invalid options can raise `ValueError`. |
 | `client.pause_schedule(name, paused=True)` | Boolean backend result. Pass `False` to resume future starts. |

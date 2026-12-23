@@ -23,4 +23,4 @@ queuecumber run history "$RUN_ID" --cluster demo --namespace cloud --tenant shop
 - Activity already started? Compare the recorded history with `run graph`. With log permission and an attempt ID, use `run logs` from the [CLI reference](../reference/cli.md).
 - Operation in review? [Look for the external receipt](recovery.md). A missing log line does not establish that the call failed.
 
-For a [drain](../deployment/shutdown.md) or [deployment change](deploy.md), use a separate authorized account. Record the observed generation, a reason and a unique operation key. If a response is lost, retry the same request with the same key.
+For a [drain](../deployment/shutdown.md) or [deployment change](deploy.md), use a separate authorized account. Record the observed generation and a unique operation key. If a response is lost, retry the same request with the same key.

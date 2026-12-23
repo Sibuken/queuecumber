@@ -68,6 +68,16 @@ def browser() -> None:
                 "workflows": ["cloud.prepare_snapshot.v1"],
             },
         )
+    os.environ["QC_READER"] = secrets.token_urlsafe(32)
+    keys.append(
+        {
+            "name": "reader",
+            "key": os.environ["QC_READER"],
+            "role": "read",
+            "scopes": [{"cluster": "demo", "namespace": "cloud", "tenant": "shop"}],
+            "workflows": [],
+        },
+    )
     os.environ["QUEUECUMBER_API_KEYS"] = json.dumps(keys)
     dc("exec", "-T", "test", "python", "tests/observability/browser.py", "seed")
     permissions = sorted(

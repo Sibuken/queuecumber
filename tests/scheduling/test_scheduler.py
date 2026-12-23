@@ -345,7 +345,6 @@ async def test_ac402_quota(db: psycopg.Connection) -> None:
         tenant="t",
         step="s1",
         value="disk",
-        reason="confirmed",
         revision=one(db, "select revision from runs where run_id=%s", z),
         decision=str(uuid4()),
     )
@@ -996,7 +995,6 @@ def test_ac402_compensation(db: psycopg.Connection) -> None:
         tenant="t",
         step="s1",
         value="deleted",
-        reason="verified",
         revision=one(db, "select revision from runs where run_id=%s", r),
         decision=str(uuid4()),
     )

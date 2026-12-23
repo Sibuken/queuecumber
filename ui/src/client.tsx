@@ -16,6 +16,8 @@ export type Intent = {
   body: Record<string, unknown>;
   effect: string;
   infra?: boolean;
+  onSuccess?: () => void;
+  onReject?: (message: string) => void;
 };
 export type Nav = {
   scope: Scope;

@@ -291,7 +291,6 @@ class Client(Submission):
         *,
         step: str,
         revision: int,
-        reason: str,
         decision: str,
     ) -> bool:
         """Retry a stopped compensation at the observed revision."""
@@ -300,7 +299,6 @@ class Client(Submission):
             run_id,
             step=step,
             revision=revision,
-            reason=reason,
             decision=decision,
         )
 
@@ -309,7 +307,6 @@ class Client(Submission):
         run_id: str,
         *,
         idempotency_key: str,
-        reason: str,
         failed_only: bool = False,
     ) -> RunHandle[Any]:
         """Start a new run for the original request or its failed children."""
@@ -321,7 +318,6 @@ class Client(Submission):
             "rerun",
             run_id,
             key=idempotency_key,
-            reason=reason,
             failed_only=failed_only,
         )
         return await self.get_run(target)

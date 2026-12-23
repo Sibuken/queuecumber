@@ -40,14 +40,14 @@ The next example changes a deployment. Use it only after [preparing the switch](
 ```bash
 queuecumber deployment activate cloud --build-id b \
   --expected-generation 3 --cluster demo --namespace cloud \
-  --reason rollout --idempotency-key rollout-b-3 --token-stdin --json
+  --idempotency-key rollout-b-3 --token-stdin --json
 ```
 
 The accepted generation is 4. If the response is lost, repeat the original request with an API key and the same idempotency key. A stale generation on a new operation means another change occurred. Read the deployment again before deciding how to proceed.
 
 ## Management commands
 
-[Investigate an order](../guides/cli.md) for a complete session. Supply the cluster and namespace for each scoped request. Add a tenant for tenant resources. Changes require a reason and an idempotency key.
+[Investigate an order](../guides/cli.md) for a complete session. Supply the cluster and namespace for each scoped request. Add a tenant for tenant resources. Changes require an idempotency key.
 
 | Resource | Commands |
 | --- | --- |
@@ -57,4 +57,4 @@ The accepted generation is 4. If the response is lost, repeat the original reque
 | Run actions | `run start`, `run cancel`, `run signal`, `run review`, `run rerun` |
 | Schedules | `schedule list`, `schedule get`, `schedule apply`, `schedule pause`, `schedule resume` |
 | Infrastructure | `worker list`, [worker drain](../deployment/shutdown.md), `deployment get`, `deployment activate`, [queue list](../guides/queues.md), `limit list` |
-| Investigation | `review list`, `audit list`, `notification list` |
+| Investigation | `review list`, `notification list` |
