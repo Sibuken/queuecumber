@@ -56,11 +56,13 @@ Pass exactly one of `at`, `interval` and `cron`. Supply a timezone-aware instant
 
 ## Create the hourly rule in the panel
 
-If you already created `shop.audit` with the client, skip this step. Otherwise, open **Schedules → Create schedule → New definition**. Choose **Interval, ms** and enter `3600000` in **Period**. This gives you the same one-hour interval as `interval=3600` in Python. Keep the quotes around `"BOX-18"` in **Input JSON**.
+If you already created `shop.audit` with the client, skip this step. Otherwise, open **Schedules → Create schedule**. Enter `shop.audit` as the ID and select `stock.check.v1`. Set **Frequency** to **Interval** and enter `3600000` milliseconds, equivalent to `interval=3600` in Python. Enter `BOX-18` in **Form** or `"BOX-18"` in **JSON**.
 
 ![Hourly shop.audit schedule for stock.check.v1 with CATCH_UP, a limit of two and PARALLEL overlap](../../assets/panel/schedule.png)
 
-With **CATCH_UP** and **Limit** set to `2`, the scheduler keeps the two most recent missed runs. **PARALLEL** allows them to overlap. Check the tenant and workflow before selecting **Apply**.
+Select **CATCH_UP** with a **Catch-up limit** of `2` to keep the last two missed runs. **PARALLEL** allows them to overlap. Check the next five times in the selected time zone. Interval estimates shift when you save. For a one-time run, enter a timestamp with an offset such as `YYYY-MM-DDT12:00:00Z`.
+
+Select **Review schedule**, check the tenant and workflow, then choose **Confirm** to save. When editing an API schedule, re-enter and explicitly replace the input. The panel never loads the previously saved input.
 
 ## Inspect and pause
 

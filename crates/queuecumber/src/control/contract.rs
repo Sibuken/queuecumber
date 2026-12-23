@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn rejects_unknown_duplicate_and_malformed_fields() {
         let routes = routes().unwrap();
-        assert_eq!(routes.len(), 32);
+        assert_eq!(routes.len(), 35);
         for bad in [
             "&limit=201",
             "&limit=0",

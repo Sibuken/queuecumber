@@ -651,6 +651,14 @@ def test_ac501_objects_and_ac502_pages() -> None:
         reader.request(root + "/" + action + SCOPE, status=403)
     assert c.request(root + "/input" + SCOPE)["value"] == {"volume_id": "vol-17"}
     assert c.request(root + "/result" + SCOPE)["value"] == {"token": "***"}
+    graph = root + "/graph" + SCOPE + "&attempt_id="
+    assert reader.request(graph + attempt)["nodes"][0]["step_id"] == "1"
+    assert reader.request(graph + str(uuid4()))["nodes"] == []
+    reader.request(graph + "invalid", status=400)
+    reader.request(
+        BASE + "/runs/" + foreign + "/graph" + SCOPE + "&attempt_id=" + attempt,
+        status=404,
+    )
     assert reader.request(root + "/graph" + SCOPE)["nodes"][0]["predecessors"] == [
         "prepare",
     ]
@@ -728,6 +736,31 @@ def test_ac502_signal_rerun() -> None:
         c.request(rerun, payload, 409)
 
 
+def test_ac502_attention_scope() -> None:
+    path = BASE + "/attention" + SCOPE
+    counts = Http("reader").request(path)
+    assert set(counts) == {"errors", "review", "divergence"}
+    counts = Http("operator").request(path)
+    assert {"effects", "delivery", "unavailable", "drains"} <= counts.keys()
+    assert all(0 <= n <= 100 for n in counts.values())
+
+
+def test_ac503_preview_schedule() -> None:
+    c = Http("operator")
+    path = BASE + "/schedule-preview" + SCOPE + "&zone=UTC"
+    c.request(path, status=400)
+    Http("reader").request(path + "&interval_ms=60000", status=403)
+    c.request(path + "&interval_ms=60000&cron=invalid", status=400)
+    c.request(path + "&interval_ms=0", status=400)
+    c.request(path + "&cron=no", status=422)
+    c.request(path.replace("UTC", "Missing") + "&interval_ms=500", status=422)
+    assert len(c.request(path + "&interval_ms=60000")["times"]) == 5
+    assert len(c.request(path + "&at=2099-01-01T10:00:00Z")["times"]) == 1
+    cron = c.request(path + "&cron=0+10+*+*+*")["times"]
+    assert len(cron) == len(set(cron)) == 5
+    assert all("10:00:00" in t for t in cron)
+
+
 def test_ac503_schedule() -> None:
     c = Http("operator")
     path = BASE + "/schedules"
@@ -799,7 +832,7 @@ def test_ac502_queue_timing() -> None:
 def test_ac502_infrastructure() -> None:
     c = Http("operator")
     q = "?namespace=cloud"
-    for url in ("/workers", "/deployments/cloud", "/queues", "/limits"):
+    for url in ("/workers", "/deployments/cloud", "/queues", "/limits", "/capacity"):
         Http("reader").request(BASE + url + q, status=404)
         c.request(BASE + url + q)
     session = str(uuid4())
@@ -815,6 +848,8 @@ def test_ac502_infrastructure() -> None:
                 """,
             (session,),
         )
+        pools = c.request(BASE + "/capacity" + q)["items"]
+        assert any(p["pool"] == "workflow" and p["free"] >= 1 for p in pools)
         b = {"expected_generation": 1, "build_id": "test"}
         path = BASE + "/deployments/cloud/activate" + q
         assert c.request(path, b)["generation"] == 2
@@ -998,6 +1033,8 @@ def test_ac502_all_denied() -> None:
             path += "?namespace=cloud"
         if "tenant_id" in names:
             path += "&tenant_id=t"
+        if "zone" in names:
+            path += "&zone=UTC&interval_ms=60000"
         if "clusters" in names:
             path += "&clusters=east"
         Http().request(

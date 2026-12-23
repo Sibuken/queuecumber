@@ -62,7 +62,25 @@ impl Api {
                 namespace: namespace.into(),
                 tenant: tenant.into(),
             };
-            let grant = self.trust.grant(&user, &scope, &target.permissions)?;
+            let mut grant = self.trust.grant(&user, &scope, &target.permissions)?;
+            if name == "getCapacity" {
+                require(grant.rights.contains("queues.read"), DENIED)?;
+            }
+            if name == "getAttention" {
+                let infra = Scope {
+                    tenant: String::new(),
+                    ..scope.clone()
+                };
+                if namespace != "cloud"
+                    || self
+                        .trust
+                        .grant(&user, &infra, &target.permissions)
+                        .is_err()
+                {
+                    grant.rights.remove("workers.read");
+                    grant.rights.remove("queues.read");
+                }
+            }
             require(
                 grant.rights.contains(&route.permission)
                     && ((path.get("run_id").is_none() && name != "listReviews")

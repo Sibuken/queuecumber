@@ -479,6 +479,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clusters/{cluster_id}/attention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts for visible attention pages capped at 100 per page */
+        get: operations["getAttention"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clusters/{cluster_id}/capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Current queue and pool capacity, requiring both workers.read and queues.read */
+        get: operations["getCapacity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clusters/{cluster_id}/schedule-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview nominal fire times without modifying the scheduler */
+        get: operations["previewSchedule"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clusters/{cluster_id}/schedules": {
         parameters: {
             query?: never;
@@ -644,6 +695,13 @@ export interface components {
             closed_at?: components["schemas"]["Timestamp"];
             next_wake_at?: components["schemas"]["Timestamp"];
             wait_reason?: string;
+            /** @description Latest unresolved attempt error on the run detail page */
+            last_failure?: {
+                step_id: string;
+                attempt_id: components["schemas"]["Uuid"];
+                error_code: string;
+                retry_at?: components["schemas"]["Timestamp"];
+            };
             has_errors: boolean;
             /** @description Mutually exclusive group item counts. Zero values may be omitted */
             summary: {
@@ -957,6 +1015,8 @@ export interface operations {
                 limit?: components["parameters"]["Limit"];
                 since?: components["schemas"]["Timestamp"];
                 until?: components["schemas"]["Timestamp"];
+                /** @description Return the step for one recorded attempt in this run */
+                attempt_id?: components["schemas"]["Uuid"];
             };
             header?: never;
             path: {
@@ -1806,6 +1866,107 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getAttention: {
+        parameters: {
+            query: {
+                namespace: components["parameters"]["Namespace"];
+                tenant_id: components["parameters"]["Tenant"];
+            };
+            header?: never;
+            path: {
+                cluster_id: components["parameters"]["Cluster"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Hidden counters are omitted. A count of 100 means at least 100. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        errors: components["schemas"]["Counter"];
+                        review: components["schemas"]["Counter"];
+                        divergence: components["schemas"]["Counter"];
+                        effects?: components["schemas"]["Counter"];
+                        delivery?: components["schemas"]["Counter"];
+                        unavailable?: components["schemas"]["Counter"];
+                        drains?: components["schemas"]["Counter"];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getCapacity: {
+        parameters: {
+            query: {
+                namespace: components["parameters"]["Namespace"];
+            };
+            header?: never;
+            path: {
+                cluster_id: components["parameters"]["Cluster"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live worker capacity and queued commands by pool */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        as_of: components["schemas"]["Timestamp"];
+                        items: {
+                            queue: components["schemas"]["Name"];
+                            pool: components["schemas"]["Name"];
+                            busy: components["schemas"]["Counter"];
+                            free: components["schemas"]["Counter"];
+                            pending: components["schemas"]["Counter"];
+                            age_seconds: components["schemas"]["Counter"];
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    previewSchedule: {
+        parameters: {
+            query: {
+                namespace: components["parameters"]["Namespace"];
+                tenant_id: components["parameters"]["Tenant"];
+                zone: components["schemas"]["Name"];
+                cron?: components["schemas"]["Name"];
+                interval_ms?: number;
+                at?: components["schemas"]["Timestamp"];
+            };
+            header?: never;
+            path: {
+                cluster_id: components["parameters"]["Cluster"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Five nominal occurrences or a single one-off timestamp */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        times: components["schemas"]["Timestamp"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     listSchedules: {
         parameters: {
             query: {
@@ -1845,6 +2006,15 @@ export interface operations {
                             owner: components["schemas"]["Name"];
                             version: components["schemas"]["Counter"];
                             paused: boolean;
+                            workflow?: string;
+                            zone?: string;
+                            interval_ms?: number;
+                            cron?: string;
+                            at?: components["schemas"]["Timestamp"];
+                            misfire?: string;
+                            overlap?: string;
+                            catch_up?: number;
+                            next_at?: components["schemas"]["Timestamp"];
                             skipped: components["schemas"]["Counter"];
                         }[];
                     };
@@ -1960,6 +2130,15 @@ export interface operations {
                         owner: components["schemas"]["Name"];
                         version: components["schemas"]["Counter"];
                         paused: boolean;
+                        workflow?: string;
+                        zone?: string;
+                        interval_ms?: number;
+                        cron?: string;
+                        at?: components["schemas"]["Timestamp"];
+                        misfire?: string;
+                        overlap?: string;
+                        catch_up?: number;
+                        next_at?: components["schemas"]["Timestamp"];
                         skipped: components["schemas"]["Counter"];
                     };
                 };

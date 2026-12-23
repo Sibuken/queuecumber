@@ -73,18 +73,20 @@ docker compose -f examples/labels.compose.yaml down -v
 
 ## Install Queuecumber
 
-The 0.6.0 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
+The 0.6.1 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
 
 ```sh
 uv venv --python 3.14
 . .venv/bin/activate
-uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.6.0'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.6.1'
 queuecumber --version
 ```
 
 For [one local workflow](docs/site/en/tutorial/quickstart.md), omit `[postgres]`. For a restricted network, [prepare the wheels on a connected host](docs/site/en/deployment/host.md) and install them offline. Keep the environment active so the worker can launch the same Python interpreter.
 
-**Upgrading to 0.6.0 Beta?** Export any operator audit history you need before migrating. Revision 12 removes those records and keeps technical receipts for retries. Follow the [upgrade procedure](docs/site/en/deployment/upgrade.md) before switching workers and clients.
+**Upgrading from 0.5.0 or earlier?** Export any operator audit history you need before migrating. Revision 12 removes those records and keeps technical receipts for retries. Follow the [upgrade procedure](docs/site/en/deployment/upgrade.md) before switching workers and clients.
+
+The [0.6.1 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.6.1) includes a ready-to-serve [management panel](docs/site/en/deployment/access.md). Upgrade the gateway and panel together. The journal schema is unchanged from 0.6.0.
 
 ## Build a workflow for your application
 

@@ -19,6 +19,7 @@ test("AC-606 Attention loads one page and returns to it from run details", async
   const title = (name: string) =>
     page.getByRole("heading", { level: 1, name, exact: true });
   await expect(title("Run errors")).toBeVisible();
+  await expect(button("Run errors")).toHaveAccessibleDescription("1");
   const batch = page.getByRole("row").filter({ hasText: "batch" }).first();
   await expect(batch).toContainText("3 failed");
   expect(
@@ -52,7 +53,7 @@ test("AC-606 Attention loads one page and returns to it from run details", async
   ).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   const select = page.getByRole("combobox", { name: "Attention page" });
-  await select.selectOption({ label: "Run errors" });
+  await select.selectOption({ value: "Run errors" });
   await expect(batch).toBeVisible();
   await page.screenshot({
     path: out + "-mobile-attention.png",

@@ -23,6 +23,7 @@ test("AC-606 Infrastructure separates namespace pages and keeps the selected pag
   await expect(menu.getByRole("button")).toHaveText([
     "Active build",
     "Workers",
+    "Capacity",
     "Queues",
     "Limits",
     "Log storage",
@@ -54,6 +55,13 @@ test("AC-606 Infrastructure separates namespace pages and keeps the selected pag
   await expect(button("Activate")).toHaveCount(0);
   await current.click();
   await expect(button("Drain").first()).toBeVisible();
+  await button("Capacity").click();
+  await expect(
+    page.getByRole("progressbar", { name: "Busy slots" }).first(),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("img", { name: /Pending commands/ }).first(),
+  ).toBeVisible();
   await button("Queues").click();
   await expect(
     page.getByRole("table", { name: "Queue diagnostics" }),

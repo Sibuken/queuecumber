@@ -1,4 +1,14 @@
-import { useEffect, useState, lazy, Suspense } from "react";
+import { useDashboard, CapacityView } from "./Dashboard";
+import {
+  useLocation,
+  changeLocation,
+  validId,
+  runFilters,
+  shareLink,
+  pinView,
+  localTime,
+} from "./navigation";
+import { useEffect, useState, useRef, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { MantineProvider, UnstyledButton } from "@mantine/core";
 import { useLocalStorage, useMediaQuery } from "@mantine/hooks";
@@ -18,6 +28,7 @@ import {
 import { date, duration, reconcile } from "./time";
 import { Catalog } from "./Catalog";
 import {
+  counter,
   SectionMenu,
   sections,
   EmptyAttention,
@@ -25,7 +36,8 @@ import {
   type SectionPage,
   type RunIssue,
 } from "./Sections";
-import { List, Schedules, useCommands, RunControls } from "./actions";
+import { Schedules } from "./Schedules";
+import { List, useCommands, RunControls } from "./actions";
 import s from "./style.module.css";
 const Timeline = lazy(() => import("./Timeline"));
 const sessionPath = "/api/v1/session";
@@ -154,8 +166,23 @@ function Shell({
   const scopes = (user.scopes || []).filter(
     (v) => v.tenant && v.permissions.includes("runs.read"),
   );
-  const [index, select] = useState(0);
-  const scope = scopes[index] || scopes[0];
+  const route = useLocation();
+  const index = route.has("cluster")
+    ? scopes.findIndex(
+        (v) =>
+          v.cluster === route.get("cluster") &&
+          v.namespace === route.get("namespace") &&
+          v.tenant === route.get("tenant"),
+      )
+    : 0;
+  const scope = scopes[index];
+  useEffect(() => {
+    const saved = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    return () => {
+      history.scrollRestoration = saved;
+    };
+  }, []);
   const logout = async () => {
     try {
       await request(sessionPath, {
@@ -163,13 +190,26 @@ function Shell({
         headers: { "X-CSRF-Token": user.csrf },
       });
     } finally {
+      history.replaceState(null, "", location.pathname);
       update(null);
     }
   };
   if (!scope)
     return (
       <section>
-        No available projects <button onClick={logout}>Sign out</button>
+        {scopes.length ? (
+          <>
+            <p>Project unavailable for this API key</p>
+            <button
+              onClick={() => changeLocation(scopes[0], { page: "Runs" }, true)}
+            >
+              Open my project
+            </button>
+          </>
+        ) : (
+          "No available projects"
+        )}{" "}
+        <button onClick={logout}>Sign out</button>
       </section>
     );
   return (
@@ -181,7 +221,9 @@ function Shell({
           <select
             aria-label="Scope"
             value={index}
-            onChange={(e) => select(+e.target.value)}
+            onChange={(e) =>
+              changeLocation(scopes[+e.target.value], { page: "Runs" }, true)
+            }
           >
             {scopes.map((v, i) => (
               <option key={i} value={i}>
@@ -212,15 +254,14 @@ function Workspace({
   top: React.ReactNode;
   update: (v: Session | null) => void;
 }) {
-  const [page, show] = useState<Page>("Runs"),
-    [run, open] = useState(""),
-    [expanded, expand] = useState<Section>(),
+  const route = useLocation();
+  const [expanded, expand] = useState<Section>(),
     [selected, choose] = useState<Partial<Record<Section, SectionPage>>>({}),
     [revision, tick] = useState(0),
     [stale, offline] = useState(true),
     [sync, last] = useState(""),
     [notice, say] = useState("");
-  const [filters, setFilters] = useState("");
+
   const { ask, confirmation, waiting } = useCommands(
     scope,
     user.csrf,
@@ -241,14 +282,30 @@ function Workspace({
   const narrow = useMediaQuery("(max-width: 850px)");
   const groups = sections(rights, infra);
   const isSection = (name: Page): name is Section => name in groups;
+  const page =
+    pages.find(
+      (name) =>
+        name === route.get("page") && (!isSection(name) || groups[name].length),
+    ) ?? "Runs";
+  const run =
+    page === "Runs" || page === "Attention" ? validId(route.get("run")) : "";
   const group = isSection(page) ? page : undefined;
+  useEffect(() => {
+    expand(group);
+  }, [group, run]);
   const items: readonly SectionPage[] = group ? groups[group] : [];
   const current =
-    group && (items.find((item) => item === selected[group]) ?? items[0]);
+    group &&
+    (items.find((item) => item.title === route.get("section")) ?? items[0]);
+  const { counts, pools } = useDashboard(
+    scope,
+    group === "Attention" && (narrow || expanded === group),
+    current?.path === "capacity",
+  );
   function selectPage(name: Section, item: SectionPage) {
     choose((prev) => ({ ...prev, [name]: item }));
     expand(name);
-    navigate(name);
+    navigate(name, item);
   }
   useEffect(() => {
     let closed = false,
@@ -322,9 +379,17 @@ function Workspace({
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [run, scope, user, update]);
-  function navigate(name: Page) {
-    show(name);
-    open("");
+  function navigate(name: Page, item?: SectionPage) {
+    const section = isSection(name)
+      ? (item ?? (group === name ? current : selected[name]) ?? groups[name][0])
+      : undefined;
+    changeLocation(scope, {
+      page: name,
+      section: section?.title,
+      run: undefined,
+      tab: undefined,
+      attempt: undefined,
+    });
     say("");
   }
   const nav = {
@@ -334,8 +399,7 @@ function Workspace({
     stale,
     revision,
     open: (id: string) => {
-      open(id);
-      if (page !== "Attention") show("Runs");
+      changeLocation(scope, { run: id, tab: undefined, attempt: undefined });
       say("");
     },
     ask,
@@ -385,6 +449,7 @@ function Workspace({
                 </UnstyledButton>
                 {section && !narrow && (
                   <SectionMenu
+                    counts={counts}
                     group={section}
                     items={groups[section]}
                     active={page === section ? current : undefined}
@@ -404,7 +469,7 @@ function Workspace({
             <div className={s.heading}>
               <div>
                 {run ? (
-                  <button className={s.back} onClick={() => open("")}>
+                  <button className={s.back} onClick={() => nav.open("")}>
                     {current ? "← " + current.title : "← All runs"}
                   </button>
                 ) : current ? (
@@ -443,7 +508,11 @@ function Workspace({
                       }
                     >
                       {items.map((item) => (
-                        <option key={item.title}>{item.title}</option>
+                        <option key={item.title} value={item.title}>
+                          {item.title}
+                          {counter(item, counts) &&
+                            " (" + counter(item, counts) + ")"}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -455,12 +524,14 @@ function Workspace({
             {run ? (
               <Card key={run} id={run} />
             ) : page === "Runs" ? (
-              <Runs filters={filters} setFilters={setFilters} />
+              <Runs key={location.hash} />
             ) : page === "Catalog" ? (
               <Catalog waiting={waiting} />
             ) : current ? (
               current.path === "runs" ? (
                 <Runs key={current.title} issue={current} />
+              ) : current.path === "capacity" ? (
+                <CapacityView {...pools} />
               ) : (
                 <List key={current.title} section={current} />
               )
@@ -482,28 +553,50 @@ function State({ v }: { v: string }) {
   );
 }
 function Runs({
-  parent = "",
-  initial = false,
-  filters = "",
+  parent,
+  initial,
   issue,
-  setFilters,
 }: {
   parent?: string;
   initial?: boolean;
-  filters?: string;
   issue?: RunIssue;
-  setFilters?: (v: string) => void;
 }) {
   const nav = useNav();
+  const route = useLocation();
+  const filters = !parent && !issue ? runFilters(route) : "";
   const [prefs, save] = useLocalStorage({
     key: "qc-view",
     defaultValue: { flat: false, errors: false },
     getInitialValueInEffect: false,
   });
-  const flat = issue ? "state" in issue : !parent && prefs.flat,
-    errors = issue ? !flat : parent ? initial : prefs.errors;
-  const [expanded, expand] = useState(""),
-    [stack, paginate] = useState<string[]>([]);
+  const flat = issue
+    ? "state" in issue
+    : !parent &&
+      (route.has("view") ? route.get("view") === "flat" : prefs.flat);
+  const errors = issue
+    ? !flat
+    : parent
+      ? initial
+      : route.has("errors")
+        ? route.get("errors") === "1"
+        : prefs.errors;
+  const listKey = parent ?? "root";
+  const saved = history.state?.lists?.[listKey];
+  const [expanded, setExpanded] = useState<string>(saved?.expanded ?? ""),
+    [stack, setStack] = useState<string[]>(saved?.stack ?? []);
+  function remember(expanded: string, stack: string[]) {
+    history.replaceState(
+      {
+        ...history.state,
+        lists: { ...history.state?.lists, [listKey]: { expanded, stack } },
+      },
+      "",
+    );
+    setExpanded(expanded);
+    setStack(stack);
+  }
+  const expand = (id: string) => remember(id, stack);
+  const paginate = (pages: string[]) => remember("", pages);
   const applied = new URLSearchParams(filters);
   const query = new URLSearchParams(applied);
   for (const key of ["since", "until"]) {
@@ -516,10 +609,38 @@ function Runs({
   if (errors) query.set("has_errors", "true");
   if (stack.length) query.set("cursor", stack.at(-1)!);
   const { data, error } = useRead<Reply<"listRuns">>("runs?" + query);
-  const change = (settings: typeof prefs) => {
+  const position = useRef(
+    history.state?.scroll || history.state?.listScroll || 0,
+  );
+  useEffect(() => {
+    if (!data || !position.current || parent) return;
+    const top = position.current;
+    position.current = 0;
+    window.scrollTo(0, top);
+    if (window.scrollY < top && expanded) {
+      const observer = new ResizeObserver(() => {
+        window.scrollTo(0, top);
+        if (window.scrollY >= top) observer.disconnect();
+      });
+      observer.observe(document.body);
+      const timer = window.setTimeout(() => observer.disconnect(), 2000);
+      return () => {
+        observer.disconnect();
+        window.clearTimeout(timer);
+      };
+    }
+  }, [data, parent, expanded]);
+  const change = (settings: typeof prefs, form = applied) => {
+    pinView(nav.scope, flat, !!errors);
     save(settings);
-    paginate([]);
-    expand("");
+    changeLocation(nav.scope, {
+      workflow: form.get("workflow") ?? undefined,
+      state: form.get("state") ?? undefined,
+      since: form.get("since") ?? undefined,
+      until: form.get("until") ?? undefined,
+      view: settings.flat ? "flat" : "roots",
+      errors: settings.errors ? "1" : "0",
+    });
   };
   return (
     <>
@@ -528,38 +649,41 @@ function Runs({
           <div className={s.switch}>
             <button
               aria-pressed={!flat}
-              onClick={() => change({ ...prefs, flat: false })}
+              onClick={() => change({ errors: !!errors, flat: false })}
             >
               Requests
             </button>
             <button
               aria-pressed={flat}
-              onClick={() => change({ ...prefs, flat: true })}
+              onClick={() => change({ errors: !!errors, flat: true })}
             >
               Flat list
             </button>
           </div>
           <button
             aria-pressed={errors}
-            onClick={() => change({ ...prefs, errors: !errors })}
+            onClick={() => change({ flat, errors: !errors })}
           >
             With errors
           </button>
           <form
             key={filters}
             onReset={() => {
-              setFilters?.("");
-              change({ ...prefs, errors: false });
+              change({ flat, errors: false }, new URLSearchParams());
             }}
             onSubmit={(e) => {
               e.preventDefault();
               const p = new URLSearchParams();
               new FormData(e.currentTarget).forEach((v, k) => {
-                if (v) p.set(k, String(v));
+                if (v)
+                  p.set(
+                    k,
+                    k === "since" || k === "until"
+                      ? new Date(String(v)).toISOString()
+                      : String(v),
+                  );
               });
-              setFilters?.(p.toString());
-              expand("");
-              paginate([]);
+              change({ flat, errors: !!errors }, p);
             }}
           >
             <input
@@ -592,7 +716,7 @@ function Runs({
                   <input
                     name="since"
                     type="datetime-local"
-                    defaultValue={applied.get("since") ?? ""}
+                    defaultValue={localTime(applied.get("since"))}
                   />
                 </label>
                 <label>
@@ -600,7 +724,7 @@ function Runs({
                   <input
                     name="until"
                     type="datetime-local"
-                    defaultValue={applied.get("until") ?? ""}
+                    defaultValue={localTime(applied.get("until"))}
                   />
                 </label>
               </div>
@@ -725,10 +849,41 @@ function Counts({ run }: { run: Run }) {
     </div>
   );
 }
+function CopyLink() {
+  const { scope } = useNav();
+  const [label, set] = useState("Copy link");
+  return (
+    <button
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(shareLink(scope));
+          set("Link copied");
+        } catch {
+          set("Copy URL from address bar");
+        }
+        window.setTimeout(() => set("Copy link"), 2200);
+      }}
+    >
+      {label}
+    </button>
+  );
+}
 function Card({ id }: { id: string }) {
   const nav = useNav(),
     path = "runs/" + id;
-  const [tab, select] = useState("Graph");
+  const route = useLocation();
+  const tabs = [
+    "Graph",
+    "History",
+    "Children",
+    ...(nav.rights.includes("inputs.read") ? ["Input"] : []),
+    ...(nav.rights.includes("results.read") ? ["Result"] : []),
+  ];
+  const tab =
+    [...tabs, "Failed children"].find((t) => t === route.get("tab")) ?? "Graph";
+  function select(tab: string, attempt?: string) {
+    changeLocation(nav.scope, { tab, attempt });
+  }
   const { data: r, error } = useRead<Run>(path);
   return (
     <>
@@ -747,7 +902,10 @@ function Card({ id }: { id: string }) {
                 </div>
                 <code>{id}</code>
               </div>
-              <RunControls run={r} />
+              <div className={s.row}>
+                <CopyLink />
+                <RunControls run={r} />
+              </div>
             </div>
             <dl className={s.metadata}>
               <div>
@@ -769,6 +927,24 @@ function Card({ id }: { id: string }) {
                 </dd>
               </div>
             </dl>
+            {r.last_failure && (
+              <div className={s.failure}>
+                <div>
+                  <strong>
+                    Latest error · {r.last_failure.step_id || "Workflow"}
+                  </strong>
+                  <code>{r.last_failure.error_code}</code>
+                  {r.last_failure.retry_at && (
+                    <span>Next retry · {date(r.last_failure.retry_at)}</span>
+                  )}
+                </div>
+                <button
+                  onClick={() => select("Graph", r.last_failure!.attempt_id)}
+                >
+                  View attempt
+                </button>
+              </div>
+            )}
             {r.wait_reason && <p>Waiting · {r.wait_reason}</p>}
             {Object.keys(r.summary).length > 0 && (
               <div className={s.outcomes}>
@@ -793,13 +969,7 @@ function Card({ id }: { id: string }) {
             )}
           </section>
           <div className={s.tabs} role="group" aria-label="Run information">
-            {[
-              "Graph",
-              "History",
-              "Children",
-              ...(nav.rights.includes("inputs.read") ? ["Input"] : []),
-              ...(nav.rights.includes("results.read") ? ["Result"] : []),
-            ].map((t) => (
+            {tabs.map((t) => (
               <button
                 key={t}
                 aria-pressed={

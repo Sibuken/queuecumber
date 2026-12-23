@@ -100,6 +100,27 @@ def test_release_permissions() -> None:
     assert release["steps"][-2]["with"] == download["with"]
 
 
+def test_panel_release() -> None:
+    jobs = yaml.safe_load(Path(".github/workflows/pypi.yml").read_text())["jobs"]
+    steps = jobs["build"]["steps"]
+    panel = next(step for step in steps if "publish_ui.py" in step.get("run", ""))
+    upload = next(
+        step for step in steps if step.get("with", {}).get("name") == "panel-archive"
+    )
+    assert panel["if"] == upload["if"] == "matrix.platform == 'manylinux_2_28_x86_64'"
+    assert panel["env"]["TAG"] == "${{ github.event.release.tag_name }}"
+    assert "npm --prefix ui ci" in panel["run"]
+    assert "npm --prefix ui run build" in panel["run"]
+    assert "tar -czf" in panel["run"]
+    assert upload["with"]["path"] == "queuecumber-panel-*.tar.gz"
+    assert jobs["release"]["steps"][0]["with"] == {
+        "name": "panel-archive",
+        "path": "panel/",
+    }
+    assert "panel/queuecumber-panel-$TAG.tar.gz" in jobs["release"]["steps"][-1]["run"]
+    assert "panel-archive" not in str(jobs["publish"])
+
+
 def test_native_wheels() -> None:
     config = tomllib.loads(Path("pyproject.toml").read_text())
     assert config["build-system"]["build-backend"] == "maturin"

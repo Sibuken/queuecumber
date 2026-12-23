@@ -63,7 +63,10 @@ impl ReadModel for Views {
                 where namespace=$1 and tenant=$2 order by created_at desc", vec![text(ns), text(tenant)]),
             View::ListSchedules | View::GetSchedule => ("select name id,owner,version,paused,skipped,next_at,merged,
                 definition->>'zone' zone,definition->>'workflow' workflow,
-                definition->>'cron' cron,definition->'interval_ms' interval_ms from schedules
+                definition->>'misfire' misfire,definition->>'overlap' overlap,
+                definition->'catch_up' catch_up,definition->>'cron' cron,definition->'interval_ms' interval_ms,
+                case when definition->>'cron' is null and definition->>'interval_ms' is null
+                  then definition->>'start' end as at from schedules
                 where definition->>'namespace'=$1 and definition->>'tenant'=$2 and name=coalesce($3,name)",
                 vec![text(ns), text(tenant), text(&id)]),
         };
@@ -162,6 +165,7 @@ impl Notifications for Webhooks {
 
 mod cache;
 mod commands;
+mod dashboard;
 mod pages;
 
 use queuecumber_core::management::{Failure, INTERNAL, MISSING, OFFLINE, failure};

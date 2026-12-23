@@ -2,14 +2,18 @@
 
 A release can change the Python SDK, Rust worker and PostgreSQL journal independently. Treat the application build ID as a separate value. A successful package install tells you nothing about replaying open orders.
 
-## From 0.5.0 to 0.6.0
+## From 0.6.0 to 0.6.1
+
+Update the gateway to 0.6.1 and install the matching [panel archive](access.md). The new panel reads counters, worker capacity and schedule previews from the updated gateway. PostgreSQL stays at V12. Neither the journal nor the application outbox needs a migration.
+
+## From 0.5.0 to 0.6.1
 
 **Export any operator audit records you need before migrating.** V12 drops the operator, reason, request and outcome columns. The remaining command receipts support retries. They cannot reconstruct the old audit trail.
 
 1. Back up the journal and rehearse on a restored copy. Review the [storage budget](../backend/maintenance.md). V9 rewrites log buffers and the coordinator can evict older logs before their usual expiry.
 2. Remove `audit.read`, calls to the audit endpoint, `--reason` in CLI commands and `reason` in management payloads and in `Client.resume()` and `Client.rerun()`. Resolve outstanding requests first. A retry with an old key and a changed body can return HTTP 409. Look up the original run before issuing a new key.
 3. Pause producers, drain workers and stop old workers and gateways. Run `queuecumber db migrate` with the new application registry. Check [revisions 9 through 12](../backend/migrations.md) and reapply worker grants if using `qc_worker`. Leave the application outbox unchanged.
-4. Start matching 0.6.0 workers, gateways, panel assets and clients. Verify a test order before resuming production. To roll back, restore the backup with the previous binaries and [reconcile external operations](../guides/restore.md).
+4. Start matching 0.6.1 workers, gateways, panel assets and clients. Verify a test order before resuming production. To roll back, restore the backup with the previous binaries and [reconcile external operations](../guides/restore.md).
 
 ## Earlier releases
 

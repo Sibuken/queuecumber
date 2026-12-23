@@ -175,6 +175,126 @@ function Field({ shape, name, value, change }: FieldProps) {
   );
 }
 
+export function useParameters(shape: Shape, saved?: Draft) {
+  const [draft, setDraft] = useState(() =>
+    saved ? saved.value : initial(shape),
+  );
+  const [text, setText] = useState<string | null>(saved?.text ?? null);
+  const [error, setError] = useState("");
+  const raw = text !== null;
+
+  function apply(action: "Form" | "JSON") {
+    try {
+      if (action === "Form" && text === "" && draft === undefined) {
+        setText(null);
+        setError("");
+        return;
+      }
+      const value = raw ? parseInput(text) : draft;
+      const input = validateInput(shape, value, "Input", true);
+      if (action === "JSON") {
+        setText(JSON.stringify(input, null, 2) ?? "");
+      } else {
+        setDraft(value);
+        setText(null);
+      }
+      setError("");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  const editor = (
+    <>
+      <div className={s.inputHeading}>
+        <strong>Parameters</strong>
+        <div className={s.switch} role="group" aria-label="Input mode">
+          {(["Form", "JSON"] as const).map((mode) => (
+            <button
+              type="button"
+              key={mode}
+              aria-pressed={raw === (mode === "JSON")}
+              onClick={() => {
+                if (raw !== (mode === "JSON")) apply(mode);
+              }}
+            >
+              {mode}
+            </button>
+          ))}
+        </div>
+      </div>
+      {raw ? (
+        <textarea
+          className={s.jsonInput}
+          rows={7}
+          aria-label="Workflow input JSON"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoComplete="off"
+          value={text}
+          onChange={(e) => {
+            setError("");
+            setText(e.target.value);
+          }}
+        />
+      ) : (
+        <Field
+          shape={shape}
+          name=""
+          value={draft}
+          change={(v) => {
+            setError("");
+            setDraft(v);
+          }}
+        />
+      )}
+      {error && (
+        <div role="alert">
+          {error}
+          {raw && (
+            <button
+              type="button"
+              onClick={() => {
+                setText(null);
+                setError("");
+              }}
+            >
+              Discard JSON edits
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+  const format = raw && (
+    <button type="button" onClick={() => apply("JSON")}>
+      Format JSON
+    </button>
+  );
+  function submit(callback: (value: unknown) => void) {
+    try {
+      const input = validateInput(shape, raw ? parseInput(text) : draft);
+      setError("");
+      callback(input);
+    } catch (error) {
+      setError((error as Error).message);
+    }
+  }
+  function reset(next: Shape, saved?: Draft) {
+    setDraft(saved ? saved.value : initial(next));
+    setText(saved?.text ?? null);
+    setError("");
+  }
+  return {
+    editor,
+    format,
+    submit,
+    reset,
+    setError,
+    draft: { value: draft, text },
+  };
+}
+
 export function WorkflowDialog({
   workflow,
   saved,
@@ -189,56 +309,14 @@ export function WorkflowDialog({
   const nav = useNav();
   const shape: Shape = workflow.input_schema;
   const disabled = !workflow.manual_start || nav.stale || waiting;
-  const [draft, setDraft] = useState(() =>
-    saved ? saved.value : initial(shape),
-  );
-  const [text, setText] = useState<string | null>(saved?.text ?? null);
+  const parameters = useParameters(shape, saved);
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
     return () => element.close();
   }, []);
-  const dismiss = () => close({ value: draft, text });
-  const [error, setError] = useState("");
-  const raw = text !== null;
-
-  function apply(action: "Form" | "JSON" | "Start") {
-    try {
-      if (action === "Form" && text === "" && draft === undefined) {
-        setText(null);
-        setError("");
-        return;
-      }
-      const value = raw ? parseInput(text) : draft;
-      const input = validateInput(shape, value, "Input", action !== "Start");
-      if (action === "Start") {
-        if (!disabled)
-          nav.ask({
-            title: "Start workflow",
-            path: "runs",
-            target: workflow.workflow,
-            effect: "New request in project " + nav.scope.tenant,
-            body: {
-              workflow: workflow.workflow,
-              version: workflow.version,
-              input,
-            },
-            onSuccess: dismiss,
-            onReject: setError,
-          });
-      } else if (action === "JSON") {
-        setText(JSON.stringify(input, null, 2) ?? "");
-      } else {
-        setDraft(value);
-        setText(null);
-      }
-      setError("");
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
+  const dismiss = () => close(parameters.draft);
   return (
     <dialog
       className={s.workflowDialog}
@@ -275,73 +353,27 @@ export function WorkflowDialog({
         className={s.launch}
         onSubmit={(e) => {
           e.preventDefault();
-          apply("Start");
+          parameters.submit((input) => {
+            if (!disabled)
+              nav.ask({
+                title: "Start workflow",
+                path: "runs",
+                target: workflow.workflow,
+                effect: "New request in project " + nav.scope.tenant,
+                body: {
+                  workflow: workflow.workflow,
+                  version: workflow.version,
+                  input,
+                },
+                onSuccess: dismiss,
+                onReject: parameters.setError,
+              });
+          });
         }}
       >
-        <div className={s.inputHeading}>
-          <strong>Parameters</strong>
-          <div className={s.switch} role="group" aria-label="Input mode">
-            {(["Form", "JSON"] as const).map((mode) => (
-              <button
-                type="button"
-                key={mode}
-                aria-pressed={raw === (mode === "JSON")}
-                onClick={() => {
-                  if (raw !== (mode === "JSON")) apply(mode);
-                }}
-              >
-                {mode}
-              </button>
-            ))}
-          </div>
-        </div>
-        {raw ? (
-          <textarea
-            className={s.jsonInput}
-            rows={7}
-            aria-label="Workflow input JSON"
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            value={text}
-            onChange={(e) => {
-              setError("");
-              setText(e.target.value);
-            }}
-          />
-        ) : (
-          <Field
-            shape={shape}
-            name=""
-            value={draft}
-            change={(v) => {
-              setError("");
-              setDraft(v);
-            }}
-          />
-        )}
-        {error && (
-          <div role="alert">
-            {error}
-            {raw && (
-              <button
-                type="button"
-                onClick={() => {
-                  setText(null);
-                  setError("");
-                }}
-              >
-                Discard JSON edits
-              </button>
-            )}
-          </div>
-        )}
+        {parameters.editor}
         <div className={s.inputActions}>
-          {raw && (
-            <button type="button" onClick={() => apply("JSON")}>
-              Format JSON
-            </button>
-          )}
+          {parameters.format}
           <button type="button" disabled={waiting} onClick={dismiss}>
             {workflow.manual_start ? "Cancel" : "Close"}
           </button>

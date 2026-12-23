@@ -264,6 +264,8 @@ test("AC-604–607: live production panel", async ({ page, request }, info) => {
     .not.toBe(script);
   await page.getByLabel("API key").fill(process.env["QC_" + browser]!);
   await button("Sign in").click();
+  await expect(page.locator("canvas").first()).toBeVisible();
+  await button("← All runs").click();
   await button("With errors").click();
   await row.getByRole("button", { name: "Open" }).click();
   await expect(page.locator("canvas").first()).toBeVisible();

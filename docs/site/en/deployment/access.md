@@ -2,6 +2,18 @@
 
 A support engineer needs to check orders for `shop` in the `cloud` namespace of cluster `demo`. Give them a named API key. The gateway checks the configured permissions on each request.
 
+## Install the browser panel
+
+Download `queuecumber-panel-v0.6.1.tar.gz` from the [0.6.1 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.6.1). Check the archive's SHA-256 against the digest shown on GitHub. Extract it to a new directory readable by the gateway process. The wheel provides the gateway and the archive provides the compiled panel.
+
+```bash
+mkdir panel-0.6.1
+tar -xzf queuecumber-panel-v0.6.1.tar.gz -C panel-0.6.1
+export QUEUECUMBER_UI_DIR="$PWD/panel-0.6.1"
+```
+
+Pass this variable to every gateway replica. The directory contains a `current` file and a subdirectory named after the manifest digest. After starting the gateway, compare `GET /ui-version` with the contents of `current`.
+
 ## Configure the gateway
 
 Set `QUEUECUMBER_LISTEN_DSN` to a direct connection to a [migrated journal](../backend/migrations.md). Generate a random key in a secret manager, for example with `secrets.token_urlsafe(32)` in Python. Use a protected channel to share it with the engineer. For a local test, enter that key at the prompt. In production inject the JSON array directly into the gateway environment.

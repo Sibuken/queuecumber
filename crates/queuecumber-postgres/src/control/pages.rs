@@ -100,6 +100,12 @@ fn clean(mut v: Value) -> Value {
 }
 
 async fn read(tx: &Transaction<'_>, r: &Operation<'_>) -> Outcome<Value> {
+    match r.name {
+        "getAttention" => return super::dashboard::attention(tx, r).await,
+        "getCapacity" => return super::dashboard::capacity(tx, r).await,
+        "previewSchedule" => return super::dashboard::preview(tx, r).await,
+        _ => {}
+    }
     let id = r.run();
     let mut result = json!({});
     if let Some(run) = id {
@@ -117,7 +123,22 @@ async fn read(tx: &Transaction<'_>, r: &Operation<'_>) -> Outcome<Value> {
                         failure(410, "HISTORY_REMOVED"),
                     )?;
                 }
-                let sql = "select to_jsonb(c) from run_cards c where run_id=$1::text::uuid";
+                let sql = "select to_jsonb(c) || jsonb_build_object('last_failure',
+                case when c.state not in ('SUCCEEDED','CANCELLED') then (
+                    select jsonb_strip_nulls(jsonb_build_object(
+                        'step_id',a.step_id,'attempt_id',a.attempt_id,
+                        'error_code',case when a.state='LOST' then 'LOST' when a.step_id='' then 'WORKFLOW_FAILED'
+                            else coalesce(a.message->'outcome'->>'failure','UNKNOWN') end,
+                        'retry_at',(select greatest(q.due_at,q.retry_at) from commands q
+                            where q.run_id=a.run_id and q.step_id=a.step_id and q.state='READY'
+                            and q.dispatch_no>1 and greatest(q.due_at,q.retry_at)>now()
+                            order by q.dispatch_no desc limit 1)))
+                    from attempts a where a.run_id=c.run_id and a.step_id is not null
+                     and (a.state='LOST' or a.message->'outcome' ?| array['failure','unknown'])
+                     and not exists(select from attempts newer where newer.run_id=a.run_id
+                        and newer.step_id=a.step_id and newer.epoch>a.epoch)
+                    order by (a.step_id=''),a.ended_at desc nulls last,a.began_at desc limit 1
+                ) end) from run_cards c where run_id=$1::text::uuid";
                 let mut card = clean(
                     tx.query_opt(sql, &[&run])
                         .await
@@ -288,9 +309,34 @@ async fn graph(
     let q = r.query;
     let id = r.run();
 
+    // A workflow attempt uses the empty step ID, which the regular graph omits.
+    if let Some(attempt) = q["attempt_id"].as_str() {
+        let sql = "select jsonb_build_object('step_id','workflow','label',r.workflow,
+            'predecessors','[]'::jsonb,'intervals',jsonb_build_array(jsonb_strip_nulls(
+            jsonb_build_object('kind','RUNNING','start_at',a.began_at,'end_at',a.ended_at,
+            'outcome',a.state,'attempt_id',a.attempt_id,'trace_id',a.trace_id,
+            'worker_session_id',a.session_id,'build_id',a.build)))) from attempts a
+            join runs r using(run_id) where a.run_id=$1::text::uuid and a.attempt_id=$2::text::uuid
+            and a.step_id='' and r.purged_at is null
+            and a.began_at<coalesce($3::text::timestamptz,'infinity')
+            and coalesce(a.ended_at,now())>coalesce($4::text::timestamptz,'-infinity')";
+        if let Some(row) = tx
+            .query_opt(
+                sql,
+                &[&id, &attempt, &q["until"].as_str(), &q["since"].as_str()],
+            )
+            .await
+            .map_err(database)?
+        {
+            return Ok(vec![row.get(0)]);
+        }
+    }
+
     let sql = "select to_jsonb(g) from (select
     step_id,label,predecessors,child_run_id,intervals from execution_graph
-    where run_id=$1::text::uuid and (($2::text is null and $3::text is
+    where run_id=$1::text::uuid and ($6::text is null or step_id=(
+        select step_id from attempts where run_id=$1::text::uuid and attempt_id=$6::text::uuid))
+    and (($2::text is null and $3::text is
     null) or exists(select 1 from jsonb_array_elements(intervals) i
     where
     (i->>'start_at')::timestamptz<coalesce($3::text::timestamptz,'infinity')
@@ -306,6 +352,7 @@ async fn graph(
                 &q["until"].as_str(),
                 &count,
                 &offset,
+                &q["attempt_id"].as_str(),
             ],
         )
         .await

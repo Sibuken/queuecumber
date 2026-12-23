@@ -1,9 +1,11 @@
+import type { Reply } from "./client";
 import s from "./style.module.css";
 
 const attention = (
   [
     {
       title: "Run errors",
+      counter: "errors",
       path: "runs",
       permission: "runs.read",
       infra: false,
@@ -12,6 +14,7 @@ const attention = (
     },
     {
       title: "Needs review",
+      counter: "review",
       path: "runs",
       state: "NEEDS_REVIEW",
       permission: "runs.read",
@@ -21,6 +24,7 @@ const attention = (
     },
     {
       title: "History divergence",
+      counter: "divergence",
       path: "runs",
       state: "NON_DETERMINISTIC",
       permission: "runs.read",
@@ -30,6 +34,7 @@ const attention = (
     },
     {
       title: "Effect reviews",
+      counter: "effects",
       path: "reviews",
       permission: "review.resolve",
       infra: false,
@@ -38,6 +43,7 @@ const attention = (
     },
     {
       title: "Delivery failures",
+      counter: "delivery",
       path: "notifications",
       permission: "notifications.read",
       infra: false,
@@ -46,6 +52,7 @@ const attention = (
     },
     {
       title: "No executor",
+      counter: "unavailable",
       path: "queues",
       permission: "queues.read",
       infra: true,
@@ -54,6 +61,7 @@ const attention = (
     },
     {
       title: "Overdue drains",
+      counter: "drains",
       path: "workers",
       permission: "workers.read",
       infra: true,
@@ -78,6 +86,13 @@ const infrastructure = (
       permission: "workers.read",
       hint: "Compare worker sessions by queue, build and readiness. Draining stops a worker from taking new attempts.",
       empty: "No worker sessions.",
+    },
+    {
+      title: "Capacity",
+      path: "capacity",
+      permission: "workers.read",
+      hint: "Busy and available slots by queue and pool. Queue age starts when a command becomes eligible.",
+      empty: "No pools or waiting commands.",
     },
     {
       title: "Queues",
@@ -109,21 +124,29 @@ export function sections(rights: string[], infra: string[]) {
     Attention: attention.filter((page) =>
       (page.infra ? infra : rights).includes(page.permission),
     ),
-    Infrastructure: infrastructure.filter((page) =>
-      infra.includes(page.permission),
+    Infrastructure: infrastructure.filter(
+      (page) =>
+        infra.includes(page.permission) &&
+        (page.path !== "capacity" || infra.includes("queues.read")),
     ),
   };
 }
 export type Section = keyof ReturnType<typeof sections>;
 export type SectionPage = ReturnType<typeof sections>[Section][number];
 
+export function counter(item: SectionPage, counts?: Reply<"getAttention">) {
+  const n = item.group === "Attention" && counts?.[item.counter];
+  return n ? (n >= 100 ? "100+" : String(n)) : "";
+}
 export function SectionMenu({
+  counts,
   group,
   items,
   active,
   select,
   expanded,
 }: {
+  counts?: Reply<"getAttention">;
   group: Section;
   items: readonly SectionPage[];
   active?: SectionPage;
@@ -141,10 +164,15 @@ export function SectionMenu({
         <button
           type="button"
           key={item.title}
+          aria-label={item.title}
+          aria-description={counter(item, counts) || undefined}
           aria-current={active === item ? "page" : undefined}
           onClick={() => select(item)}
         >
           {item.title}
+          {counter(item, counts) && (
+            <span className={s.badge}>{counter(item, counts)}</span>
+          )}
         </button>
       ))}
     </nav>

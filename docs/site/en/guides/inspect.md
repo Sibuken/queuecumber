@@ -10,9 +10,15 @@ Open **Runs** in the [management panel](../deployment/access.md). Select the clu
 
 In this example, both runs succeeded. Expand **+** next to `orders.batch.v1` to [find the failed child](coordination.md). To investigate why the single order took seven seconds, click `orders.fulfill.v1` and check the full run ID.
 
+If **Latest error** appears, check the step and error code. **Next retry** shows when that step will be tried again. Use **View attempt** to open its details.
+
+Choose **Copy link** to share the selected run, tab or attempt. The link includes the scope and list filters. It contains no API key or workflow input. The recipient needs their own access. Use the browser's Back button to return to the expanded list.
+
 ## Find work that needs attention
 
 Open **Attention** in the sidebar. Each entry opens its own page. On narrow screens, choose a page from the **Attention page** menu. You only see pages your key can access.
+
+The menu refreshes its counters once a minute while visible. A badge of **100+** means at least 100 entries. **Run errors** counts a batch once even if several children failed. **No executor** counts queue, pool and reason combinations.
 
 ![Attention menu with Run errors showing one failed child of orders.batch.v1](../../assets/panel/attention.png)
 
@@ -38,9 +44,18 @@ Open **Infrastructure** in the sidebar. On a narrow screen, use **Infrastructure
 | --- | --- |
 | Active build | Compare the build ID and generation with the [deployment](deploy.md) you expect. |
 | Workers | Check the queue, build and readiness for each session. Verify the session ID before you [drain a worker](../deployment/shutdown.md). |
+| Capacity | Compare busy and free slots with the size and age of the backlog in each pool. |
 | Queues | Find the oldest waiting [commands](queues.md) and check the cause of the delay. |
 | Limits | If a queue reports `QUOTA`, compare the number of used slots with the configured capacity. |
 | Log storage | Check [log volume and eviction thresholds](../backend/maintenance.md) if older logs have disappeared. |
+
+### Is a pool saturated?
+
+Open **Infrastructure → Capacity**. If the oldest eligible command keeps waiting longer and there are no free slots, check the worker pool. If slots are free, use **Queues** to check rate limits, locks and build compatibility. Pending commands include future work. Age starts when a command becomes due and its retry delay has elapsed.
+
+![The isolated pool has four busy slots and 14 pending commands](../../assets/panel/capacity.png)
+
+The browser samples the current namespace every 15 seconds while this page is visible. The graphs keep up to 15 minutes in memory. Gaps indicate missing samples. Reloading the tab or changing scope clears the samples.
 
 ## Follow the timeline
 

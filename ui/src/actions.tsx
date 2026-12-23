@@ -203,7 +203,7 @@ function Fields({
     </form>
   );
 }
-type Workflow = Reply<"listWorkflows">["items"][number];
+
 export function RunControls({ run: r }: { run: Run }) {
   const nav = useNav(),
     root = "runs/" + r.run_id + "/";
@@ -281,133 +281,11 @@ export function RunControls({ run: r }: { run: Run }) {
     </div>
   );
 }
-type Item = Record<string, unknown> & {
+export type Item = Record<string, unknown> & {
   log_storage?: Reply<"getDeployment">["log_storage"];
 };
 function pretty(v: unknown) {
   return typeof v === "object" ? JSON.stringify(v) : String(v ?? "—");
-}
-function Schedule({ item, workflows }: { item?: Item; workflows: Workflow[] }) {
-  const nav = useNav(),
-    [error, set] = useState("");
-  return (
-    <details>
-      <summary>{item ? "Edit" : "New definition"}</summary>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          try {
-            const form = Object.fromEntries(new FormData(e.currentTarget));
-            const workflow = workflows.find(
-              (w) => w.workflow === form.workflow,
-            )!;
-            const period = String(form.period);
-            const when =
-              form.mode === "cron"
-                ? { cron: period }
-                : form.mode === "at"
-                  ? { at: new Date(period).toISOString() }
-                  : { interval_ms: Number(period) };
-            nav.ask({
-              title: "Apply schedule",
-              target: String(form.id),
-              effect: "Future runs will use the new definition.",
-              path: "schedules",
-              body: {
-                expected_version: item?.version || 0,
-                workflow: workflow.workflow,
-                version: workflow.version,
-                id: form.id,
-                input: JSON.parse(String(form.input)),
-                zone: form.zone,
-                misfire: form.misfire,
-                overlap: form.overlap,
-                catch_up: Number(form.catch_up),
-                ...when,
-              },
-            });
-            set("");
-          } catch {
-            set("Check JSON, workflow and period");
-          }
-        }}
-      >
-        <label>
-          ID
-          <input
-            name="id"
-            required
-            readOnly={!!item}
-            defaultValue={String(item?.id || "")}
-          />
-        </label>
-        <label>
-          Workflow
-          <select name="workflow" defaultValue={String(item?.workflow || "")}>
-            {workflows.map((w) => (
-              <option key={w.workflow}>{w.workflow}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Input JSON
-          <input required name="input" />
-        </label>
-        <label>
-          Time zone
-          <input
-            required
-            name="zone"
-            defaultValue={String(item?.zone || "UTC")}
-          />
-        </label>
-        <label>
-          Type
-          <select name="mode" defaultValue={item?.cron ? "cron" : "interval"}>
-            <option value="interval">Interval, ms</option>
-            <option>cron</option>
-            <option value="at">Timestamp ISO</option>
-          </select>
-        </label>
-        <label>
-          Period
-          <input
-            required
-            name="period"
-            defaultValue={String(item?.cron || item?.interval_ms || "")}
-          />
-        </label>
-        <label>
-          Missed runs
-          <select name="misfire">
-            <option>SKIP</option>
-            <option>COALESCE</option>
-            <option>CATCH_UP</option>
-          </select>
-        </label>
-        <label>
-          Limit
-          <input
-            name="catch_up"
-            type="number"
-            min={1}
-            max={100}
-            defaultValue={1}
-          />
-        </label>
-        <label>
-          Overlap
-          <select name="overlap">
-            <option>LATEST</option>
-            <option>SKIP</option>
-            <option>PARALLEL</option>
-          </select>
-        </label>
-        {error}
-        <button disabled={nav.stale}>Apply</button>
-      </form>
-    </details>
-  );
 }
 function Review({ item }: { item: Item }) {
   const nav = useNav(),
@@ -762,10 +640,10 @@ function Limits({ rows }: { rows: Item[] }) {
 
 export function List({
   section,
-  workflows = [],
+  edit,
 }: {
   section?: Exclude<SectionPage, RunIssue>;
-  workflows?: Workflow[];
+  edit?: (item: Item) => void;
 }) {
   const nav = useNav();
   const path = section?.path ?? "schedules";
@@ -863,7 +741,7 @@ export function List({
                   {item.paused ? "Resume" : "Pause"}
                 </button>
                 {item.owner === "api" && (
-                  <Schedule item={item} workflows={workflows} />
+                  <button onClick={() => edit?.(item)}>Edit</button>
                 )}
               </>
             )}
@@ -871,24 +749,5 @@ export function List({
         ))
       )}
     </section>
-  );
-}
-export function Schedules() {
-  const nav = useNav(),
-    [create, set] = useState(false);
-  const workflows =
-    useRead<Reply<"listWorkflows">>("workflows?limit=200").data?.items || [];
-  return (
-    <>
-      {nav.rights.includes("schedules.write") && (
-        <button onClick={() => set(!create)}>Create schedule</button>
-      )}
-      {create && (
-        <section>
-          <Schedule workflows={workflows} />
-        </section>
-      )}
-      <List workflows={workflows} />
-    </>
   );
 }

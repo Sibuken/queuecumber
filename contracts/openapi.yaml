@@ -177,6 +177,7 @@ paths:
       parameters:
         - { name: since, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
         - { name: until, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
+        - { name: attempt_id, in: query, description: Return the step for one recorded attempt in this run, schema: { $ref: '#/components/schemas/Uuid' } }
       responses:
         '200':
           description: Page of nodes referencing predecessors
@@ -948,6 +949,92 @@ paths:
         default:
           $ref: '#/components/responses/Error'
       x-permission: notifications.read
+  /api/v1/clusters/{cluster_id}/attention:
+    get:
+      operationId: getAttention
+      summary: Counts for visible attention pages capped at 100 per page
+      x-permission: runs.read
+      parameters:
+        - $ref: '#/components/parameters/Cluster'
+        - $ref: '#/components/parameters/Namespace'
+        - $ref: '#/components/parameters/Tenant'
+      responses:
+        '200':
+          description: Hidden counters are omitted. A count of 100 means at least 100.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [errors, review, divergence]
+                properties:
+                  errors: { $ref: '#/components/schemas/Counter' }
+                  review: { $ref: '#/components/schemas/Counter' }
+                  divergence: { $ref: '#/components/schemas/Counter' }
+                  effects: { $ref: '#/components/schemas/Counter' }
+                  delivery: { $ref: '#/components/schemas/Counter' }
+                  unavailable: { $ref: '#/components/schemas/Counter' }
+                  drains: { $ref: '#/components/schemas/Counter' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/capacity:
+    get:
+      operationId: getCapacity
+      summary: Current queue and pool capacity, requiring both workers.read and queues.read
+      x-permission: workers.read
+      parameters:
+        - $ref: '#/components/parameters/Cluster'
+        - $ref: '#/components/parameters/Namespace'
+      responses:
+        '200':
+          description: Live worker capacity and queued commands by pool
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [as_of, items]
+                properties:
+                  as_of: { $ref: '#/components/schemas/Timestamp' }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [queue, pool, busy, free, pending, age_seconds]
+                      properties:
+                        queue: { $ref: '#/components/schemas/Name' }
+                        pool: { $ref: '#/components/schemas/Name' }
+                        busy: { $ref: '#/components/schemas/Counter' }
+                        free: { $ref: '#/components/schemas/Counter' }
+                        pending: { $ref: '#/components/schemas/Counter' }
+                        age_seconds: { $ref: '#/components/schemas/Counter' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /api/v1/clusters/{cluster_id}/schedule-preview:
+    get:
+      operationId: previewSchedule
+      summary: Preview nominal fire times without modifying the scheduler
+      x-permission: schedules.write
+      parameters:
+        - $ref: '#/components/parameters/Cluster'
+        - $ref: '#/components/parameters/Namespace'
+        - $ref: '#/components/parameters/Tenant'
+        - { name: zone, in: query, required: true, schema: { $ref: '#/components/schemas/Name' } }
+        - { name: cron, in: query, schema: { $ref: '#/components/schemas/Name' } }
+        - { name: interval_ms, in: query, schema: { type: integer, minimum: 1, maximum: 315576000000 } }
+        - { name: at, in: query, schema: { $ref: '#/components/schemas/Timestamp' } }
+      responses:
+        '200':
+          description: Five nominal occurrences or a single one-off timestamp
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [times]
+                properties:
+                  times:
+                    type: array
+                    items: { $ref: '#/components/schemas/Timestamp' }
+        default: { $ref: '#/components/responses/Error' }
+
   /api/v1/clusters/{cluster_id}/schedules:
     get:
       operationId: listSchedules
@@ -984,6 +1071,15 @@ paths:
                           $ref: '#/components/schemas/Counter'
                         paused:
                           type: boolean
+                        workflow: { type: string }
+                        zone: { type: string }
+                        interval_ms: { type: integer }
+                        cron: { type: string }
+                        at: { $ref: '#/components/schemas/Timestamp' }
+                        misfire: { type: string }
+                        overlap: { type: string }
+                        catch_up: { type: integer }
+                        next_at: { $ref: '#/components/schemas/Timestamp' }
                         skipped:
                           $ref: '#/components/schemas/Counter'
               example:
@@ -1126,6 +1222,15 @@ paths:
                     $ref: '#/components/schemas/Counter'
                   paused:
                     type: boolean
+                  workflow: { type: string }
+                  zone: { type: string }
+                  interval_ms: { type: integer }
+                  cron: { type: string }
+                  at: { $ref: '#/components/schemas/Timestamp' }
+                  misfire: { type: string }
+                  overlap: { type: string }
+                  catch_up: { type: integer }
+                  next_at: { $ref: '#/components/schemas/Timestamp' }
                   skipped:
                     $ref: '#/components/schemas/Counter'
               example:
@@ -1350,6 +1455,15 @@ components:
         closed_at: { $ref: '#/components/schemas/Timestamp' }
         next_wake_at: { $ref: '#/components/schemas/Timestamp' }
         wait_reason: { type: string }
+        last_failure:
+          type: object
+          description: Latest unresolved attempt error on the run detail page
+          required: [step_id, attempt_id, error_code]
+          properties:
+            step_id: { type: string }
+            attempt_id: { $ref: '#/components/schemas/Uuid' }
+            error_code: { type: string }
+            retry_at: { $ref: '#/components/schemas/Timestamp' }
         has_errors: { type: boolean }
         summary:
           type: object

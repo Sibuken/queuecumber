@@ -1,6 +1,6 @@
 # Воркер на Linux под управлением systemd
 
-В wheel для Linux версии 0.6.0 входят CLI, воркер, Python SDK и миграции. Нужен CPython 3.14 или 3.15 на x86-64 или ARM64 с glibc 2.28 или новее. Проверьте систему командами `uname -m` и `getconf GNU_LIBC_VERSION`. Rust и Cargo нужны только для сборки из исходников.
+В wheel для Linux версии 0.6.1 входят CLI, воркер, Python SDK и миграции. Нужен CPython 3.14 или 3.15 на x86-64 или ARM64 с glibc 2.28 или новее. Проверьте систему командами `uname -m` и `getconf GNU_LIBC_VERSION`. Rust и Cargo нужны только для сборки из исходников.
 
 Разместите приложение в `/opt/queuecumber`. Для этого примера скопируйте туда [labels.py](https://github.com/Sibuken/queuecumber/blob/master/examples/labels.py). Примеры поставляются отдельно от wheel. Создайте окружение от имени обычного пользователя.
 
@@ -15,7 +15,7 @@ python3.14 -m venv .venv
 Для закрытого контура пропустите эту команду и перейдите к следующему разделу.
 
 ```bash
-python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.6.0'
+python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.6.1'
 ```
 
 ## Установка в закрытом контуре
@@ -27,7 +27,7 @@ python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.6.0'
 Также можно подготовить пустой каталог на машине с доступом в интернет, той же версией Python, архитектурой и glibc. Скачайте все wheel, включая зависимости для PostgreSQL.
 
 ```bash
-python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.6.0'
+python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.6.1'
 (cd wheelhouse && sha256sum *.whl > SHA256SUMS)
 ```
 
@@ -35,12 +35,12 @@ python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[po
 
 ```bash
 (cd wheelhouse && sha256sum -c SHA256SUMS)
-python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.6.0'
+python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.6.1'
 ```
 
 ## Проверка установки
 
-В активированном окружении проверьте версию и каталог. Ожидается `queuecumber 0.6.0` и запись `orders.pack.v1`. Если pip не находит подходящий wheel, посмотрите имя пакета в ошибке. Во внутреннее зеркало нужно добавить и нативные зависимости, включая `psycopg-binary` для целевой платформы. Сохраните флаг `--only-binary=:all:`, чтобы исключить сборку из исходников.
+В активированном окружении проверьте версию и каталог. Ожидается `queuecumber 0.6.1` и запись `orders.pack.v1`. Если pip не находит подходящий wheel, посмотрите имя пакета в ошибке. Во внутреннее зеркало нужно добавить и нативные зависимости, включая `psycopg-binary` для целевой платформы. Сохраните флаг `--only-binary=:all:`, чтобы исключить сборку из исходников.
 
 ```bash
 python -m pip check

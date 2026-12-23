@@ -77,3 +77,13 @@ HTTP 202 returns a `receipt_id`. Read `GET /api/v1/clusters/demo/runs/{run_id}?n
 | 403 | Origin, proxy headers, CSRF and effective rights |
 | 404 | Cluster, tenant, namespace and resource visibility |
 | 409 | Read current state and check key reuse before retrying |
+
+## Read panel summaries
+
+Use the prefix `/api/v1/clusters/{cluster_id}` and the `namespace` query parameter for all three GET requests.
+
+| Path | Additional parameters | Permission and result |
+| --- | --- | --- |
+| `/attention` | `tenant_id` | `runs.read`. Counts stop at 100. Restricted categories are omitted. |
+| `/capacity` | None | Both `workers.read` and `queues.read`. One snapshot per request, grouped by queue and pool. |
+| `/schedule-preview` | `tenant_id`, `zone` and exactly one of `cron`, `interval_ms`, `at` | `schedules.write`. Returns nominal times without creating a schedule. |

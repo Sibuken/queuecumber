@@ -90,6 +90,29 @@ jobs:
           path: wheelhouse315/
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: matrix.platform == 'manylinux_2_28_x86_64'
+        with:
+          node-version-file: ui/.nvmrc
+          package-manager-cache: false
+      - name: Build and verify the management panel once per release
+        if: matrix.platform == 'manylinux_2_28_x86_64'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          npm --prefix ui ci
+          npm --prefix ui run build
+          manifest=$(sha256sum ui/dist/bundle.json | cut -d' ' -f1)
+          python tools/publish_ui.py ui/dist panel "$manifest"
+          tar -czf "queuecumber-panel-$TAG.tar.gz" -C panel current "$manifest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.platform == 'manylinux_2_28_x86_64'
+        with:
+          name: panel-archive
+          path: queuecumber-panel-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-package-${{ matrix.platform }}
@@ -131,11 +154,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          name: panel-archive
+          path: panel/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
           pattern: python-package-*
           merge-multiple: true
           path: dist/
-      - name: Attach the verified wheels to the published release
+      - name: Attach the verified wheels and panel to the published release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/*.whl --repo "$GITHUB_REPOSITORY" --clobber
+        run: gh release upload "$TAG" dist/*.whl "panel/queuecumber-panel-$TAG.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber

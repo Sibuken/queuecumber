@@ -1,3 +1,4 @@
+import { changeLocation, useLocation, validId } from "./navigation";
 import { useEffect, useRef, useState } from "react";
 import { init, use } from "echarts/core";
 import { CustomChart, type CustomSeriesOption } from "echarts/charts";
@@ -273,7 +274,6 @@ export default function Timeline({ run }: { run: Run }) {
   const nav = useNav();
   const [stack, page] = useState<string[]>([]),
     [zoom, scale] = useState(1),
-    [selected, select] = useState<Interval>(),
     [range, filter] = useState("");
   const focus = useRef<HTMLButtonElement | null>(null);
   const { data, error } = useRead<Reply<"getGraph">>(
@@ -283,6 +283,21 @@ export default function Timeline({ run }: { run: Run }) {
       range +
       (stack.length ? "&cursor=" + stack.at(-1) : ""),
   );
+  const attempt = validId(useLocation().get("attempt"));
+  const find = (nodes: Node[] | undefined) =>
+    nodes
+      ?.flatMap((n) => n.intervals)
+      .find((v) => v.attempt_id === attempt && attempt);
+  const here = find(data?.nodes);
+  const extra = useRead<Reply<"getGraph">>(
+    data && attempt && !here
+      ? "runs/" + run.run_id + "/graph?attempt_id=" + attempt
+      : "",
+  );
+  const selected = here ?? find(extra.data?.nodes);
+  function select(v?: Interval) {
+    changeLocation(nav.scope, { attempt: v?.attempt_id });
+  }
   const [now, set] = useState(0);
   useEffect(() => {
     if (!data) return;
@@ -427,6 +442,9 @@ export default function Timeline({ run }: { run: Run }) {
           back={stack.length ? () => page(stack.slice(0, -1)) : undefined}
         />
       </section>
+      {attempt && !selected && (extra.error || extra.data) && (
+        <p role="alert">{extra.error || "Attempt not found in this run."}</p>
+      )}
       {selected && (
         <Attempt
           v={selected}

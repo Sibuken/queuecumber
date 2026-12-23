@@ -165,6 +165,32 @@ def seed(db: psycopg.Connection) -> None:
             "'2026-01-01')*interval '1 day' where run_id=%s",
             (root,),
         )
+        db.execute(
+            """
+            with example as (
+                insert into runs(run_id,namespace,tenant,workflow,input,status,
+                    started_at)
+                values(gen_random_uuid(),'cloud',%s,'cloud.prepare_snapshot.v1','{}',
+                    'RUNNING',now())
+                returning run_id
+            ), step as (
+                insert into steps(run_id,step_id,handler,state)
+                select run_id,'delivery','cloud.prepare_snapshot.v1','RETRY_WAIT'
+                from example returning run_id,step_id
+            ), retry as (
+                insert into commands(run_id,step_id,namespace,due_at,dispatch_no,
+                    pool,registration)
+                select s.run_id,s.step_id,'cloud',now()+interval '1 hour',2,
+                    q.pool,q.registration from step s join commands q on q.run_id=%s
+                returning run_id,step_id
+            )
+            insert into attempts(attempt_id,run_id,step_id,epoch,lease_until,
+                attempt_deadline,token,state,ended_at,message)
+            select gen_random_uuid(),run_id,step_id,1,now(),now(),'{}','DONE',now(),
+                '{"outcome":{"failure":"RETRY_TEST"}}' from retry
+            """,
+            (browser, queued),
+        )
         big = uuid4()
         db.execute(
             "insert into runs(run_id,namespace,tenant,workflow,input) "

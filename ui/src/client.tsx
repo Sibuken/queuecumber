@@ -100,8 +100,9 @@ export async function request<T>(
   bounded(data);
   return data;
 }
-export function useRead<T>(path: string, infra = false) {
+export function useRead<T>(path: string, infra = false, live = true) {
   const nav = useNav();
+  const revision = live ? nav.revision : 0;
   const endpoint = path ? url(nav.scope, path, infra) : "";
   const [state, set] = useState<{ key: string; data?: T; error?: string }>({
     key: "",
@@ -121,7 +122,7 @@ export function useRead<T>(path: string, infra = false) {
           });
       });
     return () => c.abort();
-  }, [endpoint, nav.revision]);
+  }, [endpoint, revision]);
   return state.key === endpoint ? state : { data: undefined, error: undefined };
 }
 export function Paging({

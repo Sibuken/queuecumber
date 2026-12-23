@@ -1333,3 +1333,139 @@ aside button[data-active="true"][aria-expanded="true"] {
   color: var(--accent);
   background: var(--wash);
 }
+.failure {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-top: 16px;
+  border-radius: 10px;
+  padding: 12px 16px;
+  background: var(--warn);
+}
+.failure strong,
+.failure code {
+  color: var(--red);
+}
+.failure code {
+  margin: 4px 0;
+}
+.badge {
+  margin-left: auto;
+  background: #704132;
+  color: #ffddbd;
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-size: 11px;
+}
+.sectionMenu button {
+  gap: 3px;
+  padding-right: 6px;
+}
+.poolGrid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  gap: 16px;
+}
+.poolGrid section {
+  margin: 0;
+}
+.poolGrid h2 {
+  margin-top: 5px;
+}
+.poolGrid small,
+.trend span,
+.sampleTime {
+  color: var(--mute);
+  font-size: 12px;
+}
+.poolSlots {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.poolSlots progress {
+  flex: 1;
+  accent-color: var(--accent);
+}
+.trends {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.trend {
+  display: grid;
+  grid-template-columns: 1fr auto;
+}
+.trend svg,
+.trend strong,
+.trend span {
+  grid-column: 1/-1;
+}
+.trend svg {
+  color: var(--accent);
+  width: 100%;
+  margin: 6px 0;
+}
+.trend:last-child svg {
+  color: var(--info);
+}
+.trend strong {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 20px;
+}
+.trend strong small {
+  font-weight: 400;
+}
+
+.scheduleFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px;
+}
+.scheduleFields label,
+.scheduleFields input,
+.scheduleFields select {
+  min-width: 0;
+  width: 100%;
+}
+.schedulePreview {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+.schedulePreview ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 4px 20px;
+  list-style-position: inside;
+  margin: 6px 0;
+  padding: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.schedulePreview small {
+  color: var(--mute);
+}
+
+.launch .replaceInput {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-direction: row;
+}
+.launch .replaceInput input {
+  width: auto;
+  min-height: auto;
+}
