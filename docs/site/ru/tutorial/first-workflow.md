@@ -30,10 +30,7 @@ docker compose -f examples/labels.compose.yaml run --rm --no-deps client
 ```python
 import asyncio
 
-from sqlalchemy.ext.asyncio import create_async_engine
-
-from queuecumber import App, Client, WorkflowContext
-from queuecumber.settings import JournalSettings
+from queuecumber import App, WorkflowContext
 
 app = App("cloud")
 

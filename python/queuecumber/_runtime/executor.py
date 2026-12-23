@@ -832,6 +832,8 @@ async def main(
             slots=slot_count,
         ),
     )
+    # The registry stays live, but the wire definitions are only needed at startup.
+    del handlers
     reg = await channel.receive()
     if reg.correlation_id != correlation or reg.registered.max_frame_bytes != MAX:
         msg = "handshake"

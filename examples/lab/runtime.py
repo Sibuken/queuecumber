@@ -12,15 +12,14 @@ from tempfile import gettempdir
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from examples.settings import LabSettings
 from queuecumber import ActivityContext, App, WorkflowContext
 from queuecumber.settings import JournalSettings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 app = App("cloud")
 
@@ -44,6 +43,8 @@ def event(kind: str, resource: str, **fields: str) -> None:
 @app.lifespan(pool="async_io")
 async def services() -> AsyncGenerator[Services]:
     """Open resources for one activity executor."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: PLC0415
+
     engine = create_async_engine(
         JournalSettings()
         .dsn.get_secret_value()
@@ -80,6 +81,8 @@ async def dedicated() -> AsyncGenerator[str]:
 @app.activity(name="cloud.short.v1")
 async def short(ctx: ActivityContext[Services], value: str) -> str:
     """Exercise a short database operation and its failure modes."""
+    from sqlalchemy import text  # noqa: PLC0415
+
     async with ctx.resources.sessions() as session:
         identity = session.info.setdefault("identity", str(uuid4()))
         if await session.scalar(text("select 1")) != 1:

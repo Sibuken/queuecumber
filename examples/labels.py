@@ -4,10 +4,7 @@
 
 import asyncio
 
-from sqlalchemy.ext.asyncio import create_async_engine
-
-from queuecumber import App, Client, WorkflowContext
-from queuecumber.settings import JournalSettings
+from queuecumber import App, WorkflowContext
 
 app = App("cloud")
 
@@ -27,6 +24,11 @@ async def pack(ctx: WorkflowContext, order: str) -> str:
 
 async def main() -> None:
     """Run the example with its configured dependencies."""
+    from sqlalchemy.ext.asyncio import create_async_engine  # noqa: PLC0415
+
+    from queuecumber import Client  # noqa: PLC0415
+    from queuecumber.settings import JournalSettings  # noqa: PLC0415
+
     dsn = (
         JournalSettings()
         .dsn.get_secret_value()

@@ -30,10 +30,7 @@ Open `examples/labels.py`. These are the two handlers you just ran.
 ```python
 import asyncio
 
-from sqlalchemy.ext.asyncio import create_async_engine
-
-from queuecumber import App, Client, WorkflowContext
-from queuecumber.settings import JournalSettings
+from queuecumber import App, WorkflowContext
 
 app = App("cloud")
 

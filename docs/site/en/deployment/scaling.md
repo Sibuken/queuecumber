@@ -43,6 +43,16 @@ The planner reserves the minimum for all pools and up to four async slots before
 
 Concurrent async activities share one event loop and process resources. Give each task a separate database session. Pin one slot per process when a handler can block the loop or needs exclusive state. A batch of ten orders can start ten external requests **per slot**. Limit external requests and application connections separately. Compare the [eight-slot measurements](../guides/order-load.md) before scaling up.
 
+### Keep imports in the process that needs them
+
+Each Python executor imports the module named by `QUEUECUMBER_APP`. An import at the top of that module can load a database driver into every process, including those that only run CPU tasks.
+
+- Keep the registry, handlers and their input and output types available when the module loads. The SDK inspects type annotations during registration.
+- If only the producer needs SQLAlchemy, import it in the client entry point as in [labels.py](https://github.com/Sibuken/queuecumber/blob/master/examples/labels.py).
+- If only async activities use the database, import the driver and create the engine inside `@app.lifespan(pool="async_io")`. Dispose of the engine when the lifespan exits. The worker opens the resource before advertising the executor as ready. A process that also handles workflows shares this cost.
+
+To check the effect on Linux, compare the sum of `Pss` from `/proc/<pid>/smaps_rollup` for the supervisor and its executors. Measure after startup, under load and after the queue drains. Keep the slot count and workload fixed. Check throughput, CPU time per workflow and p95 latency alongside memory.
+
 ### What the default costs
 
 We ran three rounds with a single worker, PostgreSQL 15, CPython 3.15 and a 4 CPU, 3 GiB limit per container. This application uses three pools and has no isolated activities. Each workflow calls an async activity and a blocking activity, each waiting 10 ms. The table shows medians at up to 64 concurrent workflows.

@@ -32,17 +32,23 @@ async def test_basic_replay() -> None:
     assert await activate(label, "BOX-17", [], "demo") == {"success": "READY / BOX-17"}
 
 
-def test_worker_catalog_defers_application_drivers() -> None:
+@pytest.mark.parametrize(
+    "target",
+    ["examples.catalog:app", "examples.labels:app", "release"],
+)
+def test_ac201_worker_catalog_defers_application_drivers(target: str) -> None:
     root = Path(__file__).resolve().parents[2]
-    subprocess.run(
+    subprocess.run(  # noqa: S603 - Targets are fixed local examples.
         [
             sys.executable,
             "-c",
             (
-                "import sys, examples.catalog; "
+                "import sys; from queuecumber._runtime.registry import load_app; "
+                "load_app(sys.argv[1]); "
                 "assert not {'sqlalchemy', 'psycopg', 'prefect', 'procrastinate'} "
                 ".intersection(sys.modules)"
             ),
+            target,
         ],
         cwd=root,
         env={**os.environ, "PYTHONPATH": str(root / "python")},
