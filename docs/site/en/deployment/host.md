@@ -1,6 +1,6 @@
 # Run a worker under systemd
 
-The 0.7.0 Linux wheel contains the CLI, worker, Python SDK and embedded migrations. Use CPython 3.14 or 3.15 on x86-64 or ARM64 with glibc 2.28 or newer. You can check the host with `uname -m` and `getconf GNU_LIBC_VERSION`. Rust and Cargo are only needed when building from source.
+The 0.7.1 Linux wheel contains the CLI, worker, Python SDK and embedded migrations. Use CPython 3.14 or 3.15 on x86-64 or ARM64 with glibc 2.28 or newer. You can check the host with `uname -m` and `getconf GNU_LIBC_VERSION`. Rust and Cargo are only needed when building from source.
 
 Place your application in `/opt/queuecumber`. To follow the example, copy [labels.py](https://github.com/Sibuken/queuecumber/blob/master/examples/labels.py) there. The examples live outside the wheel. Create the environment as an unprivileged user.
 
@@ -15,7 +15,7 @@ python3.14 -m venv .venv
 For an offline host, skip this command and use the next section.
 
 ```bash
-python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.7.0'
+python -m pip install --only-binary=:all: 'queuecumber[postgres]==0.7.1'
 ```
 
 ## Install offline
@@ -27,7 +27,7 @@ For Python 3.15, choose the matching `offline-cp315-*` artifact and create the e
 You can also prepare an empty directory on a connected host with the same Python version, architecture and glibc. Download all wheels including the PostgreSQL dependencies.
 
 ```bash
-python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.7.0'
+python3.14 -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.7.1'
 (cd wheelhouse && sha256sum *.whl > SHA256SUMS)
 ```
 
@@ -35,12 +35,12 @@ Transfer the directory to `/opt/queuecumber/wheelhouse`. On the target, verify t
 
 ```bash
 (cd wheelhouse && sha256sum -c SHA256SUMS)
-python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.7.0'
+python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.7.1'
 ```
 
 ## Verify the installation
 
-Run these checks in the activated environment. Expect `queuecumber 0.7.0` and a catalog containing `orders.pack.v1`. If pip cannot find a compatible wheel, check the package named in the error. An internal mirror also needs native dependencies such as `psycopg-binary` for the target platform. Keep `--only-binary=:all:` to prevent a source build.
+Run these checks in the activated environment. Expect `queuecumber 0.7.1` and a catalog containing `orders.pack.v1`. If pip cannot find a compatible wheel, check the package named in the error. An internal mirror also needs native dependencies such as `psycopg-binary` for the target platform. Keep `--only-binary=:all:` to prevent a source build.
 
 ```bash
 python -m pip check

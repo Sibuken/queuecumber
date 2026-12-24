@@ -4,13 +4,15 @@
 
 import asyncio
 import logging
+from collections.abc import AsyncGenerator, Awaitable, Callable  # noqa: TC003 - Public runtime annotations.
 from contextlib import asynccontextmanager, suppress
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import psycopg
 from sqlalchemy import URL, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from queuecumber.backend import RunKey  # noqa: TC001 - Public runtime annotations.
 from queuecumber.codec import encode
 from queuecumber.routing import (
     ActiveRunNotFound,
@@ -19,11 +21,6 @@ from queuecumber.routing import (
     RunNotSignalable,
     SignalConflict,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
-
-    from queuecumber.backend import RunKey
 
 _LOG = logging.getLogger(__name__)
 _RUN_DONE_CHANNEL = "qc_run_done"

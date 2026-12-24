@@ -4,12 +4,12 @@ A support engineer needs to check orders for `shop` in the `cloud` namespace of 
 
 ## Install the browser panel
 
-Download `queuecumber-panel-v0.7.0.tar.gz` from the [0.7.0 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.7.0). Check the archive's SHA-256 against the digest shown on GitHub. Extract it to a new directory readable by the gateway process. The wheel provides the gateway and the archive provides the compiled panel.
+Download `queuecumber-panel-v0.7.1.tar.gz` from the [0.7.1 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.7.1). Check the archive's SHA-256 against the digest shown on GitHub. Extract it to a new directory readable by the gateway process. The wheel provides the gateway and the archive provides the compiled panel.
 
 ```bash
-mkdir panel-0.7.0
-tar -xzf queuecumber-panel-v0.7.0.tar.gz -C panel-0.7.0
-export QUEUECUMBER_UI_DIR="$PWD/panel-0.7.0"
+mkdir panel-0.7.1
+tar -xzf queuecumber-panel-v0.7.1.tar.gz -C panel-0.7.1
+export QUEUECUMBER_UI_DIR="$PWD/panel-0.7.1"
 ```
 
 Pass this variable to every gateway replica. The directory contains a `current` file and a subdirectory named after the manifest digest. After starting the gateway, compare `GET /ui-version` with the contents of `current`.

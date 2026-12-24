@@ -211,8 +211,18 @@ assert all(
             "-c",
             """from importlib.util import find_spec
 from queuecumber import App, Client
+from queuecumber.backend import RunKey
 from queuecumber.outbox import Outbox, OutboxStart
+from queuecumber.postgres import Postgres
+from inspect import signature
+from typing import get_type_hints
+from sqlalchemy.ext.asyncio import AsyncSession
 import sys
+for method in (Outbox.enqueue, Outbox.get):
+    assert signature(method).parameters["session"].annotation is AsyncSession
+    assert get_type_hints(method)["session"] is AsyncSession
+assert "workflow_id" in signature(Outbox.enqueue).parameters
+assert signature(Postgres.result).parameters["key"].annotation is RunKey
 assert find_spec('alembic') is None and 'google.protobuf' not in sys.modules
 assert OutboxStart.__tablename__ == "qc_starts"
 assert Outbox(App('cloud'), 'cloud', 'shop').tenant == "shop"

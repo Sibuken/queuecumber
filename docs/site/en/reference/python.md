@@ -1,6 +1,6 @@
 # Python SDK
 
-Import public names from `queuecumber`. Queuecumber 0.7.0 supports Python 3.14 and 3.15. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
+Import public names from `queuecumber`. Queuecumber 0.7.1 supports Python 3.14 and 3.15. See [Your first workflow](../tutorial/first-workflow.md) for a complete application.
 
 [Client](client.md) · [Handlers and contexts](handlers.md) · [HTTP API](http.md)
 

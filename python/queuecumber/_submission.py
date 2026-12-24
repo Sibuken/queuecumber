@@ -5,17 +5,14 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable  # noqa: TC003 - Public runtime annotations.
+from typing import Any
 from uuid import uuid4
 
+from .activity import InputT, T  # noqa: TC001 - Public runtime annotations.
+from .app import App  # noqa: TC001 - Public runtime annotations.
 from .codec import encode, typed
 from .workflow import Handler
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from .activity import InputT, T
-    from .app import App
 
 
 class Submission:

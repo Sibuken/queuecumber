@@ -2,22 +2,26 @@
 
 A release can change the Python SDK, Rust worker and PostgreSQL journal independently. Treat the application build ID as a separate value. A successful package install tells you nothing about replaying open orders.
 
-## From 0.6.x to 0.7.0
+## From 0.7.0 to 0.7.1
+
+Update the package and restart processes that use it. The patch fixes a `NameError` when tools call `inspect.signature()` or `typing.get_type_hints()` on methods such as `Outbox.enqueue`, `Outbox.get` and `Postgres.result`. The journal stays at V13. Neither the journal nor the application outbox needs a migration.
+
+## From 0.6.x to 0.7.1
 
 Back up the journal and schedule a maintenance window. V13 builds a partial index on open runs, which can block writes during migration. Pause producers, drain workers and stop old workers and gateways.
 
-1. Install 0.7.0. With the journal owner connection and your application registry, run `queuecumber db migrate`. Verify [revision 13](../backend/migrations.md) in `queuecumber.schema_migrations`. The separate application outbox needs no migration.
+1. Install 0.7.1. With the journal owner connection and your application registry, run `queuecumber db migrate`. Verify [revision 13](../backend/migrations.md) in `queuecumber.schema_migrations`. The separate application outbox needs no migration.
 2. If you use `qc_worker`, reapply the grants from `queuecumber db sql roles` as the schema owner. Review equivalent grants on `signal_receipts` for custom roles.
 3. Start the new workers and gateway with the [matching panel](access.md). Check a test run before resuming producers. Keep the existing run-ID API for retries that began on 0.6.x. Only [signals sent by workflow ID](../examples/volume-events.md) create cross-run receipts.
 
-## From 0.5.0 to 0.7.0
+## From 0.5.0 to 0.7.1
 
 **Export any operator audit records you need before migrating.** V12 drops the operator, reason, request and outcome columns. The remaining command receipts support retries. They cannot reconstruct the old audit trail.
 
 1. Back up the journal and rehearse on a restored copy. Review the [storage budget](../backend/maintenance.md). V9 rewrites log buffers and the coordinator can evict older logs before their usual expiry.
 2. Remove `audit.read`, calls to the audit endpoint, `--reason` in CLI commands and `reason` in management payloads and in `Client.resume()` and `Client.rerun()`. Resolve outstanding requests first. A retry with an old key and a changed body can return HTTP 409. Look up the original run before issuing a new key.
 3. Pause producers, drain workers and stop old workers and gateways. Run `queuecumber db migrate` with the new application registry. Check [revisions 9 through 13](../backend/migrations.md) and reapply worker grants if using `qc_worker`. Leave the application outbox unchanged.
-4. Start matching 0.7.0 workers, gateways, panel assets and clients. Verify a test order before resuming production. To roll back, restore the backup with the previous binaries and [reconcile external operations](../guides/restore.md).
+4. Start matching 0.7.1 workers, gateways, panel assets and clients. Verify a test order before resuming production. To roll back, restore the backup with the previous binaries and [reconcile external operations](../guides/restore.md).
 
 ## Earlier releases
 

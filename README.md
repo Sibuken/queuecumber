@@ -74,12 +74,12 @@ docker compose -f examples/labels.compose.yaml down -v
 
 ## Install Queuecumber
 
-The 0.7.0 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
+The 0.7.1 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
 
 ```sh
 uv venv --python 3.14
 . .venv/bin/activate
-uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.7.0'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.7.1'
 queuecumber --version
 ```
 
@@ -87,7 +87,7 @@ For [one local workflow](docs/site/en/tutorial/quickstart.md), omit `[postgres]`
 
 **Upgrading from 0.5.0 or earlier?** Export any operator audit history you need before migrating. Revision 12 removes those records and keeps technical receipts for retries. Follow the [upgrade procedure](docs/site/en/deployment/upgrade.md) before switching workers and clients.
 
-The [0.7.0 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.7.0) includes a ready-to-serve [management panel](docs/site/en/deployment/access.md). You can now [send a signal by workflow ID](docs/site/en/examples/volume-events.md) and safely retry after the original run has finished. [Migrate the journal to V13](docs/site/en/deployment/upgrade.md) and refresh worker grants before upgrading the clients.
+The [0.7.1 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.7.1) includes a ready-to-serve [management panel](docs/site/en/deployment/access.md). You can now [send a signal by workflow ID](docs/site/en/examples/volume-events.md) and safely retry after the original run has finished. Upgrading from 0.7.0 requires no migration. If you use 0.6.x, [migrate the journal to V13](docs/site/en/deployment/upgrade.md) and refresh worker grants before upgrading the clients.
 
 ## Architecture
 

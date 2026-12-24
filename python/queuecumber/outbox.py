@@ -3,20 +3,17 @@
 """SQLAlchemy mappings owned by Queuecumber in the business database."""
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - Public runtime annotations.
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from ._submission import Submission
-
-if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
-
-    from .activity import InputT, T
-    from .workflow import Handler
+from .activity import InputT, T  # noqa: TC001 - Public runtime annotations.
+from .workflow import Handler  # noqa: TC001 - Public runtime annotations.
 
 
 class _OutboxBase(DeclarativeBase):

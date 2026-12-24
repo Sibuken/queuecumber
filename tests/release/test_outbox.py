@@ -2,7 +2,9 @@
 
 """AC-703. The business database installer is independent of the worker."""
 
+from inspect import getmembers, isfunction, signature
 from pathlib import Path
+from typing import get_type_hints
 
 import pytest
 from sqlalchemy import inspect, select
@@ -11,6 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from queuecumber import App, WorkflowContext
 from queuecumber.outbox import Outbox, OutboxStart
+from queuecumber.postgres import Postgres
+
+
+@pytest.mark.parametrize("adapter", [Outbox, Postgres])
+def test_ac703_adapter_annotations(adapter: type[Outbox | Postgres]) -> None:
+    for name, method in getmembers(adapter, isfunction):
+        if name.startswith("_") and name != "__init__":
+            continue
+        signature(method)
+        assert "return" in get_type_hints(method)
 
 
 def test_ac703_business_migration() -> None:
