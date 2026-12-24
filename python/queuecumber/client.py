@@ -11,6 +11,7 @@ from ._submission import Submission
 from .activity import InputT, T, WorkflowFailed
 from .backend import Backend, RunKey
 from .codec import schema_id, typed
+from .routing import ActiveRunNotFound, AmbiguousActiveRun, WorkflowRouting
 from .scheduling import ScheduleOptions, schedule_definition
 
 if TYPE_CHECKING:
@@ -263,6 +264,71 @@ class Client(Submission):
         name = await self.backend.workflow(self._key(run_id))
         return RunHandle(self, run_id, self.app.handlers[name].output)
 
+    def _routing(self) -> WorkflowRouting:
+        if not isinstance(self.backend, WorkflowRouting):
+            msg = "This backend does not support workflow ID routing"
+            raise NotImplementedError(msg)
+        return self.backend
+
+    def _address(self, workflow_id: str) -> dict[str, Any]:
+        if not isinstance(workflow_id, str) or not workflow_id:
+            msg = "Expected a nonempty workflow_id"
+            raise ValueError(msg)
+        return {
+            "namespace": self.namespace,
+            "tenant": self.tenant,
+            "workflow_id": workflow_id,
+        }
+
+    async def _target(
+        self,
+        request: dict[str, Any],
+        action: str,
+    ) -> tuple[str, str] | None:
+        targets = await self._routing().workflow_targets(request)
+        for run_id, _ in targets:
+            self.check(action, run_id)
+        if len(targets) > 1:
+            raise AmbiguousActiveRun(request["workflow_id"])
+        return targets[0] if targets else None
+
+    async def get_active_run(self, *, workflow_id: str) -> RunHandle[Any] | None:
+        """Find the only open run at this address, or return None."""
+        target = await self._target(self._address(workflow_id), "read")
+        if target is None:
+            return None
+        run_id, name = target
+        return RunHandle(self, run_id, self.app.handlers[name].output)
+
+    async def signal_by_workflow_id(
+        self,
+        *,
+        workflow_id: str,
+        value: object,
+        signal_id: str,
+        expected_run_id: str | None = None,
+    ) -> int:
+        """Deliver once per scoped address and signal ID within receipt retention."""
+        request = self._address(workflow_id)
+        if not isinstance(signal_id, str) or not signal_id:
+            msg = "Expected a nonempty signal_id"
+            raise ValueError(msg)
+        request["id"] = signal_id
+        if self.authorize is not None:
+            # Run application policy outside the write transaction. The journal
+            # must check this independent guard even on an acknowledged retry.
+            target = await self._target(request, "signal")
+            if target is None:
+                raise ActiveRunNotFound(workflow_id)
+            request["authorized_run"] = target[0]
+        schema = type(value)
+        request.update(
+            schema=schema_id(schema),
+            value=typed(schema, value),
+            expected_run_id=expected_run_id,
+        )
+        return await self._routing().route_signal(request)
+
     async def summary(self, run_id: str) -> dict[str, int]:
         """Count child runs by status."""
         await self.get_run(run_id)
@@ -349,6 +415,7 @@ class Client(Submission):
         requests: Sequence[InputT],
         *,
         idempotency_keys: Sequence[str] | None = None,
+        workflow_ids: Sequence[str | None] | None = None,
         session: object | None = None,
     ) -> list[RunHandle[T]]:
         """Submit independent runs atomically and return handles in input order.
@@ -368,12 +435,23 @@ class Client(Submission):
         ):
             msg = "Expected one nonempty idempotency key per request"
             raise ValueError(msg)
+        if workflow_ids is not None and (
+            isinstance(workflow_ids, (str, bytes, bytearray))
+            or len(workflow_ids) != len(requests)
+            or any(
+                key is not None and (not isinstance(key, str) or not key)
+                for key in workflow_ids
+            )
+        ):
+            msg = "Expected one nonempty workflow ID or None per request"
+            raise ValueError(msg)
         if not requests:
             return []
         items = [
             self.start_request(
                 workflow,
                 request,
+                workflow_id=workflow_ids[i] if workflow_ids is not None else None,
                 idempotency_key=idempotency_keys[i]
                 if idempotency_keys is not None
                 else None,

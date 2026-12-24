@@ -24,8 +24,20 @@ async def _commit_orders(source: str) -> None:
     async with AsyncSession(engine) as session:
         for i in range(3):
             await session.execute(text("insert into orders values(:n)"), {"n": i})
-            intent = await outbox.enqueue(session, empty, str(i), key=str(i))
-            repeat = await outbox.enqueue(session, empty, str(i), key=str(i))
+            intent = await outbox.enqueue(
+                session,
+                empty,
+                str(i),
+                key=str(i),
+                workflow_id=f"order/{i}",
+            )
+            repeat = await outbox.enqueue(
+                session,
+                empty,
+                str(i),
+                key=str(i),
+                workflow_id=f"order/{i}",
+            )
             assert repeat.request["run"] == intent.request["run"]
             assert await outbox.get(session, empty, key=str(i)) is intent
             with pytest.raises(ValueError, match="outbox key conflict"):
@@ -171,6 +183,9 @@ def outbox(lab: Lab) -> None:
         db.execute("update qc_starts set due=now()")
         assert json.loads(cli("status"))["pending"] == 2
         assert json.loads(cli("relay")) == {"delivered": 2}
+        assert lab.one(
+            "select array_agg(workflow_id order by workflow_id) from runs",
+        ) == ["order/0", "order/1"]
         assert json.loads(cli("relay")) == {"delivered": 0}
         assert json.loads(cli("status"))["pending"] == 0
         assert db.execute("select count(*) from orders").fetchone() == (2,)

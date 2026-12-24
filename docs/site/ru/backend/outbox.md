@@ -50,6 +50,7 @@ async def accept(engine, order_id: str, units: int) -> None:
             fulfill,
             Parcel(order_id, units),
             key=f"pack-{order_id}",
+            workflow_id=f"order/{order_id}",
         )
 ```
 

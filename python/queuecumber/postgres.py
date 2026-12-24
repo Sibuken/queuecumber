@@ -12,6 +12,13 @@ from sqlalchemy import URL, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from queuecumber.codec import encode
+from queuecumber.routing import (
+    ActiveRunNotFound,
+    AmbiguousActiveRun,
+    RunChanged,
+    RunNotSignalable,
+    SignalConflict,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -31,6 +38,18 @@ _START_MANY = text("""
     from jsonb_array_elements(cast(:request as jsonb)->'items')
          with ordinality as batch(item,position)
 """)
+_TARGETS = text("""
+    select recipient::text, handler
+    from queuecumber.workflow_targets(cast(:request as jsonb))
+""")
+_ROUTE = text("select queuecumber.route_signal(cast(:request as jsonb))")
+_ROUTE_ERRORS = {
+    "missing": ActiveRunNotFound,
+    "ambiguous": AmbiguousActiveRun,
+    "changed": RunChanged,
+    "unavailable": RunNotSignalable,
+    "conflict": SignalConflict,
+}
 _WORKFLOW = text("""
     select workflow from queuecumber.runs
     where run_id=:run and namespace=:ns and tenant=:tenant
@@ -266,6 +285,20 @@ class Postgres:
             return (await session.execute(statement, params)).scalar_one()
         async with self.engine.begin() as conn:
             return (await conn.execute(statement, params)).scalar_one()
+
+    async def workflow_targets(self, request: dict[str, Any]) -> list[tuple[str, str]]:
+        """Look up scoped candidates for reads and authorization."""
+        async with self.engine.connect() as conn:
+            rows = await conn.execute(_TARGETS, {"request": encode(request).decode()})
+            return [(run_id, name) for run_id, name in rows]
+
+    async def route_signal(self, request: dict[str, Any]) -> int:
+        """Commit a routed signal and its receipt together."""
+        async with self.engine.begin() as conn:
+            result = await conn.scalar(_ROUTE, {"request": encode(request).decode()})
+            if isinstance(result, int):
+                return result
+            raise _ROUTE_ERRORS[result](request["workflow_id"])
 
     async def workflow(self, key: RunKey) -> str:
         """Look up the registered workflow for a scoped run."""

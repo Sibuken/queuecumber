@@ -433,3 +433,19 @@ async def test_batch_is_validated_before_dispatch() -> None:
     with pytest.raises(PermissionError):
         await denied.start_many(label, ["box"])
     assert backend.commands == []
+
+
+async def test_business_addresses() -> None:
+    backend = RecordingBackend()
+    client = Client(app, "cloud", "shop", backend=backend)
+    await client.start_many(label, ["A", "B"], workflow_ids=["box/A", None])
+    items = backend.commands[0][1]["items"]
+    assert [item["workflow_id"] for item in items] == ["box/A", None]
+    for ids in (["single"], ["ok", ""], "ab"):
+        with pytest.raises((ValueError, TypeError)):
+            await client.start_many(label, ["A", "B"], workflow_ids=ids)
+    with pytest.raises(NotImplementedError):
+        await client.get_active_run(workflow_id="box/A")
+    with pytest.raises(NotImplementedError):
+        await client.signal_by_workflow_id(workflow_id="box/A", signal_id="x", value=1)
+    assert len(backend.commands) == 1

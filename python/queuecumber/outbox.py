@@ -71,6 +71,7 @@ class Outbox(Submission):
         value: InputT,
         *,
         key: str,
+        workflow_id: str | None = None,
     ) -> OutboxStart:
         """Insert an intent, or return the existing one for an identical request."""
         if not key or not session.in_transaction():
@@ -80,6 +81,7 @@ class Outbox(Submission):
             workflow,
             value,
             idempotency_key=key,
+            workflow_id=workflow_id,
             request_ttl=172800,
         )
         statement = insert(OutboxStart).values(

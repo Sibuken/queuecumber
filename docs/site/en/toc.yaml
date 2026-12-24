@@ -28,6 +28,8 @@ items:
     href: examples/index.md
   - name: First workflow, retries and approval
     href: examples/hello.md
+  - name: Route storage events by workflow ID
+    href: examples/volume-events.md
   - name: FastAPI and SQLAlchemy
     href: examples/orders.md
   - name: I/O, CPU and mixed workloads

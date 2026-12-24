@@ -15,7 +15,7 @@
 В каждом Python-окружении, которое работает с базой, установите зависимости PostgreSQL. В них входят psycopg и SQLAlchemy. Поддерживаются ветки SQLAlchemy 2.0 начиная с 2.0.44 и 2.1. Для установки пакета используйте первую команду, для разработки из корня репозитория с установленным Rust — вторую.
 
 ```bash
-uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.6.1'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.7.0'
 uv sync --locked --extra postgres
 ```
 

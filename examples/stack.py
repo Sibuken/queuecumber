@@ -254,6 +254,8 @@ def _arguments() -> argparse.Namespace:
             "orders",
             "retry",
             "approval",
+            "webhook",
+            "volume-events",
             "migrate",
             "bench",
         ],
@@ -425,9 +427,12 @@ def _examples(
     for name, result in [
         ("retry", "BOX-17 found on attempt 2"),
         ("approval", "BOX-17 approved"),
+        ("webhook", "PKG-17 signed by Sam"),
     ]:
         if check or args.demo == name:
             sample("hello." + name, result)
+    if check or args.demo == "volume-events":
+        sample("volume_events", "Second resize: 200 GiB")
     if orders or args.demo in ("io", "mixed"):
         os.environ["QUEUECUMBER_OUTBOX_DSN"] = dsn("orders")
     if check or args.demo in ("io", "cpu", "mixed"):

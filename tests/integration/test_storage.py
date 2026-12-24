@@ -47,6 +47,7 @@ _JOURNAL_MIGRATIONS = [
     (10, "completion_writes"),
     (11, "retention_probes"),
     (12, "command_receipts"),
+    (13, "workflow_signals"),
 ]
 
 
@@ -227,6 +228,7 @@ async def test_ac103_start_many(db: psycopg.Connection) -> None:
                 requests,
                 session=tx,
                 idempotency_keys=keys,
+                workflow_ids=["vol-2", "vol-1"],
             )
             assert db.execute(
                 "select count(*) from runs where tenant='batch-client'",
@@ -236,10 +238,19 @@ async def test_ac103_start_many(db: psycopg.Connection) -> None:
             prepare_snapshot,
             requests,
             idempotency_keys=keys,
+            workflow_ids=["vol-2", "vol-1"],
         )
         assert handles[0].run_id != handles[1].run_id
         for req, key, handle in zip(requests, keys, handles, strict=True):
-            retry = await client.start(prepare_snapshot, req, idempotency_key=key)
+            found = await client.get_active_run(workflow_id=req.volume_id)
+            assert found is not None
+            assert found.run_id == handle.run_id
+            retry = await client.start(
+                prepare_snapshot,
+                req,
+                idempotency_key=key,
+                workflow_id=req.volume_id,
+            )
             assert retry.run_id == handle.run_id
         with pytest.raises(Exception, match="key conflict"):
             await client.start_many(

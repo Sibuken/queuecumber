@@ -6,7 +6,7 @@
 uv run --locked python -m examples.hello.basic
 ```
 
-## Сравните три workflow
+## Сравните workflow
 
 {% list tabs %}
 
@@ -22,17 +22,27 @@ uv run --locked python -m examples.hello.basic
 
   {% code "/examples/hello/approval.py" lang="python" %}
 
+- tracking.py
+
+  {% code "/examples/hello/tracking.py" lang="python" %}
+
+- webhook.py
+
+  {% code "/examples/hello/webhook.py" lang="python" %}
+
 {% endlist %}
 
-Для двух следующих примеров [подготовьте Docker Compose](index.md). Каждая команда запускает собственный воркер и экземпляр PostgreSQL.
+Для следующих примеров [подготовьте Docker Compose](index.md). Каждая команда запускает собственный воркер и экземпляр PostgreSQL.
 
 ```bash
 uv run --project examples --locked python -m examples.stack retry
 uv run --project examples --locked python -m examples.stack approval
+uv run --project examples --locked python -m examples.stack webhook
 ```
 
 - **retry.py** вызывает `TemporaryFailure` при первой попытке. После второй вы увидите `BOX-17 found on attempt 2`.
 - **approval.py** отправляет сигнал ожидающему запуску. Ожидаемый результат — `BOX-17 approved`. Чтобы проверить таймаут, уберите отправку сигнала и увеличьте таймаут клиента до 75 секунд. Через 60 секунд время ожидания workflow истечёт.
+- **webhook.py** отправляет [типизированный сигнал по номеру посылки](../reference/client.md), затем повторяет его из нового клиента после завершения запуска. Вы увидите `PKG-17 signed by Sam`. Импортируйте `Delivered` из одного модуля в обоих процессах, поскольку имя модуля входит в идентификатор схемы.
 
 ## Сохраните результат в журнале
 

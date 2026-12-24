@@ -55,6 +55,7 @@ orders = ["BOX-17", "BOX-18"]
 handles = await client.start_many(
     pack,
     orders,
+    workflow_ids=[f"order/{order}" for order in orders],
     idempotency_keys=[f"pack-{order}" for order in orders],
 )
 for order, handle in zip(orders, handles, strict=True):

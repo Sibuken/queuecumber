@@ -15,7 +15,7 @@ A backend is the part of the Python client that sends commands and reads run sta
 Install the PostgreSQL extra in each Python environment that uses the database. It includes psycopg and supports SQLAlchemy 2.0 from 2.0.44 and the 2.1 series. Use the first command for an installed package or the second for development from the repository root with Rust installed.
 
 ```bash
-uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.6.1'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.7.0'
 uv sync --locked --extra postgres
 ```
 

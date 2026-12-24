@@ -60,6 +60,53 @@ Returns a typed `RunHandle`. The workflow must belong to this app. The request m
 
 `FAILED`, `CANCELLED`, `TIMED_OUT` and `NON_DETERMINISTIC` raise `WorkflowFailed` from `result()`. A run under review may wait indefinitely. `TimeoutError` stops local waiting. The run can continue. A missing run can raise SQLAlchemy `NoResultFound` with PostgreSQL.
 
+## Route a signal by workflow ID
+
+Requires [journal migration V13](../backend/migrations.md). Use a stable business address at submission. A webhook can deliver a typed event using only this address and the provider's message ID. The [carrier example](../examples/hello.md) also retries after the workflow finishes.
+
+```python
+from examples.hello.tracking import Delivered, track
+
+address = "carrier/PKG-17"
+handle = await client.start(track, "PKG-17", workflow_id=address)
+seq = await client.signal_by_workflow_id(
+    workflow_id=address,
+    value=Delivered("Sam"),
+    signal_id="event-401",
+)
+```
+
+To pin a message to an observed run, pass its ID as a guard. This example shows an alternative first delivery. Keep the same guard for retries.
+
+```python
+current = await client.get_active_run(workflow_id=address)
+if current is not None:
+    seq = await client.signal_by_workflow_id(
+        workflow_id=address,
+        value=Delivered("Sam"),
+        signal_id="event-401",
+        expected_run_id=current.run_id,
+    )
+```
+
+Both calls use the client's namespace and tenant. The optional authorization callback receives `read` or `signal` and the concrete run ID, including on retries. Access denial raises `PermissionError`. Lookup returns a `RunHandle` for one open run or `None`. Every run without a closure timestamp counts toward ambiguity, including runs under review. Import the following exceptions from `queuecumber`.
+
+| Exception | When it occurs |
+| --- | --- |
+| `ActiveRunNotFound` | No open recipient for a new signal. Retry if the start transaction or outbox relay is still pending. |
+| `AmbiguousActiveRun` | Multiple open runs share the address. Both calls fail. A guard cannot select one of them. |
+| `RunChanged` | The run changed during delivery or the guard differs from the original or current recipient. |
+| `RunNotSignalable` | A new signal targets a run that is closing, stopped, under review or non-deterministic. |
+| `SignalConflict` | A repeated message ID has a different schema or value. |
+
+The returned integer is the sequence of the accepted signal. Acknowledge the external message after the call succeeds. The worker can consume it later, even if it had not reached `wait_signal` at commit time. A signal sent before the start commits needs a retry.
+
+PostgreSQL checks the receipt for `(namespace, tenant, workflow_id, signal_id)` **before** finding a new recipient. An identical retry returns the original sequence even after completion or replacement. Receipts become eligible for cleanup once the run closes and `retention.receipt_ttl` has elapsed since acceptance (90 days by default). Keep this window at least as long as broker retries. After cleanup the same ID can reach another run. Use the same API on every attempt. Direct `signal(run_id, ...)` only deduplicates within that run.
+
+A late **first** delivery without a guard goes to the current run. When a resource can be reused, include the operation ID in the address, for example `volume/123/operation/456`, or attach the original run ID when producing the event. Follow [two consecutive volume resizes](../examples/volume-events.md) to see both cases with a running worker.
+
+For [batch submission](../guides/start.md), pass `workflow_ids` to `start_many` with one ID or `None` per input. The array follows input order and is independent of `idempotency_keys`. [Outbox.enqueue](../backend/outbox.md) accepts `workflow_id` for a separate business database.
+
 ## Change a run or schedule
 
 | Awaitable | Contract and example |

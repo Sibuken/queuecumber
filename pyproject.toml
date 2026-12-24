@@ -1,6 +1,6 @@
 [project]
 name = "queuecumber"
-version = "0.6.1"
+version = "0.7.0"
 description = "Python SDK, CLI and worker for durable Queuecumber workflows on PostgreSQL"
 readme = "python/README.md"
 license = "Apache-2.0"
@@ -141,6 +141,7 @@ runtime-evaluated-decorators = [
 
 # Tutorial results and benchmark progress go to stdout or stderr.
 "examples/hello/*.py" = ["T201"]
+"examples/volume_events/__main__.py" = ["T201"]
 "examples/from_prefect/*.py" = ["T201"]
 "examples/lab/runtime.py" = ["T201"]
 "examples/lab/memload.py" = ["T201"]

@@ -17,6 +17,13 @@ from .app import ActivityDecorator, App
 from .backend import Backend, RunKey
 from .client import Client, RunHandle
 from .codec import encode, schema_id, typed
+from .routing import (
+    ActiveRunNotFound,
+    AmbiguousActiveRun,
+    RunChanged,
+    RunNotSignalable,
+    SignalConflict,
+)
 from .scheduling import route, schedule_definition, selector
 from .workflow import (
     ChildCall,
@@ -32,9 +39,11 @@ from .workflow import (
 )
 
 __all__ = [
+    "ActiveRunNotFound",
     "ActivityContext",
     "ActivityDecorator",
     "ActivityError",
+    "AmbiguousActiveRun",
     "App",
     "Backend",
     "ChildCall",
@@ -47,8 +56,11 @@ __all__ = [
     "OnFailure",
     "Outcome",
     "RetryPolicy",
+    "RunChanged",
     "RunHandle",
     "RunKey",
+    "RunNotSignalable",
+    "SignalConflict",
     "Suspend",
     "T",
     "TemporaryFailure",

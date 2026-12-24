@@ -4,6 +4,19 @@ A customer submits an order to FastAPI. The API saves it in PostgreSQL and start
 
 An HTTP 202 tells the caller the orchestrator accepted the run. The order can still be waiting for a worker. For a customer waiting for the quote, look at the **time to commit**.
 
+## Workflow ID routing and order throughput
+
+Does the new index slow down applications that never send signals? We compared the 0.6.1 release (journal V12) with 0.7.0, which adds [signals by workflow ID](../examples/volume-events.md) (V13). Both used the same Docker ARM64 host, PostgreSQL 15.20 and one worker with two async I/O slots. Each build processed three rounds of 400 orders per scenario, with 12 clients and a 100 ms carrier delay. We excluded warmup and ran the two builds separately.
+
+| Journal | Orders/request | Orders/s | Workflows/s | Commit p95, s | CPU ms/order | Journal CPU ms/order | Stack peak, MiB | Journal WAL KiB/workflow |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| V12 | 1 | 16.61 | 16.60 | 22.27 | 29.51 | 13.35 | 439.0 | 26.02 |
+| V13 | 1 | 16.48 | 16.47 | 22.45 | 31.02 | 14.16 | 427.4 | 26.19 |
+| V12 | 10 | 157.30 | 15.66 | 2.31 | 4.30 | 1.21 | 429.1 | 27.98 |
+| V13 | 10 | 154.79 | 15.41 | 2.36 | 4.45 | 1.22 | 422.2 | 28.51 |
+
+Each build completed 2,400 orders across 1,320 workflows. The candidate passed all 38 profile checks. These figures measure the whole order path. Use `make bench-workflow-signals` to measure the cost of sending signals separately.
+
 ## Comparing a PostgreSQL queue with a workflow engine
 
 On 23 December 2026 we ran the same FastAPI order handler on Docker ARM64 with 10 logical CPUs and 11.7 GiB of RAM. Each stack had separate PostgreSQL 15.20 databases for orders and orchestration. The carrier waited 100 ms per order. The API accepted up to 12 concurrent submissions. Each run excluded 16 warmup orders.

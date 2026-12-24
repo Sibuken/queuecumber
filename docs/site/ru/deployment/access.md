@@ -4,12 +4,12 @@
 
 ## Установите панель
 
-Скачайте `queuecumber-panel-v0.6.1.tar.gz` со [страницы релиза 0.6.1](https://github.com/Sibuken/queuecumber/releases/tag/v0.6.1). Сверьте SHA-256 архива с контрольной суммой на GitHub. Распакуйте его в новый каталог, доступный шлюзу для чтения. Шлюз входит в wheel, а готовая панель поставляется в архиве.
+Скачайте `queuecumber-panel-v0.7.0.tar.gz` со [страницы релиза 0.7.0](https://github.com/Sibuken/queuecumber/releases/tag/v0.7.0). Сверьте SHA-256 архива с контрольной суммой на GitHub. Распакуйте его в новый каталог, доступный шлюзу для чтения. Шлюз входит в wheel, а готовая панель поставляется в архиве.
 
 ```bash
-mkdir panel-0.6.1
-tar -xzf queuecumber-panel-v0.6.1.tar.gz -C panel-0.6.1
-export QUEUECUMBER_UI_DIR="$PWD/panel-0.6.1"
+mkdir panel-0.7.0
+tar -xzf queuecumber-panel-v0.7.0.tar.gz -C panel-0.7.0
+export QUEUECUMBER_UI_DIR="$PWD/panel-0.7.0"
 ```
 
 Передайте переменную всем репликам шлюза. В каталоге находятся файл `current` и подкаталог с именем, равным контрольной сумме манифеста. После запуска шлюза сравните ответ `GET /ui-version` с содержимым `current`.

@@ -67,6 +67,13 @@ The `queuecumber.backend.ClientCommand` type lists every operation accepted by `
 
 Use `client.backend` to access the configured implementation. `client.engine` is available only when that implementation exposes an engine. A custom client backend does not change the worker's storage protocol.
 
+### Optional workflow ID routing
+
+Implement both methods of `queuecumber.routing.WorkflowRouting` to support [business addresses](../reference/client.md). Older adapters can omit them. Calling either new SDK method then raises `NotImplementedError`.
+
+- `workflow_targets(request)` returns up to two `(run_id, workflow_name)` pairs within the supplied namespace, tenant and workflow ID. When `id` identifies an accepted signal, return only its original recipient for authorization.
+- `route_signal(request)` must resolve the recipient again, check both `authorized_run` and `expected_run_id` when supplied, and atomically record the signal and receipt. Preserve the sequence on retries and reject schema or value conflicts. A separate lookup followed by a direct send leaves a race.
+
 ## Worker backend
 
 The worker uses a separate Rust interface. `QUEUECUMBER_BACKEND=postgresql` selects the built-in adapter. An unknown value stops startup. A [Redis pool in an activity](../integrations/redis.md) is independent of the journal.

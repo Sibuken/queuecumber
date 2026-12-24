@@ -61,6 +61,7 @@ def test_examples_catalog() -> None:
     worker = load_app("examples.catalog:app")
     assert set(worker.handlers) >= {
         "demo.approve.v1",
+        "demo.resize-volume.v1",
         "demo.retry.v1",
         "demo.order.v1",
         "demo.shipment.v1",

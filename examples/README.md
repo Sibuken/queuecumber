@@ -16,6 +16,8 @@ Open [basic.py](hello/basic.py) and change the order number. This calls the Pyth
 | Goal | Start here | Check the result |
 |---|---|---|
 | Recover from a temporary lookup failure | [Retry a read](hello/retry.py) | The second attempt returns the order ID |
+| Route a carrier webhook by shipment ID | [Typed signal and retry](hello/webhook.py) | A new client gets the original receipt after completion |
+| Resize a volume twice | [Signals by workflow ID](volume_events/__main__.py) | The second run rejects stale events and confirms 200 GiB |
 | Wait for a manager | [Send a signal](hello/approval.py) | The order is approved, or expires after a minute |
 | Accept an order and prepare it for shipping | [FastAPI and SQLAlchemy](fastapi_sqlalchemy/README.md) | Two submissions produce a single packing slip |
 | Separate I/O, CPU and mixed workloads | [Plan steel cuts](workloads/README.md) | Check warehouse demand, minimize waste and verify both worker pools |
@@ -37,6 +39,10 @@ examples/.venv/bin/python -m examples.stack retry
 # BOX-17 found on attempt 2
 examples/.venv/bin/python -m examples.stack approval
 # BOX-17 approved
+examples/.venv/bin/python -m examples.stack webhook
+# PKG-17 signed by Sam
+examples/.venv/bin/python -m examples.stack volume-events
+# Second resize: 200 GiB
 ```
 
 Try removing the call to `sdk.signal` in [approval.py](hello/approval.py) and raising the client timeout to 75 seconds. Watch the workflow expire after 60 seconds. Restore the call before running the checks.

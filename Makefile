@@ -150,3 +150,7 @@ bench-capacity:
 .PHONY: bench-scaling
 bench-scaling:
 	PYTHONPATH=python:. .venv/bin/python -m bench.scaling $(BENCH_ARGS)
+
+.PHONY: bench-workflow-signals
+bench-workflow-signals:
+	PYTHONPATH=python:. .venv/bin/python -m bench.workflow_signals

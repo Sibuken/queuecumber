@@ -15,6 +15,8 @@ async def approve(ctx: WorkflowContext, order: str) -> str:
 
 Start `approve` instead of `pack`. Once the client receives a handle, send the decision from an authorised process with `await client.signal(handle.run_id, "approved", signal_id="decision-17")`. If the sender loses the response, reuse `decision-17` and the same value. A signal received before the wait is stored. The timeout raises `TimeoutError` in the workflow.
 
+If the sender only knows a business reference, set `workflow_id` on submission and call `client.signal_by_workflow_id`. The [volume resize example](../examples/volume-events.md) shows when to pass `expected_run_id` and how a retry is handled after another run starts.
+
 ## Process several orders
 
 ```python

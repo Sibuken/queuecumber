@@ -5,6 +5,7 @@
 import asyncio
 import os
 import subprocess
+import sys
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -26,7 +27,16 @@ from examples.vm_batch import (
     sync,
     vm,
 )
-from queuecumber import Client, WorkflowFailed, activate
+from queuecumber import (
+    ActiveRunNotFound,
+    AmbiguousActiveRun,
+    Client,
+    RunChanged,
+    RunNotSignalable,
+    SignalConflict,
+    WorkflowFailed,
+    activate,
+)
 from tests.support.postgres import call, claim, connect, finish, session
 from tests.support.queries import children, events, one, status
 
@@ -864,3 +874,273 @@ async def test_ac308_single(lab: tuple[psycopg.Connection, Client]) -> None:
     with worker():
         await until(lambda: status(db, target.run_id) == "FAILED")
     assert (await c.rerun(z, idempotency_key="single")).run_id == target.run_id
+
+
+@pytest.mark.parametrize("early", [True, False])
+async def test_ac303_business_delivery(
+    lab: tuple[psycopg.Connection, Client],
+    *,
+    early: bool,
+) -> None:
+    db, c = lab
+    key = f"volume/{uuid4()}"
+    assert await c.get_active_run(workflow_id=key) is None
+    with pytest.raises(ActiveRunNotFound):
+        await c.signal_by_workflow_id(
+            workflow_id=key,
+            value=Approval("ok"),
+            signal_id="event",
+        )
+    a = await c.start(vm, "wait", workflow_id=key)
+    found = await c.get_active_run(workflow_id=key)
+    assert found is not None
+    assert found.run_id == a.run_id
+
+    async def send(client: Client, guard: str | None = None) -> int:
+        return await client.signal_by_workflow_id(
+            workflow_id=key,
+            value=Approval("ok"),
+            signal_id="event",
+            expected_run_id=guard,
+        )
+
+    sender = [sys.executable, "-m", "tests.workflow.sender", key]
+    if early:
+        # Discard the first acknowledgement. Only the journal knows the recipient.
+        await asyncio.to_thread(
+            subprocess.run,
+            sender,
+            stdout=subprocess.DEVNULL,
+            check=True,
+            timeout=8,
+        )
+        seq = one(db, "select seq from signals where run_id=%s", a.run_id)
+    else:
+        with worker():
+            await until(lambda: status(db, a.run_id) == "WAITING")
+        seq = await send(c, a.run_id)
+    with worker():
+        assert await found.result(12) == "ok"
+    assert await c.get_active_run(workflow_id=key) is None
+    assert await send(c) == seq
+    b = await c.start(vm, "wait", workflow_id=key)
+    if early:
+        ack = await asyncio.to_thread(subprocess.check_output, sender, timeout=8)
+        assert int(ack) == seq
+    engine = create_async_engine(c.engine.url)
+    try:
+        retry = Client(app, "cloud", "tenant", engine)
+        assert await send(retry) == await send(retry, a.run_id) == seq
+        with pytest.raises(RunChanged):
+            await send(retry, b.run_id)
+        with pytest.raises(RunChanged):
+            await retry.signal_by_workflow_id(
+                workflow_id=key,
+                value=Approval("late"),
+                signal_id="late",
+                expected_run_id=a.run_id,
+            )
+        for changed in (Approval("other"), 42):
+            with pytest.raises(SignalConflict):
+                await retry.signal_by_workflow_id(
+                    workflow_id=key,
+                    value=changed,
+                    signal_id="event",
+                )
+        assert not one(db, "select count(*) from signals where run_id=%s", b.run_id)
+        assert await retry.cancel(b.run_id)
+    finally:
+        await engine.dispose()
+
+
+async def test_ac303_scope_and_permissions(
+    lab: tuple[psycopg.Connection, Client],
+) -> None:
+    db, c = lab
+    key = f"volume/{uuid4()}"
+    peers = [
+        c,
+        Client(app, "cloud", "other", c.engine),
+        Client(app, "other", "tenant", c.engine),
+    ]
+    ids = []
+    for peer in peers:
+        assert await peer.get_active_run(workflow_id=key) is None
+        h = await peer.start(vm, "wait", workflow_id=key)
+        ids.append(h.run_id)
+        found = await peer.get_active_run(workflow_id=key)
+        assert found is not None
+        assert found.run_id == h.run_id
+        await peer.signal_by_workflow_id(
+            workflow_id=key,
+            value=Approval(h.run_id),
+            signal_id="shared",
+        )
+    denied = Client(
+        app,
+        "cloud",
+        "tenant",
+        c.engine,
+        authorize=lambda _ns, _tenant, _action, target: target != ids[0],
+    )
+    with pytest.raises(PermissionError):
+        await denied.get_active_run(workflow_id=key)
+    for event in ("shared", "new"):
+        with pytest.raises(PermissionError):
+            await denied.signal_by_workflow_id(
+                workflow_id=key,
+                value=Approval(ids[0]),
+                signal_id=event,
+            )
+    extra = await c.start(approval, "another", workflow_id=key)
+    with pytest.raises(AmbiguousActiveRun):
+        await c.get_active_run(workflow_id=key)
+    with pytest.raises(AmbiguousActiveRun):
+        await c.signal_by_workflow_id(
+            workflow_id=key,
+            value=Approval("x"),
+            signal_id="new",
+            expected_run_id=ids[0],
+        )
+    assert await c.cancel(extra.run_id)
+    for peer, run_id in zip(peers, ids, strict=True):
+        assert one(db, "select count(*) from signals where run_id=%s", run_id) == 1
+        assert await peer.cancel(run_id)
+
+
+async def test_ac303_concurrent_retries(lab: tuple[psycopg.Connection, Client]) -> None:
+    db, c = lab
+    key = f"volume/{uuid4()}"
+    h = await c.start(vm, "wait", workflow_id=key)
+    with db.transaction():
+        db.execute("select 1 from runs where run_id=%s for update", (h.run_id,))
+        sends = [
+            asyncio.create_task(
+                c.signal_by_workflow_id(
+                    workflow_id=key,
+                    signal_id="duplicate",
+                    value=Approval("ok"),
+                ),
+            )
+            for _ in range(8)
+        ]
+        await until(
+            lambda: one(
+                db,
+                "select count(*) from pg_locks where not granted "
+                "and pg_backend_pid()=any(pg_blocking_pids(pid))",
+            ),
+        )
+    seqs = await asyncio.wait_for(asyncio.gather(*sends), 8)
+    assert len(set(seqs)) == 1
+    assert one(db, "select count(*) from signals where run_id=%s", h.run_id) == 1
+    db.execute(
+        "update signal_receipts set accepted_at=now()-interval '91 days' "
+        "where run_id=%s",
+        (h.run_id,),
+    )
+    db.execute("select cleanup_category(now(),500,'receipts')")
+    assert (
+        one(db, "select count(*) from signal_receipts where run_id=%s", h.run_id) == 1
+    )
+    assert await c.cancel(h.run_id)
+    db.execute("select cleanup_category(now(),500,'receipts')")
+    assert not one(db, "select count(*) from signal_receipts where run_id=%s", h.run_id)
+
+
+@pytest.mark.parametrize("replace", ["close", "overlap"])
+async def test_ac303_recipient_lock(
+    lab: tuple[psycopg.Connection, Client],
+    replace: str,
+) -> None:
+    db, c = lab
+    key = f"volume/{uuid4()}"
+    first = await c.start(vm, "wait", workflow_id=key)
+    with db.transaction():
+        db.execute("select 1 from runs where run_id=%s for update", (first.run_id,))
+        sending = asyncio.create_task(
+            c.signal_by_workflow_id(
+                workflow_id=key,
+                value=Approval("ok"),
+                signal_id="during",
+                expected_run_id=first.run_id,
+            ),
+        )
+        await until(
+            lambda: one(
+                db,
+                "select count(*) from pg_locks where not granted "
+                "and pg_backend_pid()=any(pg_blocking_pids(pid))",
+            ),
+        )
+        if replace == "close":
+            call(db, "cancel", run=first.run_id)
+        second = await c.start(vm, "wait", workflow_id=key)
+    with pytest.raises(RunChanged if replace == "close" else AmbiguousActiveRun):
+        await asyncio.wait_for(sending, 5)
+    for handle in (first, second):
+        assert not one(
+            db,
+            "select count(*) from signals where run_id=%s",
+            handle.run_id,
+        )
+        await c.cancel(handle.run_id)
+
+
+async def test_ac303_authorized_run_changes(
+    lab: tuple[psycopg.Connection, Client],
+) -> None:
+    db, c = lab
+    key = f"volume/{uuid4()}"
+    first = await c.start(vm, "wait", workflow_id=key)
+    replacement = c.start_request(vm, "wait", workflow_id=key)
+
+    def replace(ns: str, tenant: str, action: str, target: str) -> bool:
+        assert (ns, tenant, action, target) == (
+            "cloud",
+            "tenant",
+            "signal",
+            first.run_id,
+        )
+        call(db, "cancel", run=first.run_id)
+        call(db, "start", **replacement)
+        return True
+
+    guarded = Client(app, "cloud", "tenant", c.engine, authorize=replace)
+    with pytest.raises(RunChanged):
+        await guarded.signal_by_workflow_id(
+            workflow_id=key,
+            value=Approval("ok"),
+            signal_id="event",
+        )
+    other = replacement["run"]
+    assert not one(db, "select count(*) from signals where run_id=%s", other)
+    assert await c.cancel(other)
+
+
+async def test_ac303_unavailable_and_invalid(
+    lab: tuple[psycopg.Connection, Client],
+) -> None:
+    db, c = lab
+    key = f"volume/{uuid4()}"
+    handle = await c.start(vm, "wait", workflow_id=key)
+    with pytest.raises(DBAPIError, match="invalid signal"):
+        await c.signal_by_workflow_id(workflow_id=key, value=1, signal_id="id")
+    db.execute(
+        "update runs set status='NEEDS_REVIEW' where run_id=%s",
+        (handle.run_id,),
+    )
+    with pytest.raises(RunNotSignalable):
+        await c.signal_by_workflow_id(
+            workflow_id=key,
+            value=Approval("ok"),
+            signal_id="id",
+        )
+    db.execute("update runs set status='QUEUED' where run_id=%s", (handle.run_id,))
+    seq = await c.signal_by_workflow_id(
+        workflow_id=key,
+        value=Approval("ok"),
+        signal_id="id",
+    )
+    assert await c.signal(handle.run_id, Approval("ok"), signal_id="id") == seq
+    assert await c.cancel(handle.run_id)

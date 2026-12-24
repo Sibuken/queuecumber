@@ -28,6 +28,8 @@ items:
     href: examples/index.md
   - name: Первый workflow, повторы и согласование
     href: examples/hello.md
+  - name: Доставка событий диска по workflow_id
+    href: examples/volume-events.md
   - name: FastAPI и SQLAlchemy
     href: examples/orders.md
   - name: I/O, CPU и смешанная нагрузка

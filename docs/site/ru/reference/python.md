@@ -1,6 +1,6 @@
 # Python SDK
 
-Импортируйте публичные имена из `queuecumber`. Queuecumber 0.6.1 поддерживает Python 3.14 и 3.15. Готовое приложение показано в [первом уроке](../tutorial/first-workflow.md).
+Импортируйте публичные имена из `queuecumber`. Queuecumber 0.7.0 поддерживает Python 3.14 и 3.15. Готовое приложение показано в [первом уроке](../tutorial/first-workflow.md).
 
 [Client](client.md) · [Обработчики и контексты](handlers.md) · [HTTP API](http.md)
 

@@ -6,7 +6,7 @@ Start with `basic.py`. It calls `activate` once with an empty history. No databa
 uv run --locked python -m examples.hello.basic
 ```
 
-## Compare the three workflows
+## Compare the workflows
 
 {% list tabs %}
 
@@ -22,17 +22,27 @@ uv run --locked python -m examples.hello.basic
 
   {% code "/examples/hello/approval.py" lang="python" %}
 
+- tracking.py
+
+  {% code "/examples/hello/tracking.py" lang="python" %}
+
+- webhook.py
+
+  {% code "/examples/hello/webhook.py" lang="python" %}
+
 {% endlist %}
 
-For the next two examples, [set up Docker Compose](index.md). Each command starts its own worker and PostgreSQL instance.
+For the next examples, [set up Docker Compose](index.md). Each command starts its own worker and PostgreSQL instance.
 
 ```bash
 uv run --project examples --locked python -m examples.stack retry
 uv run --project examples --locked python -m examples.stack approval
+uv run --project examples --locked python -m examples.stack webhook
 ```
 
 - **retry.py** raises `TemporaryFailure` on the first attempt. The second prints `BOX-17 found on attempt 2`.
 - **approval.py** sends a signal to the waiting run. Expect `BOX-17 approved`. To exercise the timeout, remove the signal and increase the client timeout to 75 seconds. The workflow expires after 60 seconds.
+- **webhook.py** sends a [typed signal by shipment ID](../reference/client.md), then repeats it from a new client after completion. Expect `PKG-17 signed by Sam`. Import `Delivered` from the same module in both processes because its module name is part of the schema ID.
 
 ## Save a label in the journal
 
