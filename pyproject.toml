@@ -58,7 +58,7 @@ project-excludes = ["examples/benchmark/api.py", "examples/benchmark/orders/api.
 search-path = ["python", "."]
 
 [build-system]
-requires = ["maturin~=1.16.0"]
+requires = ["maturin~=1.17.0"]
 build-backend = "maturin"
 
 [tool.maturin]

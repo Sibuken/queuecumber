@@ -6,6 +6,6 @@
     "test": "node check.mjs"
   },
   "devDependencies": {
-    "@diplodoc/cli": "5.73.3"
+    "@diplodoc/cli": "5.74.1"
   }
 }

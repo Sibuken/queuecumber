@@ -37,6 +37,8 @@ def browser() -> None:
     for tool in ("node", "npm"):
         command(tool, "--version")
     command("npm", "--prefix", "ui", "ci", timeout=300)
+    # npm ci can leave the OpenAPI workspace with an invalid TypeScript peer.
+    command("npm", "--prefix", "ui", "ls", "typescript", "--all")
     command("npm", "--prefix", "ui", "audit", "--audit-level=critical")
     for action in ("types", "check", "test", "build"):
         command("npm", "--prefix", "ui", "run", action)

@@ -54,7 +54,7 @@ In `reports/qc*/`, inspect commands.log, per-case JSON histories, attempts, owne
 | safe | Loss of A after creation and retry with the same key |
 | review | Loss of A without a key, NEEDS_REVIEW and a repeated operator decision |
 
-For local IPC development install requirements.lock with Python 3.14 and use Rust 1.100.0. Regenerate bindings from the repository root.
+For local IPC development install requirements.lock with Python 3.14 and use Rust 1.100.1. Regenerate bindings from the repository root.
 
 ```sh
 protoc -I contracts --pyi_out=python/queuecumber --descriptor_set_out=/tmp/executor.pb executor.proto
