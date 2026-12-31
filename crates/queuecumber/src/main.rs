@@ -13,9 +13,25 @@ mod telemetry;
 mod watcher;
 mod wire;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> std::io::Result<()> {
+fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(all(feature = "source-amqp", feature = "postgresql"))]
+    if let [sub, cmd, path] = args.as_slice()
+        && sub == "subscriptions"
+        && cmd == "rotate-key"
+    {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(subscriptions::credentials::rotate(path));
+    }
+    if args.first().is_some_and(|s| s == "subscriptions") {
+        std::process::exit(subscriptions::cli::command(&args[1..]));
+    }
+    run(args)
+}
+#[tokio::main(flavor = "current_thread")]
+async fn run(args: Vec<String>) -> std::io::Result<()> {
     match args.join(" ").as_str() {
         "--version" => {
             println!("queuecumber {}", env!("CARGO_PKG_VERSION"));
@@ -23,14 +39,20 @@ async fn main() -> std::io::Result<()> {
         }
         "probe" => executor::probe().await,
         "codec" => wire::codec(),
-        "catalog export" => python_module("queuecumber._runtime.catalog", &["export".into()]),
+        "catalog export" => {
+            let manifest = catalog::manifest()
+                .await
+                .map_err(|_| std::io::Error::other("invalid application catalog"))?;
+            println!("{manifest}");
+            Ok(())
+        }
         "db migrate" => backend::migrate(false).await,
         "db migrate --schema-only" => backend::migrate(true).await,
         "ui" => control::serve().await,
         "worker plan" | "worker plan --json" => {
             runtime::plan(backend::configured()?.worker()?, args.len() == 3).await
         }
-        "worker start" => {
+        "worker start" | "worker start --subscriptions-only" => {
             if std::env::var("QUEUECUMBER_EMBED_UI").as_deref() == Ok("1") {
                 tokio::spawn(async {
                     if control::serve().await.is_err() {
@@ -38,7 +60,7 @@ async fn main() -> std::io::Result<()> {
                     }
                 });
             }
-            runtime::worker(backend::configured()?.worker()?).await
+            runtime::worker(backend::configured()?.worker()?, args.len() == 3).await
         }
         _ if matches!(args.as_slice(), [db, sql, ..] if db == "db" && sql == "sql") => {
             backend::configured()?.script(&args[2..])
@@ -61,10 +83,4 @@ async fn main() -> std::io::Result<()> {
     }
 }
 
-fn python_module(module: &str, args: &[String]) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    Err(std::process::Command::new("python")
-        .args(["-m", module])
-        .args(args)
-        .exec())
-}
+mod subscriptions;

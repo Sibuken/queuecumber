@@ -1,0 +1,1097 @@
+{
+  "ir_version": 1,
+  "name": "resources",
+  "version": "1",
+  "source": {
+    "driver_id": "rabbitmq",
+    "settings_version": 1,
+    "codec": "json",
+    "options": {
+      "queue": "resource.events",
+      "prefetch": 8
+    }
+  },
+  "on_invalid": "reject",
+  "on_unmatched": "ack",
+  "schemas": {
+    "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resource_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "resource_id",
+        "state"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "when": {
+        "op": "eq",
+        "args": [
+          {
+            "op": "coalesce",
+            "args": [
+              {
+                "op": "get",
+                "args": [
+                  {
+                    "op": "if_else",
+                    "args": [
+                      {
+                        "op": "exists",
+                        "args": [
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": [
+                              "message"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "parse_json",
+                        "args": [
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": [
+                              "message"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": []
+                      }
+                    ]
+                  },
+                  {
+                    "op": "lit",
+                    "value": "type"
+                  }
+                ]
+              },
+              {
+                "op": "get",
+                "args": [
+                  {
+                    "op": "if_else",
+                    "args": [
+                      {
+                        "op": "exists",
+                        "args": [
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": [
+                              "message"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "parse_json",
+                        "args": [
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": [
+                              "message"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": []
+                      }
+                    ]
+                  },
+                  {
+                    "op": "lit",
+                    "value": "kind"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "op": "lit",
+            "value": "resource.ready"
+          }
+        ]
+      },
+      "signal_id": {
+        "op": "coalesce",
+        "args": [
+          {
+            "op": "get",
+            "args": [
+              {
+                "op": "if_else",
+                "args": [
+                  {
+                    "op": "exists",
+                    "args": [
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": [
+                          "message"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "parse_json",
+                    "args": [
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": [
+                          "message"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "path",
+                    "root": "body",
+                    "segments": []
+                  }
+                ]
+              },
+              {
+                "op": "lit",
+                "value": "event_id"
+              }
+            ]
+          },
+          {
+            "op": "get",
+            "args": [
+              {
+                "op": "if_else",
+                "args": [
+                  {
+                    "op": "exists",
+                    "args": [
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": [
+                          "message"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "parse_json",
+                    "args": [
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": [
+                          "message"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "path",
+                    "root": "body",
+                    "segments": []
+                  }
+                ]
+              },
+              {
+                "op": "lit",
+                "value": "id"
+              }
+            ]
+          }
+        ]
+      },
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "target": {
+        "workflow_id": {
+          "op": "concat",
+          "args": [
+            {
+              "op": "lit",
+              "value": "resource/"
+            },
+            {
+              "op": "path",
+              "root": "source_id",
+              "segments": []
+            },
+            {
+              "op": "lit",
+              "value": "/"
+            },
+            {
+              "op": "coalesce",
+              "args": [
+                {
+                  "op": "get",
+                  "args": [
+                    {
+                      "op": "get",
+                      "args": [
+                        {
+                          "op": "if_else",
+                          "args": [
+                            {
+                              "op": "exists",
+                              "args": [
+                                {
+                                  "op": "path",
+                                  "root": "body",
+                                  "segments": [
+                                    "message"
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "op": "parse_json",
+                              "args": [
+                                {
+                                  "op": "path",
+                                  "root": "body",
+                                  "segments": [
+                                    "message"
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "op": "path",
+                              "root": "body",
+                              "segments": []
+                            }
+                          ]
+                        },
+                        {
+                          "op": "lit",
+                          "value": "resource"
+                        }
+                      ]
+                    },
+                    {
+                      "op": "lit",
+                      "value": "id"
+                    }
+                  ]
+                },
+                {
+                  "op": "get",
+                  "args": [
+                    {
+                      "op": "get",
+                      "args": [
+                        {
+                          "op": "if_else",
+                          "args": [
+                            {
+                              "op": "exists",
+                              "args": [
+                                {
+                                  "op": "path",
+                                  "root": "body",
+                                  "segments": [
+                                    "message"
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "op": "parse_json",
+                              "args": [
+                                {
+                                  "op": "path",
+                                  "root": "body",
+                                  "segments": [
+                                    "message"
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "op": "path",
+                              "root": "body",
+                              "segments": []
+                            }
+                          ]
+                        },
+                        {
+                          "op": "lit",
+                          "value": "data"
+                        }
+                      ]
+                    },
+                    {
+                      "op": "lit",
+                      "value": "key"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "expected_run_id": {
+          "op": "get",
+          "args": [
+            {
+              "op": "if_else",
+              "args": [
+                {
+                  "op": "exists",
+                  "args": [
+                    {
+                      "op": "path",
+                      "root": "body",
+                      "segments": [
+                        "message"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "parse_json",
+                  "args": [
+                    {
+                      "op": "path",
+                      "root": "body",
+                      "segments": [
+                        "message"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "path",
+                  "root": "body",
+                  "segments": []
+                }
+              ]
+            },
+            {
+              "op": "lit",
+              "value": "expected_run_id"
+            }
+          ]
+        }
+      },
+      "payload": {
+        "op": "object",
+        "fields": {
+          "resource_id": {
+            "op": "coalesce",
+            "args": [
+              {
+                "op": "get",
+                "args": [
+                  {
+                    "op": "get",
+                    "args": [
+                      {
+                        "op": "if_else",
+                        "args": [
+                          {
+                            "op": "exists",
+                            "args": [
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": [
+                                  "message"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": "parse_json",
+                            "args": [
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": [
+                                  "message"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": []
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lit",
+                        "value": "resource"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "lit",
+                    "value": "id"
+                  }
+                ]
+              },
+              {
+                "op": "get",
+                "args": [
+                  {
+                    "op": "get",
+                    "args": [
+                      {
+                        "op": "if_else",
+                        "args": [
+                          {
+                            "op": "exists",
+                            "args": [
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": [
+                                  "message"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": "parse_json",
+                            "args": [
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": [
+                                  "message"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": []
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lit",
+                        "value": "data"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "lit",
+                    "value": "key"
+                  }
+                ]
+              }
+            ]
+          },
+          "state": {
+            "op": "lower",
+            "args": [
+              {
+                "op": "coalesce",
+                "args": [
+                  {
+                    "op": "get",
+                    "args": [
+                      {
+                        "op": "get",
+                        "args": [
+                          {
+                            "op": "if_else",
+                            "args": [
+                              {
+                                "op": "exists",
+                                "args": [
+                                  {
+                                    "op": "path",
+                                    "root": "body",
+                                    "segments": [
+                                      "message"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "parse_json",
+                                "args": [
+                                  {
+                                    "op": "path",
+                                    "root": "body",
+                                    "segments": [
+                                      "message"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": []
+                              }
+                            ]
+                          },
+                          {
+                            "op": "lit",
+                            "value": "resource"
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lit",
+                        "value": "state"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "get",
+                    "args": [
+                      {
+                        "op": "get",
+                        "args": [
+                          {
+                            "op": "if_else",
+                            "args": [
+                              {
+                                "op": "exists",
+                                "args": [
+                                  {
+                                    "op": "path",
+                                    "root": "body",
+                                    "segments": [
+                                      "message"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "parse_json",
+                                "args": [
+                                  {
+                                    "op": "path",
+                                    "root": "body",
+                                    "segments": [
+                                      "message"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": []
+                              }
+                            ]
+                          },
+                          {
+                            "op": "lit",
+                            "value": "data"
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lit",
+                        "value": "state"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "when": {
+        "op": "eq",
+        "args": [
+          {
+            "op": "coalesce",
+            "args": [
+              {
+                "op": "get",
+                "args": [
+                  {
+                    "op": "if_else",
+                    "args": [
+                      {
+                        "op": "exists",
+                        "args": [
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": [
+                              "message"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "parse_json",
+                        "args": [
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": [
+                              "message"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": []
+                      }
+                    ]
+                  },
+                  {
+                    "op": "lit",
+                    "value": "type"
+                  }
+                ]
+              },
+              {
+                "op": "get",
+                "args": [
+                  {
+                    "op": "if_else",
+                    "args": [
+                      {
+                        "op": "exists",
+                        "args": [
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": [
+                              "message"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "parse_json",
+                        "args": [
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": [
+                              "message"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": []
+                      }
+                    ]
+                  },
+                  {
+                    "op": "lit",
+                    "value": "kind"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "op": "lit",
+            "value": "resource.direct"
+          }
+        ]
+      },
+      "signal_id": {
+        "op": "coalesce",
+        "args": [
+          {
+            "op": "get",
+            "args": [
+              {
+                "op": "if_else",
+                "args": [
+                  {
+                    "op": "exists",
+                    "args": [
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": [
+                          "message"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "parse_json",
+                    "args": [
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": [
+                          "message"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "path",
+                    "root": "body",
+                    "segments": []
+                  }
+                ]
+              },
+              {
+                "op": "lit",
+                "value": "event_id"
+              }
+            ]
+          },
+          {
+            "op": "get",
+            "args": [
+              {
+                "op": "if_else",
+                "args": [
+                  {
+                    "op": "exists",
+                    "args": [
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": [
+                          "message"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "parse_json",
+                    "args": [
+                      {
+                        "op": "path",
+                        "root": "body",
+                        "segments": [
+                          "message"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "path",
+                    "root": "body",
+                    "segments": []
+                  }
+                ]
+              },
+              {
+                "op": "lit",
+                "value": "id"
+              }
+            ]
+          }
+        ]
+      },
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "target": {
+        "run_id": {
+          "op": "get",
+          "args": [
+            {
+              "op": "if_else",
+              "args": [
+                {
+                  "op": "exists",
+                  "args": [
+                    {
+                      "op": "path",
+                      "root": "body",
+                      "segments": [
+                        "message"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "parse_json",
+                  "args": [
+                    {
+                      "op": "path",
+                      "root": "body",
+                      "segments": [
+                        "message"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "path",
+                  "root": "body",
+                  "segments": []
+                }
+              ]
+            },
+            {
+              "op": "lit",
+              "value": "run_id"
+            }
+          ]
+        }
+      },
+      "payload": {
+        "op": "object",
+        "fields": {
+          "resource_id": {
+            "op": "coalesce",
+            "args": [
+              {
+                "op": "get",
+                "args": [
+                  {
+                    "op": "get",
+                    "args": [
+                      {
+                        "op": "if_else",
+                        "args": [
+                          {
+                            "op": "exists",
+                            "args": [
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": [
+                                  "message"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": "parse_json",
+                            "args": [
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": [
+                                  "message"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": []
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lit",
+                        "value": "resource"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "lit",
+                    "value": "id"
+                  }
+                ]
+              },
+              {
+                "op": "get",
+                "args": [
+                  {
+                    "op": "get",
+                    "args": [
+                      {
+                        "op": "if_else",
+                        "args": [
+                          {
+                            "op": "exists",
+                            "args": [
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": [
+                                  "message"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": "parse_json",
+                            "args": [
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": [
+                                  "message"
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "op": "path",
+                            "root": "body",
+                            "segments": []
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lit",
+                        "value": "data"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "lit",
+                    "value": "key"
+                  }
+                ]
+              }
+            ]
+          },
+          "state": {
+            "op": "lower",
+            "args": [
+              {
+                "op": "coalesce",
+                "args": [
+                  {
+                    "op": "get",
+                    "args": [
+                      {
+                        "op": "get",
+                        "args": [
+                          {
+                            "op": "if_else",
+                            "args": [
+                              {
+                                "op": "exists",
+                                "args": [
+                                  {
+                                    "op": "path",
+                                    "root": "body",
+                                    "segments": [
+                                      "message"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "parse_json",
+                                "args": [
+                                  {
+                                    "op": "path",
+                                    "root": "body",
+                                    "segments": [
+                                      "message"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": []
+                              }
+                            ]
+                          },
+                          {
+                            "op": "lit",
+                            "value": "resource"
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lit",
+                        "value": "state"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "get",
+                    "args": [
+                      {
+                        "op": "get",
+                        "args": [
+                          {
+                            "op": "if_else",
+                            "args": [
+                              {
+                                "op": "exists",
+                                "args": [
+                                  {
+                                    "op": "path",
+                                    "root": "body",
+                                    "segments": [
+                                      "message"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "parse_json",
+                                "args": [
+                                  {
+                                    "op": "path",
+                                    "root": "body",
+                                    "segments": [
+                                      "message"
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "op": "path",
+                                "root": "body",
+                                "segments": []
+                              }
+                            ]
+                          },
+                          {
+                            "op": "lit",
+                            "value": "data"
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lit",
+                        "value": "state"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

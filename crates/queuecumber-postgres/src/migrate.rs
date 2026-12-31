@@ -156,6 +156,16 @@ async fn publish(tx: &Transaction<'_>, app: &Value) -> Result<()> {
             return Err(Error::other("rate conflict"));
         }
     }
+    if let Some(plans) = app["subscriptions"].as_array() {
+        for plan in plans {
+            tx.query_one(
+                "select publish_subscription($1,$2,$3)",
+                &[&build, plan, &app["handlers"]],
+            )
+            .await
+            .map_err(Error::other)?;
+        }
+    }
     for definition in schedules {
         tx.query_one("select publish_schedule($1,$2)", &[definition, &build])
             .await
@@ -192,4 +202,53 @@ pub async fn outbox(dsn: String) -> Result<()> {
     .await
     .map_err(Error::other)?;
     tx.commit().await.map_err(Error::other)
+}
+
+/// Rewrap with owner credentials. Row locks serialize a concurrent replacement.
+/// The database never receives the identity or a plaintext credential.
+pub async fn rotate_subscription_keys(
+    dsn: String,
+    old_id: &str,
+    rewrap: impl Fn(&Value, &Value) -> Result<Value>,
+) -> Result<usize> {
+    let pool = Pool::new(dsn.into(), 1).named("qc-key-rotation");
+    let mut c = pool.get().await?;
+    let mut count = 0;
+    loop {
+        let tx = c.transaction().await.map_err(Error::other)?;
+        let rows = tx
+            .query(
+                "select s.namespace,s.tenant,s.id,
+           jsonb_build_object('key_id',k.key_id,'sealed',k.sealed),
+           jsonb_build_object('namespace',s.namespace,'tenant',s.tenant,'id',s.id,
+             'endpoint',s.config->'endpoint','version',s.config#>>'{credential,version}')
+           from queuecumber.subscriptions s join queuecumber.subscription_secrets k
+             using(namespace,tenant,id,incarnation) where k.key_id=$1
+           order by s.namespace,s.tenant,s.id limit 32 for update of k",
+                &[&old_id],
+            )
+            .await
+            .map_err(|_| Error::other("cannot read protected credentials"))?;
+        if rows.is_empty() {
+            return Ok(count);
+        }
+        for row in rows {
+            let replacement = rewrap(&row.get(3), &row.get(4))?;
+            if replacement["key_id"] == old_id {
+                return Err(Error::other("recipient unchanged"));
+            }
+            let keys: [String; 3] = [row.get(0), row.get(1), row.get(2)];
+            tx.execute(
+                "update queuecumber.subscription_secrets set key_id=$4::jsonb->>'key_id',
+              sealed=$4::jsonb->>'sealed' where namespace=$1 and tenant=$2 and id=$3",
+                &[&keys[0], &keys[1], &keys[2], &replacement],
+            )
+            .await
+            .map_err(|_| Error::other("rotation failed"))?;
+            count += 1;
+        }
+        tx.commit()
+            .await
+            .map_err(|_| Error::other("rotation outcome unknown"))?;
+    }
 }

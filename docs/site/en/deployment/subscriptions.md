@@ -1,0 +1,131 @@
+# Operate RabbitMQ readers
+
+Use a native build with the default `source-amqp` feature and PostgreSQL migration V14. A [published definition](../reference/subscriptions.md) describes the queue and rules. Workers also require an explicit policy covering the instance, its secret and allowed workflow targets. Plan for one AMQP connection per running instance.
+
+## Prepare a deployment
+
+1. Back up the journal and retain access to all identities needed to restore encrypted credentials. Provision a durable RabbitMQ queue, a dead-letter exchange and a destination queue. Give the worker permission to check and consume the existing queue. The worker never declares new topology.
+2. On the trusted application host, choose a build with `QUEUECUMBER_BUILD`. Set the journal owner's direct `QUEUECUMBER_LISTEN_DSN`. Publish the definitions with the workflow catalog and export the same build. For the [disk example](../examples/managed-subscriptions.md), run
+
+```bash
+export QUEUECUMBER_APP=examples.managed_subscriptions:app
+queuecumber db migrate
+queuecumber db sql roles | psql "$QUEUECUMBER_LISTEN_DSN" -v ON_ERROR_STOP=1
+queuecumber catalog export > catalog.json
+```
+
+3. Grant the trusted service membership in `qc_subscription_admin` and the worker membership in `qc_worker`. These roles span tenants. Keep them out of tenant applications. Set both `QUEUECUMBER_DSN` and the direct listener DSN to worker connections before starting a worker. Deploy exported manifests and policies as trusted, read-only files.
+4. Configure the SDK's `authorize(namespace, tenant, action, target)` callback. Subscription management requires a positive result. Check the tenant, caller and requested action. The service authorizes `subscriptions.upsert`, `get`, `list`, `remove`, `pause`, `resume`, `restart`, `sync` and `remove_missing` with the same prefix. Definition checks use `subscriptions.definition` and `name@version`. Signal checks use `subscriptions.signal` and the workflow name. For `subscriptions.connection`, compare the target with `connection.authorization_target(source_id)` computed from trusted configuration. This checks the ID, endpoint, credential mode, reference and version together. Inline credentials expose only their mode and version. List and set operations require the appropriate scope-wide permission.
+
+## Pin the endpoint and secret
+
+This policy permits only the east instance. The trusted secret file contains a JSON object with string fields `username` and `password`. Use a separate service account per broker. Grant access only to authorized worker replicas. The worker reads the file again on reconnect.
+
+```json
+{
+  "bindings": [{
+    "namespace": "cloud",
+    "tenant": "storage",
+    "name": "disks",
+    "id": "east",
+    "queue": "default",
+    "targets": ["disks.attach"],
+    "endpoint": {
+      "host": "east.example.org",
+      "port": 5671,
+      "virtual_host": "/",
+      "tls_profile": "default"
+    },
+    "tls_roots": "/run/trust/rabbit-ca.pem",
+    "secret_id": "east",
+    "versions": {"one": "/run/secrets/east-one.json"},
+    "wait_ms": 1500
+  }]
+}
+```
+
+The queue field in the binding selects `QUEUECUMBER_QUEUE`. The RabbitMQ queue comes from the published definition. The hostname, port, virtual host and TLS profile must all match the SDK connection. The worker verifies the certificate chain and hostname. Omit `tls_roots` for the bundled public roots. Only an isolated development lab should set both `tls_profile="local"` and `allow_plain=true`.
+
+PostgreSQL checks the namespace, tenant, definition, worker queue, endpoint and credential together when it chooses a worker. For the same connection, an exact instance ID takes precedence over `id: "*"`. Only the selected rule grants workflow targets. For example, if the wildcard allows `disks.attach` and the matching `east` rule only allows `disks.check`, messages from `east` cannot signal `disks.attach`.
+
+Use one rule for each combination of selectors and credential kind. Duplicate rules at the same priority, unknown fields and a `wait_ms` value outside 0–30,000 prevent worker startup. A missing match leaves the instance waiting for an eligible worker. The journal stores public selectors and targets. Paths to credentials, private identities and trust roots stay on the worker.
+
+Start a separate reader fleet with the exported catalog. This command requires no Python runtime on the worker.
+
+```bash
+export QUEUECUMBER_CATALOG_FILE=/srv/app/catalog.json
+export QUEUECUMBER_SUBSCRIPTION_POLICY=/run/config/subscriptions.json
+export QUEUECUMBER_SUBSCRIPTION_CAPACITY=20
+queuecumber worker start --subscriptions-only
+```
+
+Use ordinary `queuecumber worker start` with the same policy for a combined worker. It can load the application if the catalog file is omitted. A subscriptions-only worker exposes no workflow slots. Keep workflow executors available separately. Omit the policy or set `QUEUECUMBER_SUBSCRIPTIONS=0` on replicas that should only execute workflows. A standby replica receives no assignments.
+
+In the authorized service, install the matching instance. Keep the same source ID when changing credentials.
+
+```python
+from queuecumber.subscriptions import RabbitMQ, SecretRef
+
+connection = RabbitMQ.Connection(
+    host="east.example.org",
+    credentials=SecretRef("east", version="one"),
+)
+result = await client.subscriptions.upsert(
+    "east",
+    subscription=events,
+    connection=connection,
+    generation=1,
+)
+```
+
+Check `await client.subscriptions.get("east")`. When the revision matches and state is RUNNING, switch the publisher or retire the previous consumer. Avoid two independent consumers processing the same queue during migration.
+
+## Rotate credentials
+
+For a file reference, distribute the next file and policy version to all eligible workers first. Restart workers that need the updated policy. Upsert the new version and advance any external generation. Wait for the new applied revision before revoking the old login. A metadata change or a compatible rule change can reuse the connection. A credential or endpoint change reopens only that instance.
+
+Install the SDK and the `queuecumber` executable together in the same virtual environment. The SDK runs the helper from that interpreter’s scripts directory and supplies the secret over standard input. Pass only a host name or IP address as `host`. A broker URL can carry a password and will be rejected.
+
+For credentials supplied directly by a trusted service, set `inline: true` in the matching policy binding and use `InlineCredentials(username, SecretStr(password), version)`. Import `SecretStr` from `queuecumber.settings`. Generate a recipient once on a protected host.
+
+```bash
+queuecumber subscriptions keygen /run/secure/reader.key
+```
+
+The command writes a new private identity file and prints only the public recipient in JSON. Set `QUEUECUMBER_SUBSCRIPTION_RECIPIENT` to the recipient string in the service. In the top-level worker policy, set `identities` to a map from that string to a mounted identity path. The SDK sends credentials over private stdin to the installed native helper. The journal stores an age container bound to namespace, tenant, instance ID, endpoint and version. A different password under an unchanged version is ignored.
+
+For key rotation, distribute both identities, switch senders to the new recipient, then run the following command as the journal owner with the new recipient selected. The command commits batches of up to 32. Repeat after interruption until it reports zero rotated. The configuration revision stays unchanged.
+
+```bash
+queuecumber subscriptions rotate-key /run/secure/old-reader.key
+```
+
+Test restoration on a replacement replica. Keep old identities available to the backup recovery process until all backups needing them expire.
+
+## Diagnose and recover
+
+| Observation | Action |
+| --- | --- |
+| STOPPED and awaiting_owner | Check active build, queue, exact binding, capacity, worker readiness and policy. |
+| RECONNECTING | Check network and RabbitMQ availability. Jittered retry grows from 0.5 to 30 seconds. Other instances keep running. |
+| FAILED with tls, credentials, authentication, queue or forbidden | Fix trust, credentials, permissions or topology. Reapply a changed configuration or call `restart` with a saved request UUID. The same UUID will not reopen twice. |
+| FAILED on a held message | Inspect the upstream event. Correct the producer, route to quarantine or publish compatible rules before reopening. The unacknowledged delivery can return. |
+| Unexpected repeats | Check original event IDs, workflow guards and retention. Keep source identity, target, payload and schema stable across retries. |
+
+The default unmatched policy acknowledges the delivery without SQL. The default invalid policy holds the reader. Explicit `reject` sends a negative disposition without requeue. RabbitMQ may discard it without a configured dead-letter route. A missing recipient waits only when `wait_ms` is configured, up to 30 seconds. An ambiguous address, changed guard or conflicting repeat uses the invalid policy.
+
+The reader sends an individual ACK on the original channel after journal commit. If the process dies in between, RabbitMQ may redeliver. Direct signals deduplicate per run. Workflow-addressed receipts prefer the original recipient, even after closure. By default they become eligible for removal after closure and 90 days from acceptance. Cover the entire replay and dead-letter window. When changing address, guard, key, schema or payload semantics, use a separate stream or drain the backlog and finish the replay window first.
+
+## Monitor, drain and roll back
+
+Check `/readyz` and `/metrics`. Compare `queuecumber_subscription_received_total` with accepted, ignored, rejected and failed outcomes. Unknown ACK outcomes can cause repeats. The commit and ACK histograms measure microseconds from receipt to the local commit response and to the socket write respectively. Inspect instance status for owner, epoch, applied revision, connection time and safe error category.
+
+Use the gauges `queuecumber_subscription_opening`, `queuecumber_subscription_projecting`, `queuecumber_subscription_inflight` and `queuecumber_subscription_inflight_bytes` to see opens, concurrent projections, active handlers and their body bytes. The last two return to zero when handlers finish or are cancelled. They exclude driver buffers and the socket. A worker runs at most two projections in parallel, or one when configured with less than two cores. The planner reserves up to 64 MiB from the memory budget before expanding automatic executor pools. With unknown memory it caps assignments at eight. Check the effective capacity and limiting reason in the worker plan.
+
+The initial profile limits each worker to 32 readers, eight parallel opens and one unacknowledged delivery per channel. The configured prefetch is an upper bound. Each body is limited to 1 MiB, headers to 32 KiB. Socket buffers, TLS and interpreter memory are additional. Reserve spare capacity for failure. With five replicas capped at 20, losing a replica leaves room for 80 readers.
+
+A worker renews ownership every five seconds against a 30-second database lease. The journal rejects stale writes after revocation. TCP connections can briefly overlap during a partition. SIGTERM stops admission first. The default reader drain budget is 30 seconds within the 50-second process termination budget. Allow time for database and broker cleanup. Do not rely on a DRAINED status when the database is unavailable.
+
+Warm a new build with matching definitions and normal workflow capacity before activation. For rollback, pause affected bindings, drain readers, verify the broker backlog and activate the previous build. Keep V14 installed. A V13-era worker can still execute ordinary workflows. It cannot own subscriptions.
+
+[See measured throughput, memory use and takeover time](../guides/subscription-load.md).

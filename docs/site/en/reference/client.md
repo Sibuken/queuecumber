@@ -117,3 +117,5 @@ For [batch submission](../guides/start.md), pass `workflow_ids` to `start_many` 
 | `client.rerun(run_id, *, idempotency_key, failed_only=False)` | Handle for a new run. With `failed_only=True` the client also checks rights for each failed child of a [compatible batch](../guides/coordination.md). |
 | `client.schedule(name, workflow, value, **options)` | Boolean backend result. Choose one [schedule mode](../guides/scheduling.md). Invalid options can raise `ValueError`. |
 | `client.pause_schedule(name, paused=True)` | Boolean backend result. Pass `False` to resume future starts. |
+
+Use [client.subscriptions](subscriptions.md) to manage RabbitMQ readers under an explicit authorization policy.

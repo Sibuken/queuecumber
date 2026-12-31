@@ -30,6 +30,8 @@ items:
     href: examples/hello.md
   - name: Доставка событий диска по workflow_id
     href: examples/volume-events.md
+  - name: Подключение дисков через RabbitMQ
+    href: examples/managed-subscriptions.md
   - name: FastAPI и SQLAlchemy
     href: examples/orders.md
   - name: I/O, CPU и смешанная нагрузка
@@ -126,6 +128,8 @@ items:
     href: integrations/prefect.md
   - name: Нагрузочный тест обработки заказов
     href: guides/order-load.md
+  - name: Нагрузка и отказоустойчивость подписок
+    href: guides/subscription-load.md
 - name: Развёртывание
   items:
   - name: Linux и systemd
@@ -136,6 +140,8 @@ items:
     href: deployment/kubernetes.md
   - name: Масштабирование и лимиты
     href: deployment/scaling.md
+  - name: Эксплуатация подписок RabbitMQ
+    href: deployment/subscriptions.md
   - name: Доступ операторов и аутентификация
     href: deployment/access.md
   - name: Отказ воркера и переключение БД
@@ -172,6 +178,8 @@ items:
     href: reference/python.md
   - name: Client и RunHandle
     href: reference/client.md
+  - name: Управляемые подписки
+    href: reference/subscriptions.md
   - name: Регистрация и контексты выполнения
     href: reference/handlers.md
   - name: HTTP API управления

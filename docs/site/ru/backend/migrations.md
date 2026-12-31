@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Проверка | Ожидаемый результат |
 | --- | --- |
-| `queuecumber.schema_migrations` | Текущая сборка устанавливает `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes`, `12 command_receipts` и `13 workflow_signals` |
+| `queuecumber.schema_migrations` | Текущая сборка устанавливает `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes`, `12 command_receipts`, `13 workflow_signals` и `14 subscriptions` |
 | `queuecumber.schema_version` | Версия протокола хранения воркера `1` |
 | `queuecumber.catalog` | В этом примере оба обработчика этикеток |
 
@@ -73,5 +73,7 @@ V9 вычисляет размер существующих логов и стр
 V12 заменяет `audit` на `command_receipts`. **Экспортируйте историю аудита до миграции.** Прежние данные об операторах удаляются безвозвратно. Обновляйте клиенты и шлюзы вместе по [инструкции](../deployment/upgrade.md).
 
 V13 добавляет частичный индекс открытых запусков и таблицу `signal_receipts` для [сигналов по бизнес-идентификатору](../reference/client.md). Создание индекса может блокировать запись. Запланируйте окно обслуживания и повторно выдайте права роли `qc_worker` с помощью SQL из `queuecumber db sql roles` до запуска воркеров.
+
+V14 добавляет [реестр подписок](../deployment/subscriptions.md), назначение владельцев и квитанции команд. Повторно примените скрипт ролей перед включением подписок. Старые воркеры V13 могут исполнять обычные workflow во время обновления.
 
 Выполните `queuecumber db migrate` из обновлённого пакета один раз для каждой базы журнала. Для ревизий с 9 по 13 в базе приложения с outbox ничего менять не нужно.

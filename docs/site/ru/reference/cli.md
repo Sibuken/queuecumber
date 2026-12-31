@@ -58,3 +58,15 @@ queuecumber deployment activate cloud --build-id b \
 | Расписания | `schedule list`, `schedule get`, `schedule apply`, `schedule pause`, `schedule resume` |
 | Инфраструктура | `worker list`, [worker drain](../deployment/shutdown.md), `deployment get`, `deployment activate`, [queue list](../guides/queues.md), `limit list` |
 | Диагностика | `review list`, `notification list` |
+
+## Команды подписок
+
+См. [проверку правил без брокера](subscriptions.md) и [запуск воркера, создание и ротацию ключей](../deployment/subscriptions.md).
+
+```sh
+queuecumber subscriptions validate --plan plan.json
+queuecumber subscriptions test --plan plan.json --input event.json
+queuecumber subscriptions explain --plan plan.json --input event.json
+```
+
+Команда `test` показывает результат с данными сигнала, а `explain` выдаёт сводку без содержимого события.

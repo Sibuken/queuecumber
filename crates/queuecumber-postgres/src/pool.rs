@@ -128,6 +128,11 @@ impl Pool {
         self.application = Some(application);
         self
     }
+    /// Leave no persistent sockets for a source registry without assignments.
+    pub(crate) fn close_idle(&self) {
+        self.idle.lock().unwrap().clear();
+    }
+
     pub async fn get(&self) -> Result<Lease<'_>> {
         let start = Instant::now();
         let permit = self.slots.acquire().await.map_err(Error::other)?;

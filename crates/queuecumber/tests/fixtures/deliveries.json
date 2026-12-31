@@ -1,0 +1,403 @@
+[
+  {
+    "name": "ready-v1",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        }
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"east\",\"evt-91\"]",
+      "workflow_id": "resource/east/r-7",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      }
+    }
+  },
+  {
+    "name": "ready-v2",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "kind": "resource.ready",
+        "id": "evt-91",
+        "data": {
+          "key": "r-7",
+          "state": "ready"
+        }
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"east\",\"evt-91\"]",
+      "workflow_id": "resource/east/r-7",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      }
+    }
+  },
+  {
+    "name": "wrapped-json",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "message": "{\"kind\":\"resource.ready\",\"id\":\"evt-91\",\"data\":{\"key\":\"r-7\",\"state\":\"ready\"}}"
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"east\",\"evt-91\"]",
+      "workflow_id": "resource/east/r-7",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      }
+    }
+  },
+  {
+    "name": "parallel-broker",
+    "input": {
+      "source_id": "west",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        }
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"west\",\"evt-91\"]",
+      "workflow_id": "resource/west/r-7",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      }
+    }
+  },
+  {
+    "name": "guard",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        },
+        "expected_run_id": "f9c559e0-d9d2-48bc-94ae-0d3d8badd923"
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"east\",\"evt-91\"]",
+      "workflow_id": "resource/east/r-7",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      },
+      "expected_run_id": "f9c559e0-d9d2-48bc-94ae-0d3d8badd923"
+    }
+  },
+  {
+    "name": "direct",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.direct",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        },
+        "run_id": "f9c559e0-d9d2-48bc-94ae-0d3d8badd923"
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"east\",\"evt-91\"]",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      },
+      "run_id": "f9c559e0-d9d2-48bc-94ae-0d3d8badd923"
+    }
+  },
+  {
+    "name": "unused-type",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "audit.event"
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "ignore"
+    }
+  },
+  {
+    "name": "malformed-wrapper",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "message": "{{"
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "invalid",
+      "code": "InvalidJson"
+    }
+  },
+  {
+    "name": "null-wrapper",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "message": null
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "invalid",
+      "code": "TypeMismatch"
+    }
+  },
+  {
+    "name": "missing-event-id",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        }
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "invalid",
+      "code": "InvalidId"
+    }
+  },
+  {
+    "name": "empty-event-id",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        }
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "invalid",
+      "code": "InvalidId"
+    }
+  },
+  {
+    "name": "null-guard",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        },
+        "expected_run_id": null
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "invalid",
+      "code": "InvalidGuard"
+    }
+  },
+  {
+    "name": "not-uuid",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.direct",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        },
+        "run_id": "r-7"
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "invalid",
+      "code": "InvalidId"
+    }
+  },
+  {
+    "name": "bad-state",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": 1
+        }
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "invalid",
+      "code": "TypeMismatch"
+    }
+  },
+  {
+    "name": "late-field",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        },
+        "metadata": {
+          "password_marker": "synthetic-only"
+        },
+        "extra": false
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"east\",\"evt-91\"]",
+      "workflow_id": "resource/east/r-7",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      }
+    }
+  },
+  {
+    "name": "scope-injection",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "evt-91",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        },
+        "namespace": "other",
+        "tenant": "elsewhere",
+        "source_id": "evil"
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"east\",\"evt-91\"]",
+      "workflow_id": "resource/east/r-7",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      }
+    }
+  },
+  {
+    "name": "id-unicode-quote",
+    "input": {
+      "source_id": "east",
+      "body": {
+        "type": "resource.ready",
+        "event_id": "Я/\"",
+        "resource": {
+          "id": "r-7",
+          "state": "READY"
+        }
+      },
+      "headers": {},
+      "metadata": {},
+      "routing_key": ""
+    },
+    "expect": {
+      "outcome": "signal",
+      "schema_id": "resources.Ready:{'resource_id': <class 'str'>, 'state': <class 'str'>}",
+      "signal_id": "[\"east\",\"Я/\\\"\"]",
+      "workflow_id": "resource/east/r-7",
+      "payload": {
+        "resource_id": "r-7",
+        "state": "ready"
+      }
+    }
+  }
+]

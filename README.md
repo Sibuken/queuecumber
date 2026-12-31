@@ -104,6 +104,7 @@ The Python client starts a run in PostgreSQL. A Rust worker claims the next comm
 | Accept an order and queue work in the same transaction | [FastAPI and SQLAlchemy](examples/fastapi_sqlalchemy/README.md) |
 | Keep the journal separate from application data | [Transactional outbox and delivery status](docs/site/en/backend/outbox.md) |
 | Wait for approval or retry a failed lookup | [Signals](examples/hello/approval.py) and [retries](examples/hello/retry.py) |
+| Route RabbitMQ events to waiting workflows | [Managed subscriptions in the source checkout](examples/managed_subscriptions/README.md) · [Operations](docs/site/en/deployment/subscriptions.md) |
 | Combine network calls with CPU-heavy work | [I/O, CPU and mixed workloads](examples/workloads/README.md) |
 | Move a flow from Prefect | [Before and after](examples/from_prefect/README.md) |
 | Compare single orders, batches and worker pool sizes | [FastAPI load test with Prefect Process](docs/site/en/guides/order-load.md) |

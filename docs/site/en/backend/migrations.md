@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Check | Expected result |
 | --- | --- |
-| `queuecumber.schema_migrations` | This checkout installs `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes`, `12 command_receipts` and `13 workflow_signals` |
+| `queuecumber.schema_migrations` | This checkout installs `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes`, `12 command_receipts`, `13 workflow_signals` and `14 subscriptions` |
 | `queuecumber.schema_version` | Worker storage protocol `1` |
 | `queuecumber.catalog` | Both label handlers for this example |
 
@@ -73,5 +73,7 @@ V10 stores the attempt token once and writes the completion status and acknowled
 V12 replaces `audit` with `command_receipts`. **Export the operator audit history before migration.** The old metadata is permanently removed. Follow the [upgrade procedure](../deployment/upgrade.md) to switch clients and gateways together.
 
 V13 adds a partial index on open runs and the `signal_receipts` table for [business-addressed signals](../reference/client.md). Index creation can block writes. Schedule the migration and reapply grants from `queuecumber db sql roles` for `qc_worker` before restarting workers.
+
+V14 adds the [managed subscription registry](../deployment/subscriptions.md), ownership and command receipts. Reapply the role script before enabling readers. Existing V13 workers can serve ordinary workflows during the transition.
 
 Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 13.

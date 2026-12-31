@@ -1,0 +1,194 @@
+[
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 1,
+      "credential_version": "a"
+    },
+    "expect": {
+      "revision": 1,
+      "desired_state": "ENABLED",
+      "changed": true,
+      "connection": "open"
+    }
+  },
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 1,
+      "credential_version": "a"
+    },
+    "expect": {
+      "revision": 1,
+      "desired_state": "ENABLED",
+      "changed": false,
+      "connection": "keep"
+    }
+  },
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 2,
+      "credential_version": "a"
+    },
+    "expect": {
+      "revision": 1,
+      "desired_state": "ENABLED",
+      "changed": false,
+      "connection": "keep"
+    }
+  },
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 1,
+      "credential_version": "b"
+    },
+    "expect": {
+      "revision": 1,
+      "desired_state": "ENABLED",
+      "changed": false,
+      "connection": "keep",
+      "error": "StaleGeneration"
+    }
+  },
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 2,
+      "credential_version": "b"
+    },
+    "expect": {
+      "revision": 1,
+      "desired_state": "ENABLED",
+      "changed": false,
+      "connection": "keep",
+      "error": "GenerationConflict"
+    }
+  },
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 3,
+      "credential_version": "b"
+    },
+    "expect": {
+      "revision": 2,
+      "desired_state": "ENABLED",
+      "changed": true,
+      "connection": "reopen"
+    }
+  },
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 4,
+      "credential_version": "b",
+      "metadata": {
+        "zone": "z1"
+      }
+    },
+    "expect": {
+      "revision": 3,
+      "desired_state": "ENABLED",
+      "changed": true,
+      "connection": "keep"
+    }
+  },
+  {
+    "request": {
+      "action": "restart",
+      "request_id": "00000000-0000-4000-8000-000000000001"
+    },
+    "expect": {
+      "revision": 4,
+      "desired_state": "ENABLED",
+      "changed": true,
+      "connection": "reopen"
+    }
+  },
+  {
+    "request": {
+      "action": "restart",
+      "request_id": "00000000-0000-4000-8000-000000000001"
+    },
+    "expect": {
+      "revision": 4,
+      "desired_state": "ENABLED",
+      "changed": true,
+      "connection": "keep"
+    }
+  },
+  {
+    "request": {
+      "action": "pause"
+    },
+    "expect": {
+      "revision": 5,
+      "desired_state": "PAUSED",
+      "changed": true,
+      "connection": "close"
+    }
+  },
+  {
+    "request": {
+      "action": "pause"
+    },
+    "expect": {
+      "revision": 5,
+      "desired_state": "PAUSED",
+      "changed": false,
+      "connection": "closed"
+    }
+  },
+  {
+    "request": {
+      "action": "resume"
+    },
+    "expect": {
+      "revision": 6,
+      "desired_state": "ENABLED",
+      "changed": true,
+      "connection": "open"
+    }
+  },
+  {
+    "request": {
+      "action": "remove",
+      "generation": 5
+    },
+    "expect": {
+      "revision": 7,
+      "desired_state": "REMOVED",
+      "changed": true,
+      "connection": "close"
+    }
+  },
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 4,
+      "credential_version": "c"
+    },
+    "expect": {
+      "revision": 7,
+      "desired_state": "REMOVED",
+      "changed": false,
+      "connection": "closed",
+      "error": "StaleGeneration"
+    }
+  },
+  {
+    "request": {
+      "action": "upsert",
+      "generation": 6,
+      "credential_version": "c"
+    },
+    "expect": {
+      "revision": 8,
+      "desired_state": "ENABLED",
+      "changed": true,
+      "connection": "open"
+    }
+  }
+]

@@ -1,4 +1,5 @@
 use super::resources::{Resources, setting};
+use crate::subscriptions::supervisor;
 use queuecumber_core::journal::Session;
 use serde_json::{Value, json};
 use std::{
@@ -197,6 +198,17 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub fn dedicated() -> Result<Self> {
+        Self::build(
+            &Session {
+                session: String::new(),
+                catalog: json!({}),
+            },
+            "{}",
+            Resources::configured()?,
+        )
+    }
+
     pub fn from_env(init: &Session) -> Result<Self> {
         let raw = setting("QUEUECUMBER_POOLS")?;
         Self::build(
@@ -297,7 +309,16 @@ impl Plan {
                     "Memory is unknown or under pressure. Using minimum automatic pools.".into(),
                 );
             } else {
+                // Keep the minimum executor set, then reserve space for broker
+                // buffers before growing automatic pools.
+                if supervisor::enabled() {
+                    p.budget_mib = budget_mib.map(|m| {
+                        m.saturating_sub(supervisor::BUFFER_MIB)
+                            .max(p.estimated_mib)
+                    });
+                }
                 p.expand(init);
+                p.budget_mib = budget_mib;
             }
         }
         for spec in &p.specs {
@@ -413,8 +434,19 @@ impl Plan {
         }
     }
 
+    pub fn source_limits(&self) -> supervisor::Limits {
+        supervisor::Limits::configured(
+            self.budget_mib
+                .map(|m| m.saturating_sub(self.estimated_mib)),
+            self.resources.cpu,
+        )
+    }
+
     pub fn report(&self) -> Value {
         let mut data = json!(self);
+        if supervisor::enabled() {
+            data["subscriptions"] = json!(self.source_limits());
+        }
         data["assumptions"] = json!({"reserve_percent":RESERVE_PERCENT,"supervisor_mib":SUPERVISOR_MIB,"process_mib":PROCESS_MIB,"extra_slot_mib":EXTRA_SLOT_MIB});
         data["total_slots"] = json!(self.capacity.values().sum::<usize>());
         data
@@ -424,6 +456,9 @@ impl Plan {
         if json {
             println!("{}", self.report());
             return;
+        }
+        if supervisor::enabled() {
+            println!("Subscriptions: {}", json!(self.source_limits()));
         }
         let r = self.resources;
         println!("CPU: {} cores ({})", r.cpu, r.cpu_source);
@@ -496,6 +531,41 @@ mod tests {
                 "blk": {"pool": "blocking_io"},
             }),
         }
+    }
+
+    #[test]
+    #[cfg(feature = "source-amqp")]
+    fn ac01_subscription_routes_do_not_consume_slots() {
+        let session = Session {
+            session: "test".into(),
+            catalog: json!({"resources.wait.v1":{"pool":"workflow","queue":"default"}}),
+        };
+        let before = Plan::build(&session, "auto", resources(2., 2048))
+            .unwrap()
+            .report();
+        let plan: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/plan.json")).unwrap();
+        let manifest = json!({"handlers":{"resources.wait.v1":{"kind":"workflow","definition":session.catalog["resources.wait.v1"],"signals":plan["schemas"]}},"subscriptions":[plan]});
+        let mut registry = crate::subscriptions::Registry::default();
+        registry.install(&manifest).unwrap();
+        let recovered = Session {
+            session: "other".into(),
+            catalog: Value::Object(
+                manifest["handlers"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(n, h)| (n.clone(), h["definition"].clone()))
+                    .collect(),
+            ),
+        };
+        assert_eq!(session.catalog, recovered.catalog);
+        assert_eq!(
+            before,
+            Plan::build(&recovered, "auto", resources(2., 2048))
+                .unwrap()
+                .report()
+        );
     }
 
     #[test]

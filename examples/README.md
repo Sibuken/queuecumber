@@ -17,6 +17,8 @@ Open [basic.py](hello/basic.py) and change the order number. This calls the Pyth
 |---|---|---|
 | Recover from a temporary lookup failure | [Retry a read](hello/retry.py) | The second attempt returns the order ID |
 | Route a carrier webhook by shipment ID | [Typed signal and retry](hello/webhook.py) | A new client gets the original receipt after completion |
+| Attach disks in two regions | [Managed RabbitMQ subscriptions](managed_subscriptions/README.md) | Two formats with the same event ID reach different workflows |
+| Connect OpenStack installations at runtime | [Nova notifications through RabbitMQ](oslo/README.md) | Two VMs share a UUID. West finishes another creation while east rotates credentials. |
 | Resize a volume twice | [Signals by workflow ID](volume_events/__main__.py) | The second run rejects stale events and confirms 200 GiB |
 | Wait for a manager | [Send a signal](hello/approval.py) | The order is approved, or expires after a minute |
 | Accept an order and prepare it for shipping | [FastAPI and SQLAlchemy](fastapi_sqlalchemy/README.md) | Two submissions produce a single packing slip |
@@ -43,11 +45,15 @@ examples/.venv/bin/python -m examples.stack webhook
 # PKG-17 signed by Sam
 examples/.venv/bin/python -m examples.stack volume-events
 # Second resize: 200 GiB
+examples/.venv/bin/python -m examples.stack oslo
+# east detached, queue preserved, west consumer unchanged
 ```
 
 Try removing the call to `sdk.signal` in [approval.py](hello/approval.py) and raising the client timeout to 75 seconds. Watch the workflow expire after 60 seconds. Restore the call before running the checks.
 
-The first run builds the Rust worker. Each command creates its own Compose project and PostgreSQL 15 databases, binds ports on localhost and removes the project on exit. The printed folder under `reports/` holds the logs. Start with `compose.log` if a service fails to start.
+The Oslo demo uses its own local PostgreSQL and two RabbitMQ brokers. It runs without OpenStack. Try `examples/.venv/bin/python -m examples.oslo.checks` for the offline fixtures.
+
+The first run builds the Rust worker. Each command creates its own Compose project and PostgreSQL 15 databases, binds ports on localhost and removes the project on exit. The shared stack writes logs under `reports/`. Start with `compose.log` if a service fails to start. The standalone Oslo demo prints only the progress of the local setup and its checks.
 
 ## Find the code behind each example
 

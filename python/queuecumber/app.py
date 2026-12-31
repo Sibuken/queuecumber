@@ -23,6 +23,8 @@ from .workflow import Handler, deterministic
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
 
+    from .subscriptions import InvalidPolicy, RabbitMQ, Subscription, UnmatchedPolicy
+
 DEFAULT_RETRY = RetryPolicy()
 
 
@@ -63,6 +65,27 @@ class App:
         self.manual_starts: dict[str, Callable] = {}
         self.handlers: dict[str, Handler] = {}
         self.hooks: dict[str, list[Any]] = {}
+
+        self.subscriptions: dict[tuple[str, str], Subscription] = {}
+
+    def subscription(
+        self,
+        name: str,
+        version: str,
+        source: RabbitMQ,
+        *,
+        on_invalid: InvalidPolicy = "hold",
+        on_unmatched: UnmatchedPolicy = "ack",
+    ) -> Subscription:
+        """Declare a versioned event source outside the workflow slot registry."""
+        from .subscriptions import DefinitionConflict, Subscription  # noqa: PLC0415
+
+        definition = Subscription(self, name, version, source, on_invalid, on_unmatched)
+        key = (name, version)
+        if key in self.subscriptions:
+            raise DefinitionConflict(name)
+        self.subscriptions[key] = definition
+        return definition
 
     def rate_policy(self, name: str, *, rate: float, burst: int = 1) -> None:
         """Register a token bucket with a steady rate and initial burst."""

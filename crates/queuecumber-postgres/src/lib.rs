@@ -6,6 +6,7 @@ mod logs;
 mod metrics;
 mod owner_batch;
 mod pool;
+mod subscriptions;
 mod tls;
 mod worker;
 pub use worker::{Postgres, Topic, subscribe};

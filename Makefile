@@ -114,6 +114,7 @@ test-examples:
 	uv sync --project examples --locked
 	.venv/bin/pyrefly check --python-interpreter-path examples/.venv/bin/python --project-excludes "examples/.venv/**" examples
 	.venv/bin/python -m pytest -q tests/recovery/test_examples.py
+	examples/.venv/bin/python -m examples.oslo.checks
 	examples/.venv/bin/python -m examples.stack check
 
 bench-examples:
@@ -154,3 +155,46 @@ bench-scaling:
 .PHONY: bench-workflow-signals
 bench-workflow-signals:
 	PYTHONPATH=python:. .venv/bin/python -m bench.workflow_signals
+
+.PHONY: verify-ms1
+verify-ms1:
+	@if test -f spec/managed-subscriptions/check.py; then \
+	  .venv/bin/python spec/managed-subscriptions/check.py && \
+	  for file in deliveries expressions; do cmp spec/managed-subscriptions/acceptance/$$file.json crates/queuecumber/tests/fixtures/$$file.json || exit 1; done && \
+	  cmp spec/managed-subscriptions/examples/plan.json crates/queuecumber/tests/fixtures/plan.json && \
+	  for file in plan rabbitmq-options; do cmp spec/managed-subscriptions/contracts/$$file.schema.json crates/queuecumber/contracts/$$file.schema.json || exit 1; done; \
+	fi
+	cargo test --locked -p queuecumber --no-default-features subscriptions
+	cargo test --locked -p queuecumber --no-default-features --features postgresql subscriptions
+	cargo test --locked --workspace
+	cargo build --locked -p queuecumber
+	PATH="$(CURDIR)/target/debug:$(CURDIR)/.venv/bin:$$PATH" .venv/bin/python -m pytest -q tests/subscriptions/test_sdk.py tests/subscriptions/test_offline.py tests/replay tests/recovery/test_sdk.py tests/release/test_package_publish.py
+
+MS_PYTHON = PATH="$(CURDIR)/target/debug:$(CURDIR)/.venv/bin:$$PATH" .venv/bin/python
+MS_MATRIX ?= reports/ms4/matrix
+MS_BASE ?= 039e69d6789c507a201ac4bb977d0650fa2693ba
+
+.PHONY: verify-ms2 verify-ms3 verify-ms4 ms-images bench-subscriptions
+verify-ms2: verify-ms1
+	@if test -f spec/managed-subscriptions/acceptance/registry.json; then cmp spec/managed-subscriptions/acceptance/registry.json tests/subscriptions/fixtures/registry.json; fi
+	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_registry.py tests/subscriptions/test_brokers.py -k 'not ac16 and not ac18 and not ac19 and not ac21'
+
+verify-ms3: verify-ms2
+	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_brokers.py -k 'ac16 or ac18 or ac19 or ac21'
+
+ms-images:
+	mkdir -p reports/ms4
+	git archive $(MS_BASE) | docker build --target runtime -t qc-ms:039e69d -
+	docker build --target runtime -t qc-ms:ms .
+	docker build --target subscription-worker -t qc-ms:native .
+
+bench-subscriptions: ms-images
+	$(MS_PYTHON) -m bench.subscriptions --output $(MS_MATRIX) $(BENCH_ARGS)
+
+verify-ms4: verify-ms3 ms-images
+	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_operations.py
+	$(MAKE) lint check-locks
+	.venv/bin/python tools/check_package.py --subscription-lab
+	$(MS_PYTHON) -m pytest -q bench/test_subscription_report.py
+	$(MS_PYTHON) -m bench.subscriptions --output $(MS_MATRIX)
+	$(MS_PYTHON) -m bench.subscription_report $(MS_MATRIX)

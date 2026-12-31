@@ -27,10 +27,22 @@ pub async fn invoke(module: &'static str, action: &str, input: &Value) -> Outcom
     serde_json::from_slice(&output.stdout).map_err(|_| INTERNAL)
 }
 
-pub async fn manifest() -> Outcome<Value> {
-    if let Ok(path) = std::env::var("QUEUECUMBER_CATALOG_FILE") {
+pub async fn raw() -> Outcome<Value> {
+    let catalog = if let Ok(path) = std::env::var("QUEUECUMBER_CATALOG_FILE") {
         let bytes = tokio::fs::read(path).await.map_err(|_| OFFLINE)?;
-        return serde_json::from_slice(&bytes).map_err(|_| INTERNAL);
-    }
-    invoke("queuecumber._runtime.catalog", "export", &Value::Null).await
+        serde_json::from_slice(&bytes).map_err(|_| INTERNAL)?
+    } else {
+        invoke("queuecumber._runtime.catalog", "export", &Value::Null).await?
+    };
+    Ok(catalog)
+}
+pub async fn manifest() -> Outcome<Value> {
+    let catalog = raw().await?;
+    crate::subscriptions::Registry::default()
+        .install(&catalog)
+        .map_err(|e| {
+            eprintln!("{}", serde_json::json!(e));
+            INTERNAL
+        })?;
+    Ok(catalog)
 }

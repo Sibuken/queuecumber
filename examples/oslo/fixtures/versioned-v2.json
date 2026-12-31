@@ -1,0 +1,4 @@
+{
+  "oslo.version": "2.0",
+  "oslo.message": "{\"message_id\":\"a0000000-1111-4222-8333-000000000001\",\"timestamp\":\"2026-10-10 14:31:25.123456\",\"publisher_id\":\"nova-compute:compute-03\",\"priority\":\"INFO\",\"_context_request_id\":\"req-00000000-1111-4222-8333-111111111111\",\"tenant\":\"untrusted\",\"namespace\":\"untrusted\",\"event_type\":\"instance.create.end\",\"payload\":{\"nova_object.namespace\":\"nova\",\"nova_object.name\":\"InstanceCreatePayload\",\"nova_object.version\":\"1.13\",\"nova_object.data\":{\"uuid\":\"11111111-2222-4333-8444-555555555555\",\"tenant_id\":\"11111111111111111111111111111111\",\"state\":\"active\",\"host\":\"compute-03\",\"display_name\":\"sample-vm\",\"installation_id\":\"untrusted\"}}}"
+}

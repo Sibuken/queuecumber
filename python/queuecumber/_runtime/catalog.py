@@ -5,50 +5,24 @@
 import json
 import sys
 from contextlib import redirect_stdout
-from dataclasses import MISSING, fields, is_dataclass
-from typing import TYPE_CHECKING, Any, get_args, get_origin, get_type_hints
 
 from queuecumber import schema_id
+from queuecumber._schema import schema
 from queuecumber.settings import application_settings
 
 from .registry import get_app
-
-if TYPE_CHECKING:
-    from types import GenericAlias
-
-
-def schema(t: type | GenericAlias) -> dict[str, Any]:
-    """Describe a handler input for the management API."""
-    if is_dataclass(t):
-        return {
-            "type": "object",
-            "properties": {k: schema(v) for k, v in get_type_hints(t).items()},
-            "additionalProperties": False,
-            "required": [
-                f.name
-                for f in fields(t)
-                if f.default is MISSING and f.default_factory is MISSING
-            ],
-        }
-    if get_origin(t) is list:
-        return {"type": "array", "items": schema(get_args(t)[0])}
-    if not isinstance(t, type):
-        raise KeyError(t)
-    return {
-        "type": {
-            int: "integer",
-            float: "number",
-            str: "string",
-            bool: "boolean",
-            type(None): "null",
-            dict: "object",
-        }[t],
-    }
 
 
 def export() -> dict:
     """Describe the configured registry without exposing callable paths."""
     app = get_app()
+    plans = []
+    for key, definition in app.subscriptions.items():
+        if definition.app is not app or key != (definition.name, definition.version):
+            from queuecumber.subscriptions import DefinitionConflict  # noqa: PLC0415
+
+            raise DefinitionConflict(definition.name)
+        plans.append(definition.export())
     handlers = {
         h.name: {
             "kind": h.kind,
@@ -65,6 +39,7 @@ def export() -> dict:
     return {
         "build": application_settings().build,
         "handlers": handlers,
+        **({"subscriptions": plans} if plans else {}),
         "rates": app.rates,
         "schedules": list(app.schedules.values()),
     }

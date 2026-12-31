@@ -30,7 +30,8 @@ NAMED_STAGE_FIELDS = 4
 
 
 def _images(rows: list[dict]) -> None:
-    stages = set()
+    # Docker's empty filesystem is built in. There is no registry image to pin.
+    stages = {"scratch"}
     bases = []
     for line in Path("Dockerfile").read_text().splitlines():
         if line.startswith("FROM "):
@@ -39,12 +40,18 @@ def _images(rows: list[dict]) -> None:
                 bases.append(parts[1])
             if len(parts) == NAMED_STAGE_FIELDS and parts[2].lower() == "as":
                 stages.add(parts[3])
-    services = re.findall(
-        r"^ +image: (?!\$)(\S+)",
-        Path("compose.yaml").read_text(),
-        re.MULTILINE,
-    )
-    for filename, images in (("Dockerfile", bases), ("compose.yaml", services)):
+    sources = {"Dockerfile": bases}
+    for path in (
+        "compose.yaml",
+        "tests/subscriptions/compose.yaml",
+        "examples/managed_subscriptions/compose.yaml",
+    ):
+        sources[path] = re.findall(
+            r"^ +image: (?!\$)(\S+)",
+            Path(path).read_text(),
+            re.MULTILINE,
+        )
+    for filename, images in sources.items():
         if not images:
             msg = f"missing images in {filename}"
             raise ValueError(msg)
