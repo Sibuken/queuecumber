@@ -79,6 +79,18 @@ The checks also add an unused 128 KiB field to each format. Test representative 
 
 The versioned fixtures follow [Nova Bobcat](https://docs.openstack.org/nova/2023.2/reference/notifications.html) (`InstanceCreatePayload` 1.12) and [Nova Hibiscus](https://docs.openstack.org/nova/2026.2/reference/notifications.html) (1.13). The legacy mapping follows [Nova 34.0.0](https://github.com/openstack/nova/blob/34.0.0/nova/notifications/base.py), checked against [34.1.0](https://github.com/openstack/nova/blob/34.1.0/nova/notifications/base.py) in [the 2026.2 release series](https://releases.openstack.org/hibiscus/). We added synthetic [Oslo notification fields](https://github.com/openstack/oslo.messaging/blob/master/oslo_messaging/notify/notifier.py), including `message_id`, and the [2.0 envelope](https://github.com/openstack/oslo.messaging/blob/master/oslo_messaging/_drivers/common.py). The tests exercise those formats on local brokers and fixtures. They do not certify other releases or a live OpenStack deployment.
 
+## Measure one busy queue
+
+A missing recipient can delay a valid VM event queued behind it. The optional [single-queue benchmark](hot_queue.py) uses the same local setup with only east subscribed and keeps the native prefetch at one. Use a new CSV path or omit `--csv` to print only the summary.
+
+```sh
+examples/.venv/bin/python -m examples.oslo.hot_queue --csv oslo-queue.csv
+```
+
+For each of two `wait_ms` settings the benchmark alternates an unrelated first event and a matching event with no workflow. A valid notification follows immediately. It times the second publish through the journal receipt for 50 pairs of each kind, then sends 16 valid notifications in a burst behind a missing recipient. Each valid event must complete its own workflow. The reader rejects missing recipients to the DLQ and stays on the same channel.
+
+In the [local measurements](../../docs/site/en/guides/subscription-load.md) the median delay behind a missing recipient was 3.27 ms at zero wait and 1,013.57 ms with a one-second wait. Start the workflow before issuing the Nova request when possible. Keep the wait short and isolate streams that can tolerate different delays. With zero wait, configure a replay path from the DLQ.
+
 ## Connect another installation
 
 Keep the demo local. In your own service, import the definitions from [the application module](./__init__.py) and adapt the following steps to a trusted deployment.

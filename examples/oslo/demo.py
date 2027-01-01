@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -22,7 +23,7 @@ from queuecumber import Client
 from queuecumber.subscriptions import ReaderFailed
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncGenerator, Callable
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -254,25 +255,33 @@ async def rotate(
     progress("east detached, queue preserved, west consumer unchanged")
 
 
-async def run(sites: tuple[Installation, Installation]) -> None:
-    """Manage a single trusted scope using the public Python SDK."""
-    east, west = sites
+@asynccontextmanager
+async def session(
+    sites: tuple[Installation, ...],
+) -> AsyncGenerator[tuple[Client, AsyncEngine]]:
+    """Open the demo's single trusted scope after both workers register."""
     engine = create_async_engine(
-        east.lab.dsn.replace("postgresql:", "postgresql+psycopg:"),
+        sites[0].lab.dsn.replace("postgresql:", "postgresql+psycopg:"),
         connect_args={"connect_timeout": 5, "options": "-c statement_timeout=5000"},
         hide_parameters=True,
     )
     client = Client(app, "cloud", TENANT, engine, authorize=authorize_sites(sites))
     try:
-        async with asyncio.timeout(240):
-            await wait_workers(engine)
-            await attach(client, east)
-            west_channel = await attach(client, west)
-            await first_creations(client, engine, east, west)
-            await rotate(client, east, west, west_channel)
+        await wait_workers(engine)
+        yield client, engine
     finally:
         await client.aclose()
         await engine.dispose()
+
+
+async def run(sites: tuple[Installation, Installation]) -> None:
+    """Manage two installations with a single SDK client."""
+    east, west = sites
+    async with asyncio.timeout(240), session(sites) as (client, engine):
+        await attach(client, east)
+        west_channel = await attach(client, west)
+        await first_creations(client, engine, east, west)
+        await rotate(client, east, west, west_channel)
 
 
 def main() -> None:

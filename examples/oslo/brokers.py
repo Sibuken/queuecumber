@@ -34,6 +34,7 @@ class Installation:
     vhost: str
     topic: str
     versions: tuple[int, ...] = (1,)
+    wait_ms: int = 0
 
     @property
     def endpoint(self) -> dict:
@@ -88,6 +89,7 @@ class Installation:
             "allow_plain": True,
             "secret_id": self.secret_id,
             "versions": {str(v): str(self.secret_path(v)) for v in self.versions},
+            "wait_ms": self.wait_ms,
         }
 
     def provision(self) -> None:
