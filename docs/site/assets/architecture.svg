@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1680" height="1060" viewBox="0 0 1680 1060" role="img" aria-labelledby="qc-arch-title qc-arch-desc">
   <title id="qc-arch-title">Queuecumber at a glance</title>
-  <desc id="qc-arch-desc">The Python client submits work to PostgreSQL. A Rust worker claims commands, runs Python handlers in child processes and records outcomes in the journal. Operators use a separate gateway. An optional outbox relay connects a separate application database. A watcher can start Compose workers on demand.</desc>
+  <desc id="qc-arch-desc">The Python client submits work to PostgreSQL. A Rust worker claims commands, runs Python handlers in child processes and records outcomes in the journal. An optional Rust reader consumes RabbitMQ events and routes typed signals to existing runs. It acknowledges accepted signals after PostgreSQL commits. Operators use a separate gateway. An optional outbox relay connects a separate application database. A watcher can start Compose workers on demand.</desc>
 
   <defs>
     <!-- Subtle dot-grid canvas background -->
@@ -9,6 +9,9 @@
     </pattern>
 
     <!-- Arrowhead markers -->
+    <marker id="arrow-event" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M1,1.5 L8.8,5 L1,8.5 Z" fill="#a84912"/>
+    </marker>
     <marker id="arrow-solid" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M1,1.5 L8.8,5 L1,8.5 Z" fill="#2c3542"/>
     </marker>
@@ -131,6 +134,18 @@
   <text x="111" y="595" text-anchor="middle" class="mono" font-size="10.5" font-weight="500" fill="#334155">client.start()</text>
   <text x="111" y="614" text-anchor="middle" class="mono" font-size="10.5" font-weight="500" fill="#334155">outbox.enqueue()</text>
 
+  <!-- Optional event source, outside the deployment boundary -->
+  <text x="24" y="730" class="sans group-label">External events</text>
+  <rect x="24" y="742" width="174" height="174" rx="14" fill="#fffaf5" stroke="#cf8657" stroke-width="1.35" stroke-dasharray="5 4"/>
+  <g transform="translate(79 768)" fill="#fff" stroke="#c85a18" stroke-width="1.7" stroke-linejoin="round">
+    <rect width="64" height="42" rx="10" fill="#ffe4ce" stroke="none"/>
+    <path d="M11 13h20v16H11z M11 13l10 8 10-8"/>
+    <path d="M36 15h17m-17 6h17m-17 6h11" stroke-linecap="round"/>
+  </g>
+  <text x="111" y="837" text-anchor="middle" class="sans card-title">RabbitMQ</text>
+  <text x="111" y="858" text-anchor="middle" class="sans card-sub">Optional event source</text>
+  <text x="111" y="888" text-anchor="middle" class="sans card-sub-muted">One or more brokers</text>
+
   <!-- ==================== TOP ROW CARDS ==================== -->
 
   <!-- Management Gateway card -->
@@ -233,10 +248,13 @@
   <text x="418" y="785" text-anchor="middle" class="mono" font-size="10.4" font-weight="600" fill="#1e2631">log_buffers · command_receipts</text>
   <text x="418" y="805" text-anchor="middle" class="sans card-sub-muted">bounded logs · retry receipts</text>
 
-  <!-- PG Footer -->
-  <text x="418" y="856" text-anchor="middle" class="sans col-foot" font-weight="600" fill="#475569">Journal tables in queuecumber</text>
-  <text x="418" y="877" text-anchor="middle" class="sans col-foot">Optional PgBouncer for queries</text>
-  <text x="418" y="895" text-anchor="middle" class="sans col-foot">Direct DSN for LISTEN &amp; migrations</text>
+  <!-- Subscription registry and signal deduplication -->
+  <rect x="298" y="835" width="240" height="62" rx="10" fill="#fff6ed" stroke="#d89567" stroke-width="1.2"/>
+  <text x="418" y="851" text-anchor="middle" class="sans schema-tag">«tables»</text>
+  <text x="418" y="870" text-anchor="middle" class="mono" font-size="10.4" font-weight="600" fill="#1e2631">subscriptions · subscription_owners</text>
+  <text x="418" y="887" text-anchor="middle" class="mono" font-size="10.4" font-weight="600" fill="#1e2631">signal_receipts</text>
+  <text x="418" y="915" text-anchor="middle" class="sans col-foot">Optional PgBouncer for queries</text>
+  <text x="418" y="931" text-anchor="middle" class="sans col-foot">Direct DSN for LISTEN &amp; migrations</text>
 
   <!-- Column 2: Rust Worker -->
   <rect x="630" y="318" width="290" height="624" rx="14" fill="#ffffff" fill-opacity="0.72" stroke="#949eab" stroke-width="1.35" stroke-dasharray="5 4"/>
@@ -287,12 +305,11 @@
   <text x="775" y="777" text-anchor="middle" class="sans card-title">Telemetry &amp; Probes</text>
   <text x="775" y="798" text-anchor="middle" class="sans card-sub">OTLP traces · stdout · /metrics :8080</text>
 
-  <!-- Bottom 2 thin bars inside Rust Worker -->
-  <rect x="648" y="838" width="254" height="34" rx="8" fill="#e8d8c5" stroke="#d2bda2" stroke-width="1.15"/>
-  <text x="775" y="858.5" text-anchor="middle" class="sans" font-size="10.2" font-weight="600" fill="#3a2f22">PG pools · scheduler · renewals · tasks · logs</text>
-
-  <rect x="648" y="884" width="254" height="34" rx="8" fill="#eceff2" stroke="#d3d9e0" stroke-width="1.15"/>
-  <text x="775" y="904.5" text-anchor="middle" class="mono" font-size="9.4" font-weight="500" fill="#334155">QUEUECUMBER_POOLS=auto · ≤32 auto / 64 max</text>
+  <!-- Native reader can also run without workflow executors -->
+  <rect x="648" y="835" width="254" height="83" rx="10" fill="#ffdfc5" stroke="#d89567" stroke-width="1.2"/>
+  <text x="775" y="859" text-anchor="middle" class="sans card-title">Managed subscriptions</text>
+  <text x="775" y="879" text-anchor="middle" class="sans card-sub">Filter events · signal existing runs</text>
+  <text x="775" y="901" text-anchor="middle" class="mono" font-size="10.5" fill="#7d3810">Optional: --subscriptions-only</text>
 
   <!-- Vertical Teal IPC Pill -->
   <rect x="948" y="385" width="46" height="434" rx="14" fill="#a8e2d7" stroke="#7fc8ba" stroke-width="1.3"/>
@@ -447,7 +464,23 @@
   <line x1="996" y1="744" x2="1046" y2="744" stroke="#2c3542" stroke-width="1.55" marker-start="url(#arrow-solid)" marker-end="url(#arrow-solid)"/>
 
   <!-- Bottom dashed return path: Outbox & Watcher <-> PostgreSQL 15 -->
-  <path d="M1481,944 L1481,990 L418,990 L418,944" fill="none" stroke="#3a4452" stroke-width="1.55" stroke-dasharray="6 4" marker-start="url(#arrow-dashed)" marker-end="url(#arrow-dashed)"/>
-  <rect x="748" y="968" width="404" height="16" rx="4" fill="#fafbfc"/>
-  <text x="950" y="980" text-anchor="middle" class="sans edge-label-italic">deliver qc_starts to journal · monitor due commands for scale-to-zero</text>
+  <path d="M1481,944 V1008 H418 V990 M418 978 V966 M418 954 V944" fill="none" stroke="#3a4452" stroke-width="1.55" stroke-dasharray="6 4" marker-start="url(#arrow-dashed)" marker-end="url(#arrow-dashed)"/>
+  <rect x="900" y="983" width="404" height="16" rx="4" fill="#fafbfc"/>
+  <text x="1102" y="995" text-anchor="middle" class="sans edge-label-italic">deliver qc_starts to journal · monitor due commands for scale-to-zero</text>
+
+  <!-- Accepted delivery. The AMQP paths cross the relay path without joining it. -->
+  <g fill="none" stroke="#a84912" stroke-width="1.8" marker-end="url(#arrow-event)">
+    <path d="M646 856 H540"/>
+    <path d="M540 885 H646"/>
+    <path d="M144 916 V960 H748 V920"/>
+    <path d="M802 920 V984 H78 V918"/>
+  </g>
+  <g class="sans" font-size="10.5" font-weight="600" fill="#8c3d0f" text-anchor="middle">
+    <text x="593" y="849">typed signal</text>
+    <text x="593" y="878">COMMIT</text>
+    <rect x="470" y="951" width="162" height="18" rx="6" fill="#fff1e2"/>
+    <text x="551" y="964">AMQP delivery</text>
+    <rect x="470" y="975" width="162" height="18" rx="6" fill="#fff1e2"/>
+    <text x="551" y="988">ACK after commit</text>
+  </g>
 </svg>

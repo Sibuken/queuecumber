@@ -6,13 +6,23 @@ An API accepts an order while a warehouse worker is offline. The API can return 
 
 Read the middle row from left to right. **Application** submits work to **PostgreSQL**. The **Rust Worker** claims commands and sends them to **Python Executors**. The worker writes outcomes back to the journal. This is the path a single order takes when the application and journal share a database.
 
-[![The Python client and Rust worker share a PostgreSQL journal. The worker runs handlers in Python child processes.](../../assets/architecture.svg){inline=false}](../../assets/architecture.svg)
+[![The Python client and Rust worker share a PostgreSQL journal. The worker runs Python handlers and can deliver RabbitMQ events to existing runs as typed signals.](../../assets/architecture.svg){inline=false}](../../assets/architecture.svg)
 
 [Open the full-size architecture diagram](../../assets/architecture.svg)
 
 The top row shows how operators [inspect runs](../guides/inspect.md) and [monitor workers](../observability/metrics.md). The application can start a workflow even when the management gateway is offline.
 
 The right column shows two independent options. A [relay](../backend/outbox.md) delivers requests from a separate application database. If you scale workers down to zero, use `queuecumber watch` with [Docker Compose](../deployment/compose.md) or KEDA with [Kubernetes](../deployment/kubernetes.md).
+
+## When a carrier publishes a shipment update
+
+Follow the orange arrows at the bottom. RabbitMQ is optional. PostgreSQL still queues the workflow commands.
+
+1. The application registers one [managed subscription](../reference/subscriptions.md) for the carrier's queue. For each order, it starts a workflow that waits for a typed signal with `ctx.wait_signal`.
+2. The Rust reader filters notifications and routes a matching signal to an existing run by `workflow_id` or `run_id`. An event cannot start a new run.
+3. PostgreSQL records the signal even if the workflow has yet to reach the wait. The reader acknowledges an accepted delivery only after the transaction commits.
+
+The reader can share a worker with Python executors. To scale readers separately, use [`--subscriptions-only`](../deployment/subscriptions.md) and keep ordinary workers available to resume workflows.
 
 ## Follow one order
 

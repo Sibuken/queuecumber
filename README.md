@@ -95,7 +95,9 @@ The [0.8.1 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.8.1) 
 
 The Python client starts a run in PostgreSQL. A Rust worker claims the next command and sends it to a Python executor. When the label is ready, the worker records the result in PostgreSQL. Operators can inspect the run through the management gateway.
 
-[![Queuecumber architecture showing the application, PostgreSQL journal, Rust worker and Python executors](docs/site/assets/architecture.svg)](docs/site/assets/architecture.svg)
+PostgreSQL also serves as the work queue. If a carrier publishes shipment updates to RabbitMQ, an optional [managed subscription](docs/site/en/reference/subscriptions.md) can turn each matching event into a typed signal for an existing run. The Rust worker acknowledges an accepted signal after PostgreSQL commits it.
+
+[![The Rust worker runs Python handlers from the PostgreSQL queue and can route RabbitMQ events to existing runs as typed signals.](docs/site/assets/architecture.svg)](docs/site/assets/architecture.svg)
 
 [Open the full diagram](docs/site/assets/architecture.svg) · [Follow one order through the system](docs/site/en/concepts/architecture.md)
 
