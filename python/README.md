@@ -4,33 +4,37 @@ Define durable workflows and activities in Python. Queuecumber records progress 
 
 The platform wheel includes the Python SDK, executors, the compiled `queuecumber` CLI and worker, and the journal migrations. The SDK and worker have the same version. Installing the wheel requires no Rust toolchain.
 
-## Upgrading from 0.7.0 or 0.7.1
+## New in 0.8.0
 
-Update the package and restart processes that use it. Version 0.7.2 updates the Rust dependencies and panel build tools. Both database schemas and the Python API stay the same.
+[Managed RabbitMQ subscriptions](https://github.com/Sibuken/queuecumber/blob/v0.8.0/docs/site/en/reference/subscriptions.md) route external events to existing workflows as typed signals. Register sources at runtime, test rules offline and rotate credentials without restarting unrelated consumers. The [deployment guide](https://github.com/Sibuken/queuecumber/blob/v0.8.0/docs/site/en/deployment/subscriptions.md) covers worker policy, TLS and application-owned credentials.
+
+## Upgrading from 0.7.x
+
+Back up the journal. Run `queuecumber db migrate` with the new binary and your application registry to reach V16. Reapply the grants from `queuecumber db sql roles` if you use the supplied roles. Upgrade workers and clients before enabling readers. The application outbox schema stays the same.
 
 ## Upgrading from 0.6.x
 
-Run `queuecumber db migrate` with the new binary and your application registry. V13 adds an index on open runs and receipts for signals addressed by workflow ID. Schedule a maintenance window and reapply the grants from `queuecumber db sql roles` if you use `qc_worker`. The application outbox schema stays the same.
+Run `queuecumber db migrate` with the new binary and your application registry to reach V16. V13 adds an index on open runs and receipts for signals addressed by workflow ID. Schedule a maintenance window and reapply the grants from `queuecumber db sql roles` if you use `qc_worker`. The application outbox schema stays the same.
 
-See [two resizes of one volume](https://github.com/Sibuken/queuecumber/blob/v0.7.2/docs/site/en/examples/volume-events.md) for a typed signal, a lost acknowledgement and a guarded retry.
+See [two resizes of one volume](https://github.com/Sibuken/queuecumber/blob/v0.8.0/docs/site/en/examples/volume-events.md) for a typed signal, a lost acknowledgement and a guarded retry.
 
 ## Upgrading from 0.5.0
 
-Export any operator audit history you need before migrating. Revision 12 removes operator metadata. Update clients to omit `reason` from management commands. Read the [upgrade guide](https://github.com/Sibuken/queuecumber/blob/v0.7.2/docs/site/en/deployment/upgrade.md) before switching workers.
+Export any operator audit history you need before migrating. Revision 12 removes operator metadata. Update clients to omit `reason` from management commands. Read the [upgrade guide](https://github.com/Sibuken/queuecumber/blob/v0.8.0/docs/site/en/deployment/upgrade.md) before switching workers.
 
 ## Install
 
 Use CPython 3.14 or 3.15 in an activated virtual environment on Linux (glibc 2.28 or newer, x86-64 or ARM64) or macOS (Apple Silicon). Keep the environment's `bin` directory first on `PATH` so the worker can launch its Python executors.
 
 ```sh
-python -m pip install --only-binary=:all: 'queuecumber>=0.7.2'
+python -m pip install --only-binary=:all: 'queuecumber>=0.8.0'
 queuecumber --version
 ```
 
 For the PostgreSQL client, manual start callbacks and outbox, install the PostgreSQL extra. It supports SQLAlchemy 2.0 from 2.0.44 and the 2.1 series, with asyncio and psycopg.
 
 ```sh
-python -m pip install --only-binary=:all: 'queuecumber[postgres]>=0.7.2'
+python -m pip install --only-binary=:all: 'queuecumber[postgres]>=0.8.0'
 ```
 
 ### Install without internet access
@@ -38,13 +42,13 @@ python -m pip install --only-binary=:all: 'queuecumber[postgres]>=0.7.2'
 On a connected machine with the same OS, architecture, C library and Python version, download the wheels for Queuecumber and all dependencies.
 
 ```sh
-python -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.7.2'
+python -m pip download --only-binary=:all: --dest wheelhouse 'queuecumber[postgres]==0.8.0'
 ```
 
 Transfer `wheelhouse/` to the target and install from that directory.
 
 ```sh
-python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.7.2'
+python -m pip install --no-index --only-binary=:all: --find-links=wheelhouse 'queuecumber[postgres]==0.8.0'
 python -m pip check
 queuecumber --version
 ```

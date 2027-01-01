@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://pypi.org/project/queuecumber/"><img src="https://img.shields.io/pypi/v/queuecumber?label=PyPI&amp;labelColor=102d3a&amp;color=34d5ac&amp;cacheSeconds=300" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/queuecumber/"><img src="https://img.shields.io/badge/PyPI-0.8.0-34d5ac?labelColor=102d3a" alt="PyPI 0.8.0"></a>
   <a href="python/README.md"><img src="https://img.shields.io/badge/Python-3.14%20%7C%203.15-34d5ac?labelColor=102d3a" alt="Python 3.14 and 3.15"></a>
   <a href="https://github.com/Sibuken/queuecumber/actions/workflows/recovery.yml"><img src="https://github.com/Sibuken/queuecumber/actions/workflows/recovery.yml/badge.svg?branch=master" alt="Recovery tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-34d5ac?labelColor=102d3a" alt="Apache License 2.0"></a>
@@ -74,12 +74,12 @@ docker compose -f examples/labels.compose.yaml down -v
 
 ## Install Queuecumber
 
-The 0.7.2 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
+The 0.8.0 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
 
 ```sh
 uv venv --python 3.14
 . .venv/bin/activate
-uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.7.2'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.8.0'
 queuecumber --version
 ```
 
@@ -87,7 +87,9 @@ For [one local workflow](docs/site/en/tutorial/quickstart.md), omit `[postgres]`
 
 **Upgrading from 0.5.0 or earlier?** Export any operator audit history you need before migrating. Revision 12 removes those records and keeps technical receipts for retries. Follow the [upgrade procedure](docs/site/en/deployment/upgrade.md) before switching workers and clients.
 
-The [0.7.2 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.7.2) includes a ready-to-serve [management panel](docs/site/en/deployment/access.md). You can [send a signal by workflow ID](docs/site/en/examples/volume-events.md) and safely retry after the original run has finished. Upgrading from 0.7.0 or 0.7.1 requires no migration. If you use 0.6.x, [migrate the journal to V13](docs/site/en/deployment/upgrade.md) and refresh worker grants before upgrading the clients.
+The [0.8.0 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.8.0) adds [managed RabbitMQ subscriptions](docs/site/en/reference/subscriptions.md). A Rust worker can turn a broker notification into a typed signal for a waiting workflow. You can connect new sources without restarting the worker and resolve credentials from your application database.
+
+**Upgrading from 0.7.x?** [Migrate the journal to V16](docs/site/en/deployment/upgrade.md), refresh worker grants and install the matching [management panel](docs/site/en/deployment/access.md). The application outbox schema stays the same.
 
 ## Architecture
 
@@ -104,7 +106,7 @@ The Python client starts a run in PostgreSQL. A Rust worker claims the next comm
 | Accept an order and queue work in the same transaction | [FastAPI and SQLAlchemy](examples/fastapi_sqlalchemy/README.md) |
 | Keep the journal separate from application data | [Transactional outbox and delivery status](docs/site/en/backend/outbox.md) |
 | Wait for approval or retry a failed lookup | [Signals](examples/hello/approval.py) and [retries](examples/hello/retry.py) |
-| Route RabbitMQ events to waiting workflows | [Managed subscriptions in the source checkout](examples/managed_subscriptions/README.md) · [Operations](docs/site/en/deployment/subscriptions.md) |
+| Route RabbitMQ events to waiting workflows | [Managed subscriptions](examples/managed_subscriptions/README.md) · [Multi-site OpenStack example](examples/oslo/README.md) · [Operations](docs/site/en/deployment/subscriptions.md) |
 | Combine network calls with CPU-heavy work | [I/O, CPU and mixed workloads](examples/workloads/README.md) |
 | Move a flow from Prefect | [Before and after](examples/from_prefect/README.md) |
 | Compare single orders, batches and worker pool sizes | [FastAPI load test with Prefect Process](docs/site/en/guides/order-load.md) |

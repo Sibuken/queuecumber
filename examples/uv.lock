@@ -1466,7 +1466,7 @@ wheels = [
 
 [[package]]
 name = "queuecumber"
-version = "0.7.2"
+version = "0.8.0"
 source = { editable = "../" }
 
 [package.optional-dependencies]
@@ -1498,7 +1498,7 @@ dev = [
 
 [[package]]
 name = "queuecumber-examples"
-version = "0.7.2"
+version = "0.8.0"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
