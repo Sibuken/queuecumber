@@ -52,6 +52,7 @@ pub(super) static COMMIT: Latency = Latency::new();
 pub(super) static ACK: Latency = Latency::new();
 pub(super) static ACTIVE: AtomicU64 = AtomicU64::new(0);
 pub(super) static CAPACITY: AtomicU64 = AtomicU64::new(0);
+pub(super) static AWAITING_OWNER: AtomicU64 = AtomicU64::new(0);
 pub(super) static PROJECTING: AtomicU64 = AtomicU64::new(0);
 pub(super) static OPENING: AtomicU64 = AtomicU64::new(0);
 pub(super) static INFLIGHT: AtomicU64 = AtomicU64::new(0);
@@ -100,6 +101,7 @@ pub fn metrics(out: &mut String) {
     }
     for (name, gauge) in [
         ("assignments", &ACTIVE),
+        ("awaiting_owner", &AWAITING_OWNER),
         ("capacity", &CAPACITY),
         ("opening", &OPENING),
         ("projecting", &PROJECTING),

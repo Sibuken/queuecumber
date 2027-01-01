@@ -97,6 +97,152 @@ def test_ac12_ac22_notifications(tmp_path: Path) -> None:
         ch.connection.close()
 
 
+def test_ac12_ac22_missed_release(tmp_path: Path) -> None:
+    """A graceful drain must transfer a reader even if B loses every NOTIFY."""
+    with database() as env, connect(env) as db, brokers(env, tmp_path) as nodes:
+        ch = channel(env, nodes["east"][0])
+        entry = prepare(env, nodes, tmp_path)[0]
+        plan = manifest(env)["subscriptions"][0]
+        runtime = worker_env(env, tmp_path, [entry])
+        add(db, plan, "east", config=config(entry))
+        with process(runtime, tmp_path / "a.log") as first:
+            wait_for(lambda: status(db, "east")["state"] == "RUNNING")
+            original = status(db, "east")
+            run = start(db, "resource/east/r-7")
+            (tmp_path / "suppress").touch()
+            quiet = runtime | {"QC_TEST": "1", "QC_TEST_ROOT": str(tmp_path)}
+            db.execute("select public.pg_stat_statements_reset()")
+            with process(quiet, tmp_path / "b.log"):
+                wait_for(lambda: count(db, "subscription_capabilities") == 2)
+                # Let B observe the initial registry hint as well as LISTEN.
+                # Otherwise its startup reconciliation can mask a lost release.
+                wait_for(
+                    lambda: db.execute(
+                        "select 1 from public.pg_stat_statements where calls>=6 "
+                        "and query like 'select %subscription_snapshot()'",
+                    ).fetchone(),
+                )
+                wait_for(
+                    lambda: db.execute(
+                        "select 1 from public.pg_stat_statements where calls>0 "
+                        "and query ilike '%select y.* from subscriptions y%'",
+                    ).fetchone(),
+                )
+                assert (
+                    call(
+                        db,
+                        "drain",
+                        session=original["owner"],
+                        generation=1,
+                    )
+                    == "DRAINING"
+                )
+                first.terminate()
+                assert first.wait(timeout=8) == 0
+                publish(ch, event("after-drain"))
+                wait_for(
+                    lambda: db.execute(
+                        "select 1 from signals where run_id=%s",
+                        (run,),
+                    ).fetchone(),
+                    14,
+                )
+                current = status(db, "east")
+                assert current["owner"] != original["owner"]
+                assert current["revision"] == original["revision"]
+                assert current["state"] == "RUNNING"
+                assert count(db) == 1
+        ch.connection.close()
+
+
+def http_get(port, path):
+    from http.client import HTTPConnection
+
+    conn = HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        return response.status, response.read().decode()
+    finally:
+        conn.close()
+
+
+def test_ac12_ac13_skipped_claim(tmp_path: Path) -> None:
+    """Unlocking an unowned assignment does not emit a notification."""
+    with database() as env, connect(env) as db, brokers(env, tmp_path) as nodes:
+        ch = channel(env, nodes["east"][0])
+        entry = prepare(env, nodes, tmp_path)[0]
+        add(db, manifest(env)["subscriptions"][0], "east", config=config(entry))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        runtime = worker_env(env, tmp_path, [entry]) | {
+            "QUEUECUMBER_HTTP": f"127.0.0.1:{port}",
+        }
+        gauge = "queuecumber_subscription_awaiting_owner "
+        with connect(env) as other:
+            other.execute("begin")
+            other.execute("select 1 from subscription_owners for update")
+            with process(runtime, tmp_path / "skipped.log"):
+                wait_for(
+                    lambda: db.execute(
+                        "select 1 from public.pg_stat_statements where calls>=3 "
+                        "and query like 'select %subscription_snapshot()'",
+                    ).fetchone(),
+                )
+                assert status(db, "east")["error_kind"] == "awaiting_owner"
+                assert gauge + "1\n" in http_get(port, "/metrics")[1]
+                other.execute("rollback")
+                wait_for(lambda: status(db, "east")["state"] == "RUNNING", 14)
+                wait_for(lambda: gauge + "0\n" in http_get(port, "/metrics")[1], 6)
+        ch.connection.close()
+
+
+def test_ac13_ac21_rotation_between_replicas(tmp_path: Path) -> None:
+    with database() as env, connect(env) as db, brokers(env, tmp_path) as nodes:
+        ch = channel(env, nodes["east"][0])
+        plan = manifest(env)["subscriptions"][0]
+        entry = prepare(env, nodes, tmp_path)[0]
+
+        def replica(version):
+            folder = tmp_path / version
+            folder.mkdir()
+            specific = entry | {"versions": {version: entry["versions"][version]}}
+            return process(worker_env(env, folder, [specific]), folder / "reader.log")
+
+        add(db, plan, "east", config=config(entry), generation=1)
+        with replica("one"):
+            wait_for(lambda: status(db, "east")["state"] == "RUNNING")
+            old = status(db, "east")["owner"]
+            with replica("two"):
+                wait_for(lambda: count(db, "subscription_capabilities") == 2)
+                run = start(db, "resource/east/r-7")
+                add(db, plan, "east", config=config(entry, "two"), generation=2)
+                wait_for(
+                    lambda: (
+                        status(db, "east")["state"] == "FAILED"
+                        or status(db, "east")["applied_revision"] == 2
+                    ),
+                    16,
+                )
+                current = status(db, "east")
+                assert current["state"] == "RUNNING", current["error_kind"]
+                assert current["owner"] != old
+                publish(ch, event("after-rotation"))
+                wait_for(
+                    lambda: db.execute(
+                        "select 1 from signals where run_id=%s",
+                        (run,),
+                    ).fetchone(),
+                )
+                for (scopes,) in db.execute(
+                    "select scopes from subscription_capabilities",
+                ):
+                    assert str(tmp_path) not in json.dumps(scopes)
+                    assert scopes[0]["versions"] in (["one"], ["two"])
+        ch.connection.close()
+
+
 def test_ac22_stalled_connect(tmp_path: Path) -> None:
     with database() as env, connect(env) as db, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -312,7 +458,7 @@ def test_ac24_ac30_upgrade(tmp_path: Path) -> None:
             command(BIN, "db", "migrate", env=env)
             assert db.execute(
                 "select max(version) from schema_migrations",
-            ).fetchone() == (14,)
+            ).fetchone() == (15,)
             assert count(db, "subscription_capabilities") == 0
             plan = catalog["subscriptions"][0]
             assert add(db, plan, "q000", name="q000", config=config(entry))["changed"]
@@ -416,8 +562,6 @@ def test_ac24_ac30_upgrade(tmp_path: Path) -> None:
 
 
 def test_ac22_ac27_settling_during_termination(tmp_path: Path) -> None:
-    from http.client import HTTPConnection
-
     from tests.subscriptions.test_brokers import queue_count
 
     with database() as env, connect(env) as db, brokers(env, tmp_path) as nodes:
@@ -434,19 +578,10 @@ def test_ac22_ac27_settling_during_termination(tmp_path: Path) -> None:
             "QC_SUB_FAULT_DIR": str(tmp_path),
         }
 
-        def request(path):
-            conn = HTTPConnection("127.0.0.1", port, timeout=1)
-            try:
-                conn.request("GET", path)
-                response = conn.getresponse()
-                return response.status, response.read().decode()
-            finally:
-                conn.close()
-
         log = tmp_path / "settling.log"
         with process(runtime, log) as worker:
             wait_for(lambda: status(db, "east")["state"] == "RUNNING")
-            assert request("/readyz")[0] == 200
+            assert http_get(port, "/readyz")[0] == 200
             start(db, "resource/east/r-7")
             publish(ch, event("ignored", kind="other"))
             publish(ch, b"not-json")
@@ -459,7 +594,7 @@ def test_ac22_ac27_settling_during_termination(tmp_path: Path) -> None:
             publish(ch, event("first"))
             wait_for(lambda: "commit barrier" in log.read_text())
             publish(ch, event("next"))
-            code, metrics = request("/metrics")
+            code, metrics = http_get(port, "/metrics")
             assert code == 200
             prefix = "queuecumber_subscription_"
             for name, value in {
@@ -483,7 +618,7 @@ def test_ac22_ac27_settling_during_termination(tmp_path: Path) -> None:
             assert env["QC_LAB_PASSWORD"] not in metrics
             started = time.monotonic()
             worker.terminate()
-            wait_for(lambda: request("/readyz")[0] == 503)
+            wait_for(lambda: http_get(port, "/readyz")[0] == 503)
             barrier.unlink()
             assert worker.wait(timeout=8.5) == 0
             assert time.monotonic() - started < 8.5

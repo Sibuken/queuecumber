@@ -49,6 +49,7 @@ _JOURNAL_MIGRATIONS = [
     (12, "command_receipts"),
     (13, "workflow_signals"),
     (14, "subscriptions"),
+    (15, "subscription_placement"),
 ]
 
 

@@ -142,7 +142,8 @@ impl Postgres {
                   and build=$2->>'build' and queue=$2->>'queue'
             ))))"
         } else if hints.is_some() {
-            "select queuecumber.runtime($1,$2), queuecumber.subscription_hint()"
+            "select queuecumber.runtime($1,$2), revision, awaiting_owner
+             from queuecumber.subscription_snapshot()"
         } else {
             "select queuecumber.runtime($1,$2)"
         };
@@ -153,7 +154,7 @@ impl Postgres {
         drop(timer);
         c.recycle();
         if let Some(store) = hints {
-            store.hint(rows[0].get(1));
+            store.hint(rows[0].get(1), rows[0].get::<_, i64>(2) as u64);
         }
         Ok(rows[0].get(0))
     }
@@ -368,7 +369,7 @@ impl Journal for Postgres {
                             && (initial || !(self.fault)("suppress"))
                             && let Some(s) = sources
                         {
-                            s.changed.send_replace(());
+                            s.changed.send_modify(|_| {});
                         }
                         if source {
                             return;

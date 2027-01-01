@@ -34,6 +34,7 @@ pub struct Runtime {
     policy: Policy,
     queue: String,
     session: String,
+    capacity: usize,
     registration: Value,
     projections: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "source-amqp")]
@@ -159,6 +160,7 @@ pub async fn prepare(
         policy,
         queue,
         session: session.into(),
+        capacity: cap,
         registration,
         projections: Arc::new(tokio::sync::Semaphore::new(limits.parallel_projection)),
         #[cfg(feature = "source-amqp")]
@@ -211,17 +213,28 @@ impl Runtime {
         let mut renew = tokio::time::interval_at(tokio::time::Instant::now() + RENEW, RENEW);
         renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut discover = true;
+        let mut retry_at = tokio::time::Instant::now();
         while !*stop.borrow() {
-            if discover && *ready.borrow() {
+            let awaiting = *changes.borrow();
+            AWAITING_OWNER.store(awaiting, Ordering::Relaxed);
+            // A released or SKIP LOCKED row can stay available without another
+            // notification. Retry once per worker with room, never per reader.
+            let can_retry = *ready.borrow() && awaiting > 0 && readers.len() < self.capacity;
+            if (discover && *ready.borrow())
+                || (can_retry && retry_at <= tokio::time::Instant::now())
+            {
+                let reconcile = discover;
                 discover = false;
                 if self
-                    .discover(&mut readers, &mut tasks, &stop)
+                    .discover(&mut readers, &mut tasks, &stop, reconcile)
                     .await
                     .is_err()
                 {
                     sleep(Duration::from_millis(500)).await;
                     discover = true;
                 }
+                retry_at = tokio::time::Instant::now()
+                    + Duration::from_millis(rand::random_range(5_000..=9_000));
             }
             ACTIVE.store(readers.len() as u64, Ordering::Relaxed);
             tokio::select! {
@@ -236,6 +249,7 @@ impl Runtime {
                 }
                 _ = ready.changed() => discover = true,
                 _ = changes.changed() => discover = true,
+                _ = tokio::time::sleep_until(retry_at), if can_retry => {}
                 _ = sleep(Duration::from_secs(1)), if discover && *ready.borrow() => {}
             }
         }
@@ -263,6 +277,7 @@ impl Runtime {
         readers: &mut Readers,
         tasks: &mut JoinSet<String>,
         stop: &watch::Receiver<bool>,
+        reconcile: bool,
     ) -> Result<()> {
         let known: Vec<_> = readers
             .values()
@@ -313,7 +328,7 @@ impl Runtime {
                 key
             });
         }
-        if !readers.is_empty() {
+        if reconcile && !readers.is_empty() {
             self.renew(readers).await?
         }
         Ok(())

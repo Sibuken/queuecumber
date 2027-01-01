@@ -17,7 +17,7 @@ from tests.subscriptions.lab import connect, database, manifest, op
 def test_ac07_published() -> None:
     with database() as env, connect(env) as db:
         assert db.execute("select max(version) from schema_migrations").fetchone() == (
-            14,
+            15,
         )
         assert db.execute(
             "select name,version from subscription_catalog",
@@ -208,6 +208,7 @@ SCOPE = {
     "id": "*",
     "endpoint": ENDPOINT,
     "secret_id": "test",
+    "versions": ["one"],
     "targets": ["resources.wait.v1"],
 }
 
@@ -250,6 +251,49 @@ def add(db, plan, key, **kw):
         "request_id": str(uuid4()),
     }
     return op(db, "upsert", **(req | kw))
+
+
+def test_ac13_ac30_activation_capacity() -> None:
+    """A session is counted once, and only when eligible for some active work."""
+    from psycopg.errors import RaiseException
+
+    from tests.subscriptions.lab import BIN, command
+
+    with database() as env, connect(env) as db:
+        plan = manifest(env)["subscriptions"][0]
+        command(BIN, "db", "migrate", env=env | {"QUEUECUMBER_BUILD": "002"})
+        for key in range(100):
+            assert add(db, plan, f"source-{key}")["changed"]
+        register(db, plan, build="002", capacity=20)
+        for wrong in ({"versions": ["two"]}, {"tenant": "other"}):
+            register(db, plan, build="002", capacity=100, scopes=[SCOPE | wrong])
+        activate = "update deployments set build='002' where namespace='cloud'"
+        with pytest.raises(RaiseException, match="no ready subscription capacity"):
+            db.execute(activate)
+        assert db.execute(
+            "select build from deployments where namespace='cloud'",
+        ).fetchone() == ("001",)
+        for _ in range(4):
+            register(db, plan, build="002", capacity=20)
+        db.execute(activate)
+        assert db.execute(
+            "select build from deployments where namespace='cloud'",
+        ).fetchone() == ("002",)
+
+
+def test_ac13_ac26_version_specific_scope() -> None:
+    """A wildcard must not broaden an exact binding missing the requested version."""
+    with database() as env, connect(env) as db:
+        plan = manifest(env)["subscriptions"][0]
+        add(db, plan, "A")
+        wrong = register(
+            db,
+            plan,
+            scopes=[SCOPE, SCOPE | {"id": "A", "versions": ["two"]}],
+        )
+        assert worker(db, "claim", wrong) == []
+        right = register(db, plan)
+        assert worker(db, "claim", right)[0]["token"]["id"] == "A"
 
 
 def test_ac13_ac14_race() -> None:
@@ -432,7 +476,10 @@ def test_ac13_ac26_roles() -> None:
         assert not worker(db, "claim", sid)
         sid = register(db, plan)
         db.execute("set role qc_worker")
+        pending = "select awaiting_owner from subscription_snapshot()"
+        assert db.execute(pending).fetchone() == (1,)
         assert len(worker(db, "claim", sid)) == 1
+        assert db.execute(pending).fetchone() == (0,)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             op(db, "list", namespace="cloud", tenant="test")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -440,6 +487,8 @@ def test_ac13_ac26_roles() -> None:
         db.execute("reset role")
         db.execute("set role qc_subscription_admin")
         assert op(db, "get", namespace="cloud", tenant="test", id="A")["id"] == "A"
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            db.execute(pending)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             db.execute("select sealed from subscription_secrets")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):

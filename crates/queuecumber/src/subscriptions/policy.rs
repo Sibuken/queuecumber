@@ -84,10 +84,14 @@ impl Binding {
             && self.queue() == queue
             && config["endpoint"] == json!(self.endpoint)
             && match credential["kind"].as_str() {
-                Some("ref") => self
-                    .secret_id
-                    .as_ref()
-                    .is_some_and(|s| credential["id"] == *s),
+                Some("ref") => {
+                    self.secret_id
+                        .as_ref()
+                        .is_some_and(|s| credential["id"] == *s)
+                        && credential["version"]
+                            .as_str()
+                            .is_some_and(|v| self.versions.contains_key(v))
+                }
                 Some("inline") => self.inline,
                 _ => false,
             }
@@ -141,6 +145,7 @@ impl Policy {
                     "targets": b.targets,
                     "endpoint": b.endpoint,
                     "secret_id": b.secret_id,
+                    "versions": b.versions.keys().collect::<Vec<_>>(),
                     "inline": b.inline,
                 })
             })
@@ -177,11 +182,15 @@ mod tests {
         let mut row = json!({
             "token": {"namespace":"cloud","tenant":"org","id":"a"},
             "binding":0, "name":"orders", "config":{
-                "endpoint":rule["endpoint"],"credential":{"kind":"ref","id":"one"}
+                "endpoint":rule["endpoint"],"credential":{"kind":"ref","id":"one","version":"v1"}
             }
         });
         assert!(policy.binding(&row, "default").is_some());
         assert!(policy.binding(&row, "other").is_none());
+        assert_eq!(policy.scopes()[0]["versions"], json!(["v1"]));
+        row["config"]["credential"]["version"] = json!("v2");
+        assert!(policy.binding(&row, "default").is_none());
+        row["config"]["credential"]["version"] = json!("v1");
         row["config"]["credential"]["id"] = json!("two");
         assert!(policy.binding(&row, "default").is_none());
         other["id"] = json!("a");

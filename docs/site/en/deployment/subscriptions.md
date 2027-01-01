@@ -1,6 +1,6 @@
 # Operate RabbitMQ readers
 
-Use a native build with the default `source-amqp` feature and PostgreSQL migration V14. A [published definition](../reference/subscriptions.md) describes the queue and rules. Workers also require an explicit policy covering the instance, its secret and allowed workflow targets. Plan for one AMQP connection per running instance.
+Use a native build with the default `source-amqp` feature and PostgreSQL migration V15. A [published definition](../reference/subscriptions.md) describes the queue and rules. Workers also require an explicit policy covering the instance, its secret and allowed workflow targets. Plan for one AMQP connection per running instance.
 
 ## Prepare a deployment
 
@@ -82,7 +82,9 @@ Check `await client.subscriptions.get("east")`. When the revision matches and st
 
 ## Rotate credentials
 
-For a file reference, distribute the next file and policy version to all eligible workers first. Restart workers that need the updated policy. Upsert the new version and advance any external generation. Wait for the new applied revision before revoking the old login. A metadata change or a compatible rule change can reuse the connection. A credential or endpoint change reopens only that instance.
+For a `SecretRef`, stage the next file and policy on enough replicas to serve the affected queues. A worker advertises the version names in its policy. File paths and contents stay local. If A advertises only `v1` and B advertises `v2`, B can claim the new `v2` assignment. With no compatible replica the subscription waits for an owner. An exact binding takes precedence over `*`. Check the file before switching. Advertising a missing or unreadable file can still cause `FAILED` with code `credentials`.
+
+Restart workers that need the updated policy. Upsert the new version and advance any external generation. Wait for the new applied revision before revoking the old login. A metadata change or a compatible rule change can reuse the connection. A credential or endpoint change reopens only that instance.
 
 Install the SDK and the `queuecumber` executable together in the same virtual environment. The SDK runs the helper from that interpreter’s scripts directory and supplies the secret over standard input. Pass only a host name or IP address as `host`. A broker URL can carry a password and will be rejected.
 
@@ -120,12 +122,18 @@ The reader sends an individual ACK on the original channel after journal commit.
 
 Check `/readyz` and `/metrics`. Compare `queuecumber_subscription_received_total` with accepted, ignored, rejected and failed outcomes. Unknown ACK outcomes can cause repeats. The commit and ACK histograms measure microseconds from receipt to the local commit response and to the socket write respectively. Inspect instance status for owner, epoch, applied revision, connection time and safe error category.
 
+The `queuecumber_subscription_awaiting_owner` gauge counts enabled subscriptions with a missing or expired lease, excluding `FAILED`. Every replica observes the same journal. Use the maximum across replicas per journal. If the gauge stays positive, check spare slots, secret versions and policy restrictions.
+
+The scheduler scan detects released assignments even after a lost `NOTIFY`. While rows remain unowned, each worker with room retries a claim after a randomized 5–9 second delay. This also covers rows skipped under lock contention. An empty registry triggers no periodic claims.
+
 Use the gauges `queuecumber_subscription_opening`, `queuecumber_subscription_projecting`, `queuecumber_subscription_inflight` and `queuecumber_subscription_inflight_bytes` to see opens, concurrent projections, active handlers and their body bytes. The last two return to zero when handlers finish or are cancelled. They exclude driver buffers and the socket. A worker runs at most two projections in parallel, or one when configured with less than two cores. The planner reserves up to 64 MiB from the memory budget before expanding automatic executor pools. With unknown memory it caps assignments at eight. Check the effective capacity and limiting reason in the worker plan.
 
 The initial profile limits each worker to 32 readers, eight parallel opens and one unacknowledged delivery per channel. The configured prefetch is an upper bound. Each body is limited to 1 MiB, headers to 32 KiB. Socket buffers, TLS and interpreter memory are additional. Reserve spare capacity for failure. With five replicas capped at 20, losing a replica leaves room for 80 readers.
 
 A worker renews ownership every five seconds against a 30-second database lease. The journal rejects stale writes after revocation. TCP connections can briefly overlap during a partition. SIGTERM stops admission first. The default reader drain budget is 30 seconds within the 50-second process termination budget. Allow time for database and broker cleanup. Do not rely on a DRAINED status when the database is unavailable.
 
-Warm a new build with matching definitions and normal workflow capacity before activation. For rollback, pause affected bindings, drain readers, verify the broker backlog and activate the previous build. Keep V14 installed. A V13-era worker can still execute ordinary workflows. It cannot own subscriptions.
+Activation requires an eligible replica for every enabled subscription and enough total capacity. Each compatible ready session counts once. One worker with 20 slots cannot cover 100 subscriptions. Total capacity alone cannot guarantee placement for overlapping policies. Verify actual assignments after cutover.
+
+Warm a new build with matching definitions and normal workflow capacity before activation. For rollback, pause affected bindings, drain readers, verify the broker backlog and activate the previous build. Keep V15 installed. A V13-era worker can still execute ordinary workflows. It cannot own subscriptions.
 
 [See measured throughput, memory use and takeover time](../guides/subscription-load.md).

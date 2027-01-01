@@ -108,7 +108,9 @@ pub trait Reader: Send + Sync {
 
 #[async_trait]
 pub trait SubscriptionStore: Send + Sync {
-    fn changes(&self) -> tokio::sync::watch::Receiver<()>;
+    /// Wake on registry or ownership changes. The value is the last observed
+    /// number of enabled readers awaiting an owner across the journal.
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64>;
     async fn control(&self, op: &str, request: &Value) -> std::io::Result<Value>;
     async fn dispatch(&self, token: &Value, message: &Value) -> std::io::Result<Value>;
 }

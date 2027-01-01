@@ -76,4 +76,6 @@ V13 adds a partial index on open runs and the `signal_receipts` table for [busin
 
 V14 adds the [managed subscription registry](../deployment/subscriptions.md), ownership and command receipts. Reapply the role script before enabling readers. Existing V13 workers can serve ordinary workflows during the transition.
 
-Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 13.
+V15 checks secret versions and worker capacity when placing subscriptions. Reapply the output of `queuecumber db sql roles` to grant `qc_worker` access to `subscription_snapshot()`. When upgrading from the V14 preview, replace the subscription workers. Older replicas do not advertise secret versions and cannot claim new `SecretRef` bindings.
+
+Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 15.

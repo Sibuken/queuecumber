@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tokio_postgres::types::Type;
 
 pub(crate) struct Store {
-    pub changed: watch::Sender<()>,
+    pub changed: watch::Sender<u64>,
     hint: Mutex<(Instant, String)>,
     control: Pool,
     dispatch: Pool,
@@ -20,7 +20,7 @@ pub(crate) struct Store {
 impl Store {
     pub fn new(dsn: Arc<str>) -> Self {
         Self {
-            changed: watch::channel(()).0,
+            changed: watch::channel(0).0,
             hint: Mutex::new((Instant::now(), String::new())),
             control: Pool::new(dsn.clone(), 2).named("qc-sub-control"),
             dispatch: Pool::new(dsn, 4).named("qc-sub-dispatch"),
@@ -29,18 +29,21 @@ impl Store {
     pub fn due(&self) -> bool {
         self.hint.lock().unwrap().0 <= Instant::now()
     }
-    pub fn hint(&self, value: String) {
+    pub fn hint(&self, value: String, awaiting: u64) {
         let mut hint = self.hint.lock().unwrap();
         hint.0 = Instant::now() + Duration::from_secs(1);
-        if hint.1 != value {
-            hint.1 = value;
-            self.changed.send_replace(());
-        }
+        let revised = hint.1 != value;
+        hint.1 = value;
+        self.changed.send_if_modified(|previous| {
+            let changed = revised || *previous != awaiting;
+            *previous = awaiting;
+            changed
+        });
     }
 }
 #[async_trait]
 impl SubscriptionStore for Store {
-    fn changes(&self) -> watch::Receiver<()> {
+    fn changes(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
     }
     async fn control(&self, op: &str, request: &Value) -> Result<Value> {
@@ -49,7 +52,9 @@ impl SubscriptionStore for Store {
             let row = c
                 .query_one(
                     "select coalesce(has_function_privilege(
-                to_regprocedure('queuecumber.subscription_worker(text,jsonb)'), 'execute'),false)",
+                to_regprocedure('queuecumber.subscription_worker(text,jsonb)'), 'execute')
+                and has_function_privilege(to_regprocedure('queuecumber.subscription_snapshot()'),
+                'execute'),false)",
                     &[],
                 )
                 .await
