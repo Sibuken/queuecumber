@@ -1,0 +1,859 @@
+[
+  {
+    "name": "missing",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "exists",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "absent"
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "null-present",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "exists",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "n"
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "null",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "is_null",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "n"
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "missing-not-null",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "is_null",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "absent"
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "default-keeps-null",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "default",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "n"
+          ]
+        },
+        {
+          "op": "lit",
+          "value": 8
+        }
+      ]
+    },
+    "expect": {
+      "value": null
+    }
+  },
+  {
+    "name": "missing-default",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "default",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "absent"
+          ]
+        },
+        {
+          "op": "lit",
+          "value": 8
+        }
+      ]
+    },
+    "expect": {
+      "value": 8
+    }
+  },
+  {
+    "name": "zero",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "coalesce",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "absent"
+          ]
+        },
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "n"
+          ]
+        },
+        {
+          "op": "lit",
+          "value": 0
+        },
+        {
+          "op": "lit",
+          "value": 9
+        }
+      ]
+    },
+    "expect": {
+      "value": 0
+    }
+  },
+  {
+    "name": "false",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "coalesce",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "absent"
+          ]
+        },
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "n"
+          ]
+        },
+        {
+          "op": "lit",
+          "value": false
+        },
+        {
+          "op": "lit",
+          "value": 9
+        }
+      ]
+    },
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "empty",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "coalesce",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "absent"
+          ]
+        },
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "n"
+          ]
+        },
+        {
+          "op": "lit",
+          "value": ""
+        },
+        {
+          "op": "lit",
+          "value": 9
+        }
+      ]
+    },
+    "expect": {
+      "value": ""
+    }
+  },
+  {
+    "name": "dotted",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "path",
+      "root": "body",
+      "segments": [
+        "a.b"
+      ]
+    },
+    "expect": {
+      "value": 3
+    }
+  },
+  {
+    "name": "nested",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "path",
+      "root": "body",
+      "segments": [
+        "a",
+        "b"
+      ]
+    },
+    "expect": {
+      "value": 4
+    }
+  },
+  {
+    "name": "index",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "path",
+      "root": "body",
+      "segments": [
+        "v",
+        0
+      ]
+    },
+    "expect": {
+      "value": 10
+    }
+  },
+  {
+    "name": "missing-index",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "exists",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "v",
+            1
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "if-lazy",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "if_else",
+      "args": [
+        {
+          "op": "lit",
+          "value": false
+        },
+        {
+          "op": "parse_json",
+          "args": [
+            {
+              "op": "lit",
+              "value": "broken"
+            }
+          ]
+        },
+        {
+          "op": "lit",
+          "value": "ok"
+        }
+      ]
+    },
+    "expect": {
+      "value": "ok"
+    }
+  },
+  {
+    "name": "or-lazy",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "or",
+      "args": [
+        {
+          "op": "lit",
+          "value": true
+        },
+        {
+          "op": "parse_json",
+          "args": [
+            {
+              "op": "lit",
+              "value": "broken"
+            }
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "and-lazy",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "and",
+      "args": [
+        {
+          "op": "lit",
+          "value": false
+        },
+        {
+          "op": "parse_json",
+          "args": [
+            {
+              "op": "lit",
+              "value": "broken"
+            }
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "coalesce-lazy",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "coalesce",
+      "args": [
+        {
+          "op": "lit",
+          "value": 0
+        },
+        {
+          "op": "parse_json",
+          "args": [
+            {
+              "op": "lit",
+              "value": "broken"
+            }
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "value": 0
+    }
+  },
+  {
+    "name": "json-duplicates",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "parse_json",
+      "args": [
+        {
+          "op": "lit",
+          "value": "{\"a\":1,\"a\":2}"
+        }
+      ]
+    },
+    "expect": {
+      "error": "InvalidJson"
+    }
+  },
+  {
+    "name": "numeric-version",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "version_matches",
+      "args": [
+        {
+          "op": "lit",
+          "value": "1.12"
+        },
+        {
+          "op": "lit",
+          "value": "1.x"
+        }
+      ]
+    },
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "invalid-version",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "version_matches",
+      "args": [
+        {
+          "op": "lit",
+          "value": "1beta"
+        },
+        {
+          "op": "lit",
+          "value": "1.x"
+        }
+      ]
+    },
+    "expect": {
+      "error": "InvalidVersion"
+    }
+  },
+  {
+    "name": "missing-required",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "require",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "none"
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "error": "Required"
+    }
+  },
+  {
+    "name": "wrong-type",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "lower",
+      "args": [
+        {
+          "op": "lit",
+          "value": 22
+        }
+      ]
+    },
+    "expect": {
+      "error": "TypeMismatch"
+    }
+  },
+  {
+    "name": "strict-bool",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "eq",
+      "args": [
+        {
+          "op": "lit",
+          "value": 1
+        },
+        {
+          "op": "lit",
+          "value": true
+        }
+      ]
+    },
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "literal-missing",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "ne",
+      "args": [
+        {
+          "op": "path",
+          "root": "body",
+          "segments": [
+            "none"
+          ]
+        },
+        {
+          "op": "lit",
+          "value": "x"
+        }
+      ]
+    },
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "split",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "split",
+      "args": [
+        {
+          "op": "lit",
+          "value": "a|b"
+        },
+        {
+          "op": "lit",
+          "value": "|"
+        }
+      ]
+    },
+    "expect": {
+      "value": [
+        "a",
+        "b"
+      ]
+    }
+  },
+  {
+    "name": "replace",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "replace",
+      "args": [
+        {
+          "op": "lit",
+          "value": "a.b.c"
+        },
+        {
+          "op": "lit",
+          "value": "."
+        },
+        {
+          "op": "lit",
+          "value": "/"
+        }
+      ]
+    },
+    "expect": {
+      "value": "a/b/c"
+    }
+  },
+  {
+    "name": "invalid-base64",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "decode_base64",
+      "args": [
+        {
+          "op": "lit",
+          "value": "%%%%"
+        }
+      ]
+    },
+    "expect": {
+      "error": "InvalidBase64"
+    }
+  },
+  {
+    "name": "cast-i64",
+    "body": {
+      "n": null,
+      "a.b": 3,
+      "a": {
+        "b": 4
+      },
+      "v": [
+        10
+      ]
+    },
+    "expr": {
+      "op": "as_int",
+      "args": [
+        {
+          "op": "lit",
+          "value": "9223372036854775808"
+        }
+      ]
+    },
+    "expect": {
+      "error": "InvalidCast"
+    }
+  }
+]

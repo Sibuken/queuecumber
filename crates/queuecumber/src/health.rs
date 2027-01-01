@@ -82,6 +82,7 @@ async fn metrics(State(rx): State<Receiver>, db: Arc<dyn Journal>) -> impl IntoR
         SNAPSHOT.get().unwrap().borrow().clone()
     );
     db.local_metrics(&mut out);
+    crate::subscriptions::supervisor::metrics(&mut out);
     (
         [(
             header::CONTENT_TYPE,

@@ -256,6 +256,7 @@ def _arguments() -> argparse.Namespace:
             "approval",
             "webhook",
             "volume-events",
+            "oslo",
             "migrate",
             "bench",
         ],
@@ -470,6 +471,15 @@ def _compose_cmd(project: str) -> list[str]:
 def main() -> None:
     """Run the example with its configured dependencies."""
     args = _arguments()
+    if args.demo == "oslo":
+        from examples.oslo.demo import main as oslo_demo  # noqa: PLC0415
+
+        oslo_demo()
+    else:
+        _shared_stack(args)
+
+
+def _shared_stack(args: argparse.Namespace) -> None:
     project = "qcex" + uuid4().hex[:12]
     log = Path("reports") / project
     log.mkdir(parents=True)

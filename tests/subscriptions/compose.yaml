@@ -1,0 +1,22 @@
+x-broker: &broker
+  image: rabbitmq:4.2-management@sha256:576aeaa75079aaa056cbec02de01327105d9c4dac6ab5281fc837993d0dacc20
+  cpus: 1.0
+  mem_limit: 1g
+  environment:
+    RABBITMQ_DEFAULT_USER: lab
+    RABBITMQ_DEFAULT_PASS: ${QC_LAB_PASSWORD:?}
+    RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S 2:2 +A 4"
+  ports:
+    - "127.0.0.1::5672"
+    - "127.0.0.1::5671"
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+    interval: 3s
+    timeout: 10s
+    retries: 30
+  volumes:
+    - ${QC_LAB_TLS:?}:/lab:ro
+    - ${QC_LAB_TLS:?}/rabbitmq.conf:/etc/rabbitmq/conf.d/40-lab.conf:ro
+services:
+  east: *broker
+  west: *broker

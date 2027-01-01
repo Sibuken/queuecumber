@@ -14,6 +14,7 @@ def test_ac705_external_services_are_inventory_only() -> None:
     }
     assert containers.pop("postgres:15").startswith("sha256:")
     assert containers.pop("edoburu/pgbouncer").startswith("sha256:")
+    assert containers.pop("rabbitmq:4.2-management").startswith("sha256:")
     assert {name.split(":")[0] for name in containers} == {"rust", "python"}
     assert set(scan_images(rows)) == {
         "qc:check",

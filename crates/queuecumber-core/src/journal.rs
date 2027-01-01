@@ -125,6 +125,10 @@ pub const MAX_CLAIM_BATCH: usize = 4;
 
 #[async_trait]
 pub trait Journal: LogSink {
+    /// Enable subscription discovery only for a worker with a trusted source policy.
+    fn subscriptions(&self) -> Option<std::sync::Arc<dyn crate::sources::SubscriptionStore>> {
+        None
+    }
     /// Append process-local Prometheus samples without performing I/O.
     fn local_metrics(&self, _out: &mut String) {}
 

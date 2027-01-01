@@ -259,6 +259,19 @@ class Postgres:
         )
         self._listener: _RunListener | None = None
 
+    async def subscription_command(self, op: str, request: dict) -> dict:
+        """Commit a scoped registry operation before returning its receipt."""
+        statement = text(
+            "select queuecumber.subscription_control(:op,cast(:request as jsonb))",
+        )
+        async with self.engine.begin() as conn:
+            return (
+                await conn.execute(
+                    statement,
+                    {"op": op, "request": encode(request).decode()},
+                )
+            ).scalar_one()
+
     async def aclose(self) -> None:
         """Close the shared LISTEN connection if one was opened."""
         listener = self._listener

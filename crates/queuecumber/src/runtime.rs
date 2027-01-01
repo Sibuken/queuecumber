@@ -22,7 +22,14 @@ use tokio::{
 };
 
 pub fn fault(name: &str) -> bool {
-    env::var_os("QC_TEST").is_some() && std::path::Path::new("/tmp").join(name).exists()
+    env::var_os("QC_TEST").is_some()
+        && env::var_os("QC_TEST_ROOT")
+            .map_or_else(
+                || std::path::PathBuf::from("/tmp"),
+                std::path::PathBuf::from,
+            )
+            .join(name)
+            .exists()
 }
 
 fn duration(key: &str, default: u64) -> Result<Duration> {
@@ -381,7 +388,7 @@ pub async fn plan(db: Arc<dyn Journal>, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
+pub async fn worker(db: Arc<dyn Journal>, only: bool) -> Result<()> {
     let store_logs = match resources::setting("QUEUECUMBER_LOG_STORAGE_ENABLED")?.as_deref() {
         None | Some("1") => true,
         Some("0") => false,
@@ -416,7 +423,18 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
         connecting.elapsed().as_micros()
     );
 
-    let plan = sizing::Plan::from_env(&init)?;
+    let plan = if only {
+        sizing::Plan::dedicated()?
+    } else {
+        sizing::Plan::from_env(&init)?
+    };
+    let mut sources = crate::subscriptions::supervisor::prepare(
+        db.as_ref(),
+        &init.session,
+        only,
+        plan.source_limits(),
+    )
+    .await?;
     if !plan.automatic.is_empty() {
         eprintln!("worker plan {}", plan.report());
     }
@@ -485,6 +503,7 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
         };
         tasks.spawn(process.supervise(init.clone(), spec.lazy));
     }
+    let (source_ready, ready_rx) = watch::channel(false);
     let mut draining = None;
     let mut warned = false;
     let mut terminated = None;
@@ -504,7 +523,17 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
         if remaining.is_zero() {
             return Err(Error::other("termination budget exhausted"));
         }
-        let scan = timeout(Duration::from_secs(3).min(remaining), scan).await;
+        let scan = tokio::select! {
+            biased;
+            _=shutdown.recv(),if terminated.is_none()=>{
+                scheduler.stopping=true;
+                terminated=Some(Instant::now());
+                stop.send_replace(true);
+                health.send_modify(|h|h.ready=false);
+                continue;
+            }
+            result=timeout(Duration::from_secs(3).min(remaining), scan)=>result,
+        };
         let mut connection_ok = matches!(scan, Ok(Ok(_)));
         let delay = match scan {
             Ok(Ok(d)) => d,
@@ -513,6 +542,21 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
                 Duration::from_millis(500)
             }
         };
+        if connection_ok && scheduler.registered && !scheduler.stopping {
+            if let Some(runtime) = sources.take() {
+                runtime.register().await?;
+                tasks.spawn(runtime.run(stop.subscribe(), ready_rx.clone()));
+            }
+            let ready = scheduler.slots.iter().all(Slot::ready);
+            source_ready.send_if_modified(|r| {
+                if *r != ready {
+                    *r = ready;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         let healthy_scan = connection_ok && started.elapsed() < Duration::from_millis(100);
         if scheduler.stopping {
             let start = draining.get_or_insert_with(|| {
@@ -565,6 +609,7 @@ pub async fn worker(db: Arc<dyn Journal>) -> Result<()> {
             _ = shutdown.recv() => {
                 scheduler.stopping = true;
                 terminated.get_or_insert_with(Instant::now);
+                stop.send_replace(true);
                 health.send_modify(|h| h.ready = false);
             },
             result = &mut listener => return result?,

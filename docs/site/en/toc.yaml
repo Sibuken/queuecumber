@@ -30,6 +30,8 @@ items:
     href: examples/hello.md
   - name: Route storage events by workflow ID
     href: examples/volume-events.md
+  - name: Attach disks with RabbitMQ
+    href: examples/managed-subscriptions.md
   - name: FastAPI and SQLAlchemy
     href: examples/orders.md
   - name: I/O, CPU and mixed workloads
@@ -126,6 +128,8 @@ items:
     href: integrations/prefect.md
   - name: Load test background orders
     href: guides/order-load.md
+  - name: Subscription load and failover
+    href: guides/subscription-load.md
 - name: Deployment
   items:
   - name: Linux and systemd
@@ -136,6 +140,8 @@ items:
     href: deployment/kubernetes.md
   - name: Scaling and limits
     href: deployment/scaling.md
+  - name: Operate RabbitMQ readers
+    href: deployment/subscriptions.md
   - name: Operator access and authentication
     href: deployment/access.md
   - name: Worker and database failover
@@ -172,6 +178,8 @@ items:
     href: reference/python.md
   - name: Client and RunHandle
     href: reference/client.md
+  - name: Managed subscriptions
+    href: reference/subscriptions.md
   - name: Registration and execution contexts
     href: reference/handlers.md
   - name: Management HTTP API

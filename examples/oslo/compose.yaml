@@ -1,0 +1,11 @@
+# This profile is separate from the default examples stack and its catalog.
+services:
+  journal:
+    extends: {file: ../managed_subscriptions/compose.yaml, service: journal}
+    profiles: [oslo]
+  east:
+    extends: {file: ../managed_subscriptions/compose.yaml, service: east}
+    profiles: [oslo]
+  west:
+    extends: {file: ../managed_subscriptions/compose.yaml, service: west}
+    profiles: [oslo]

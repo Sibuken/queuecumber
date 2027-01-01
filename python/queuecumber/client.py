@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
+    from ._subscriptions import SubscriptionClient
     from .app import App
     from .backend import ClientCommand
     from .workflow import Handler
@@ -199,6 +200,13 @@ class Client(Submission):
             msg = "Pass listen options only with a PostgreSQL engine"
             raise TypeError(msg)
         self.backend = backend
+
+    @property
+    def subscriptions(self) -> SubscriptionClient:
+        """Manage native event readers under the explicit authorization policy."""
+        from ._subscriptions import SubscriptionClient  # noqa: PLC0415
+
+        return SubscriptionClient(self)
 
     async def aclose(self) -> None:
         """Release any background listener resources owned by the backend."""

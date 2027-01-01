@@ -1,0 +1,372 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:queuecumber:subscriptions:plan:1",
+  "title": "Queuecumber subscription plan v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "ir_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "driver_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "settings_version": {
+          "const": 1
+        },
+        "codec": {
+          "const": "json"
+        },
+        "options": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "driver_id",
+        "settings_version",
+        "codec",
+        "options"
+      ]
+    },
+    "on_invalid": {
+      "enum": [
+        "hold",
+        "reject"
+      ]
+    },
+    "on_unmatched": {
+      "enum": [
+        "hold",
+        "ack"
+      ]
+    },
+    "schemas": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "when": {
+            "$ref": "#/$defs/expr"
+          },
+          "signal_id": {
+            "$ref": "#/$defs/expr"
+          },
+          "schema_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "target": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "workflow_id": {
+                    "$ref": "#/$defs/expr"
+                  },
+                  "expected_run_id": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "workflow_id"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "run_id": {
+                    "$ref": "#/$defs/expr"
+                  }
+                },
+                "required": [
+                  "run_id"
+                ]
+              }
+            ]
+          },
+          "payload": {
+            "$ref": "#/$defs/expr"
+          }
+        },
+        "required": [
+          "when",
+          "signal_id",
+          "schema_id",
+          "target",
+          "payload"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 64
+    }
+  },
+  "required": [
+    "ir_version",
+    "name",
+    "version",
+    "source",
+    "on_invalid",
+    "on_unmatched",
+    "schemas",
+    "rules"
+  ],
+  "$defs": {
+    "expr": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "lit"
+            },
+            "value": {
+              "type": [
+                "number",
+                "string",
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "path"
+            },
+            "root": {
+              "enum": [
+                "body",
+                "headers",
+                "routing_key",
+                "source_id",
+                "metadata"
+              ]
+            },
+            "segments": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                ]
+              },
+              "minItems": 0,
+              "maxItems": 32
+            }
+          },
+          "required": [
+            "op",
+            "root",
+            "segments"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "object"
+            },
+            "fields": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/expr"
+              }
+            }
+          },
+          "required": [
+            "op",
+            "fields"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "array"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              },
+              "minItems": 0,
+              "maxItems": 2048
+            }
+          },
+          "required": [
+            "op",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "enum": [
+                "not",
+                "exists",
+                "is_null",
+                "is_string",
+                "is_object",
+                "require",
+                "parse_json",
+                "decode_base64",
+                "lower",
+                "upper",
+                "length",
+                "first",
+                "as_string",
+                "as_int",
+                "as_bool",
+                "as_float"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              },
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "enum": [
+                "get",
+                "eq",
+                "ne",
+                "lt",
+                "le",
+                "gt",
+                "ge",
+                "in",
+                "and",
+                "or",
+                "default",
+                "starts_with",
+                "contains",
+                "version_matches",
+                "split"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "enum": [
+                "if_else",
+                "replace"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "enum": [
+                "coalesce",
+                "concat"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              },
+              "minItems": 1,
+              "maxItems": 256
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ]
+        }
+      ]
+    }
+  }
+}

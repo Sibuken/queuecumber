@@ -15,3 +15,14 @@ end$$;
 grant usage on schema queuecumber to qc_watcher;
 grant select on deployments,commands,runs,routes,steps,timers,schedules,attempts,quotas,reservations to qc_watcher;
 grant select,insert,update on watchers to qc_watcher;
+
+-- Only trusted services may act on behalf of tenants. The worker can obtain a
+-- sealed value through an assignment but has no table grant on credentials.
+do $$begin
+ if not exists(select from pg_roles where rolname='qc_subscription_admin') then
+  create role qc_subscription_admin nologin;
+ end if;
+end$$;
+grant usage on schema queuecumber to qc_subscription_admin;
+grant execute on function subscription_control(text,jsonb) to qc_subscription_admin;
+grant execute on function subscription_worker(text,jsonb),subscription_hint(),subscription_snapshot(),subscription_dispatch(jsonb,jsonb) to qc_worker;

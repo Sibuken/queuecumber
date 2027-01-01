@@ -58,3 +58,15 @@ The accepted generation is 4. If the response is lost, repeat the original reque
 | Schedules | `schedule list`, `schedule get`, `schedule apply`, `schedule pause`, `schedule resume` |
 | Infrastructure | `worker list`, [worker drain](../deployment/shutdown.md), `deployment get`, `deployment activate`, [queue list](../guides/queues.md), `limit list` |
 | Investigation | `review list`, `notification list` |
+
+## Subscription commands
+
+See [offline validation and testing](subscriptions.md) and [reader startup, key generation and rotation](../deployment/subscriptions.md).
+
+```sh
+queuecumber subscriptions validate --plan plan.json
+queuecumber subscriptions test --plan plan.json --input event.json
+queuecumber subscriptions explain --plan plan.json --input event.json
+```
+
+Use `test` for the projected signal and `explain` for a summary without event values.

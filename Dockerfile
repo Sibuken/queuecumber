@@ -22,6 +22,10 @@ USER 10001
 RUN queuecumber --version && python -c "import queuecumber"
 CMD ["queuecumber","worker","start"]
 
+FROM scratch AS subscription-worker
+COPY --from=release-build /src/target/release/queuecumber /queuecumber
+USER 10001
+ENTRYPOINT ["/queuecumber", "worker", "start", "--subscriptions-only"]
 FROM base AS runtime
 COPY requirements-runtime.lock .
 RUN pip install --no-cache-dir --require-hashes -r requirements-runtime.lock

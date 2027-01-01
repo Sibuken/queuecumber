@@ -8,6 +8,7 @@ Choose a scenario and open a file tab to read or copy its source. The code comes
 | --- | --- |
 | [First workflow, retries and approval](hello.md) | Generate a label locally, retry a failed lookup or approve an order with a signal. |
 | [Route storage events by workflow ID](volume-events.md) | Retry a webhook after a second resize starts and reject a late event. |
+| [Attach disks through two brokers](managed-subscriptions.md) | Route two formats with identical provider IDs to different workflows. |
 | [Integration tests with PostgreSQL](../guides/testing-postgres.md) | Verify transaction isolation, rollback and a worker retry with pytest. |
 | [FastAPI and SQLAlchemy](orders.md) | Submit an order twice and check that the warehouse issues one packing slip. |
 | [I/O, CPU and mixed workloads](workloads.md) | Read demand from two warehouses and find a cutting plan with no waste. |

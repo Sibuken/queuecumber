@@ -51,6 +51,10 @@ def validate_wheel(wheel: Path, version: str, target: str) -> None:
             "py.typed",
             "_runtime/executor_pb2.pyi",
             "outbox.py",
+            "_schema.py",
+            "expressions.py",
+            "subscriptions.py",
+            "_subscriptions.py",
         ):
             package.getinfo("queuecumber/" + name)
         if any(
@@ -112,8 +116,76 @@ def check_cli(root: Path, tmp: Path, version: str, env: dict[str, str]) -> None:
         raise ValueError(msg)
 
 
-def main() -> None:
-    """Check both minimal and PostgreSQL installs with no compiler on PATH."""
+def check_subscriptions(root: Path, tmp: Path, env: dict[str, str]) -> None:
+    """Compare a real exported plan and offline delivery with the installed wheel."""
+    cli = tmp / "venv/bin/queuecumber"
+    fixtures = root / "crates/queuecumber/tests/fixtures"
+    shutil.copyfile(
+        root / "tests/subscriptions/fixtures/resources.py",
+        tmp / "resources.py",
+    )
+    catalog = subprocess.check_output(
+        [cli, "catalog", "export"],
+        env={**env, "QUEUECUMBER_APP": "resources:app"},
+        cwd=tmp,
+    )
+    (plan,) = json.loads(catalog)["subscriptions"]
+    (tmp / "plan.json").write_text(json.dumps(plan))
+    sample = json.loads((fixtures / "deliveries.json").read_bytes())[0]
+    (tmp / "delivery.json").write_text(json.dumps(sample["input"]))
+    result = subprocess.check_output(
+        [
+            cli,
+            "subscriptions",
+            "test",
+            "--plan",
+            "plan.json",
+            "--input",
+            "delivery.json",
+        ],
+        env=env,
+        cwd=tmp,
+    )
+    # Exercise SDK discovery without relying on the shell's choice of worker.
+    projected = subprocess.check_output(
+        [
+            tmp / "venv/bin/python",
+            "-c",
+            (
+                "import json, resources; "
+                "event = json.load(open('delivery.json')); "
+                "summary = resources.events.explain(**event); "
+                "assert summary['outcome'] == 'signal' and 'payload' not in summary; "
+                "print(json.dumps(resources.events.test(**event)))"
+            ),
+        ],
+        env={**env, "PATH": ""},
+        cwd=tmp,
+    )
+    if (
+        json.loads(projected) != sample["expect"]
+        or json.loads(result) != sample["expect"]
+    ):
+        msg = "The installed worker projected a different signal"
+        raise ValueError(msg)
+
+
+def prepare_lab(root: Path, tmp: Path, binary: Path) -> None:
+    """Expose just Docker and the example files in the clean environment."""
+    docker = shutil.which("docker")
+    if docker is None:
+        msg = "The two-broker example requires Docker Compose"
+        raise FileNotFoundError(msg)
+    (binary / "docker").symlink_to(docker)
+    shutil.copytree(
+        root / "examples/managed_subscriptions",
+        tmp / "examples/managed_subscriptions",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+
+
+def options() -> argparse.Namespace:
+    """Parse platform, artifact and verification options."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--release-tag")
     source = parser.add_mutually_exclusive_group()
@@ -121,7 +193,13 @@ def main() -> None:
     source.add_argument("--wheel", type=Path, help="Verify an existing platform wheel")
     parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--platform")
-    args = parser.parse_args()
+    parser.add_argument("--subscription-lab", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Check both minimal and PostgreSQL installs with no compiler on PATH."""
+    args = options()
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
     version = project["version"]
@@ -180,6 +258,7 @@ def main() -> None:
 
         install(f"queuecumber=={version}")
         check_cli(root, tmp, version, env)
+        check_subscriptions(root, tmp, env)
         run(
             python,
             "-I",
@@ -241,6 +320,9 @@ assert catalog.schema(int) == {'type': 'integer'}
 assert callable(manual.start)
 """,
         )
+        if args.subscription_lab:
+            prepare_lab(root, tmp, binary)
+            run(python, "-m", "examples.managed_subscriptions")
         if args.dist_dir:
             args.dist_dir.mkdir(parents=True)
             shutil.copyfile(wheel, args.dist_dir / wheel.name)

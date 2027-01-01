@@ -141,3 +141,5 @@ mod tests {
 pub mod management;
 
 pub mod backend;
+
+pub mod sources;

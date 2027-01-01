@@ -54,6 +54,8 @@ pub struct Postgres {
     renew_batch: Batch,
     cancel_batch: Batch,
     listener: String,
+    dsn: Arc<str>,
+    sources: std::sync::OnceLock<Arc<crate::subscriptions::Store>>,
     fault: fn(&str) -> bool,
 }
 
@@ -89,6 +91,8 @@ impl Postgres {
             .collect(),
             scheduler: Pool::new(dsn.clone(), 1),
             renewals: Pool::new(dsn.clone(), 1),
+            dsn: dsn.clone(),
+            sources: Default::default(),
             tasks: Pool::new(dsn, size - 2),
             renew_batch: Batch::default(),
             cancel_batch: Batch::default(),
@@ -123,15 +127,35 @@ impl Postgres {
         };
         let c = self.scheduler.get().await?;
         let timer = self.sql[op].timer();
+        let registering = op == "scan" && request["register"] == true;
+        let hints = self
+            .sources
+            .get()
+            .filter(|s| op == "scan" && !registering && s.due());
+        let sql = if registering {
+            // The first scan can commit just before cancellation or a lost
+            // response. Resume exactly this process's session with a pulse.
+            // A different node, queue or build must still fail a duplicate ID.
+            "select queuecumber.runtime($1, jsonb_set($2,'{register}',to_jsonb(not exists(
+                select from queuecumber.worker_sessions
+                where id=($2->>'session')::uuid and node=$2->>'node'
+                  and build=$2->>'build' and queue=$2->>'queue'
+            ))))"
+        } else if hints.is_some() {
+            "select queuecumber.runtime($1,$2), revision, awaiting_owner
+             from queuecumber.subscription_snapshot()"
+        } else {
+            "select queuecumber.runtime($1,$2)"
+        };
         let rows = c
-            .query_typed(
-                "select queuecumber.runtime($1,$2)",
-                &[(&op, Type::TEXT), (request, Type::JSONB)],
-            )
+            .query_typed(sql, &[(&op, Type::TEXT), (request, Type::JSONB)])
             .await
             .map_err(Error::other)?;
         drop(timer);
         c.recycle();
+        if let Some(store) = hints {
+            store.hint(rows[0].get(1), rows[0].get::<_, i64>(2) as u64);
+        }
         Ok(rows[0].get(0))
     }
     async fn apply<T: DeserializeOwned>(
@@ -178,6 +202,13 @@ impl Postgres {
 
 #[async_trait]
 impl Journal for Postgres {
+    fn subscriptions(&self) -> Option<Arc<dyn queuecumber_core::sources::SubscriptionStore>> {
+        Some(
+            self.sources
+                .get_or_init(|| Arc::new(crate::subscriptions::Store::new(self.dsn.clone())))
+                .clone(),
+        )
+    }
     fn local_metrics(&self, out: &mut String) {
         Pool::metrics(
             out,
@@ -253,9 +284,14 @@ impl Journal for Postgres {
         let mut request = json!(worker);
         request["free"] = json!(free);
         request["register"] = register.into();
-        Ok(serde_json::from_value(
-            self.control(Control::Scan, &request).await?,
-        )?)
+        let response = self.control(Control::Scan, &request).await?;
+        if register && (self.fault)("registration_response") {
+            eprintln!("registration barrier");
+            while (self.fault)("registration_response") {
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
+        Ok(serde_json::from_value(response)?)
     }
     async fn drain(&self, session: &str, generation: u64) -> Result<()> {
         self.control(
@@ -323,12 +359,27 @@ impl Journal for Postgres {
         let id = uuid::Uuid::parse_str(session).map_err(Error::other)?;
         loop {
             if !(self.fault)("disconnect") {
-                let _ = subscribe(&self.listener, Topic::Ready(id), |initial| {
-                    if initial || !(self.fault)("suppress") {
-                        println!("{}", if initial { "subscribed" } else { "notified" });
-                        tx.send_replace(true);
-                    }
-                })
+                let sources = self.sources.get();
+                let _ = listen_topics(
+                    &self.listener,
+                    Topic::Ready(id),
+                    sources.is_some(),
+                    |initial, source| {
+                        if (initial || source)
+                            && (initial || !(self.fault)("suppress"))
+                            && let Some(s) = sources
+                        {
+                            s.changed.send_modify(|_| {});
+                        }
+                        if source {
+                            return;
+                        }
+                        if initial || !(self.fault)("suppress") {
+                            println!("{}", if initial { "subscribed" } else { "notified" });
+                            tx.send_replace(true);
+                        }
+                    },
+                )
                 .await;
             }
             sleep(Duration::from_millis(200)).await;
@@ -341,13 +392,24 @@ pub enum Topic {
     Changes,
 }
 pub async fn subscribe(dsn: &str, topic: Topic, mut notify: impl FnMut(bool)) -> Result<()> {
+    listen_topics(dsn, topic, false, |initial, _| notify(initial)).await
+}
+async fn listen_topics(
+    dsn: &str,
+    topic: Topic,
+    sources: bool,
+    mut notify: impl FnMut(bool, bool),
+) -> Result<()> {
     let (client, mut conn) = tokio_postgres::connect(dsn, Tls)
         .await
         .map_err(|_| Error::other("listener connection failed"))?;
-    let sql = match topic {
+    let mut sql = match topic {
         Topic::Ready(id) => format!("LISTEN qc_{}; LISTEN queuecumber_ready", id.simple()),
         Topic::Changes => "LISTEN qc_changes".to_string(),
     };
+    if sources {
+        sql.push_str("; LISTEN qc_subscriptions");
+    }
     let mut subscribe = Box::pin(client.batch_execute(&sql));
     let mut active = false;
     loop {
@@ -355,10 +417,10 @@ pub async fn subscribe(dsn: &str, topic: Topic, mut notify: impl FnMut(bool)) ->
             result=&mut subscribe,if !active=>{
                 result.map_err(Error::other)?;
                 active=true;
-                notify(true);
+                notify(true,false);
             }
             event=poll_fn(|cx|conn.poll_message(cx))=>match event{
-                Some(Ok(AsyncMessage::Notification(_))) if active=>notify(false),
+                Some(Ok(AsyncMessage::Notification(n))) if active=>notify(false,n.channel()=="qc_subscriptions"),
                 Some(Ok(_))=>{},
                 _=>return Err(Error::other("listener disconnected"))
             }

@@ -38,6 +38,7 @@ dev = [
     "ruff~=0.17.7",
     "pyrefly~=1.5.3",
     "protoc-wheel-0~=30.2",
+    "pika~=1.3",
 ]
 
 [tool.pytest.ini_options]
@@ -105,6 +106,11 @@ runtime-evaluated-decorators = [
 # assertions and print progress or exchange JSON with their test harness.
 # S603 and S607 are limited to drivers that launch the binary under test
 # or installed tools from PATH using argument vectors without a shell.
+# The management contract uses the public keyword id and explicit write guards.
+"python/queuecumber/_subscriptions.py" = ["A002", "PLR0913"]
+# Disposable broker harnesses pass through dynamic AMQP channel and SQL row types.
+"tests/subscriptions/lab.py" = ["ANN001", "ANN003", "ANN201", "PLR0913", "PLC0415", "S603"]
+"tests/subscriptions/test_*.py" = ["ANN001", "ANN003", "ANN201", "ANN202", "ASYNC240", "PLC0415", "PLR0915", "TC003"]
 "tests/backends/postgres.py" = ["PLR2004", "S101", "S607"]
 "tests/backends/profiles.py" = ["T201"]
 "tests/backends/verify.py" = ["T201"]
@@ -140,6 +146,8 @@ runtime-evaluated-decorators = [
 "tests/workflow/verify.py" = ["S101", "T201"]
 
 # Tutorial results and benchmark progress go to stdout or stderr.
+"examples/managed_subscriptions/__main__.py" = ["T201"]
+"examples/managed_subscriptions/lab.py" = ["S603", "S607"]
 "examples/hello/*.py" = ["T201"]
 "examples/volume_events/__main__.py" = ["T201"]
 "examples/from_prefect/*.py" = ["T201"]
@@ -149,6 +157,8 @@ runtime-evaluated-decorators = [
 "examples/labels.py" = ["T201"]
 "examples/stack.py" = ["S603", "T201"]
 "examples/workloads/demo.py" = ["T201"]
+"bench/subscriptions.py" = ["C901", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "PLR2004", "S101", "T201"]
+"tests/subscriptions/test_brokers.py" = ["S603", "S607"]
 "bench/cold.py" = ["T201"]
 "bench/load.py" = ["T201"]
 "bench/memory_compare.py" = ["T201"]

@@ -117,3 +117,5 @@ PostgreSQL проверяет квитанцию по ключу `(namespace, te
 | `client.rerun(run_id, *, idempotency_key, failed_only=False)` | Объект нового запуска. При `failed_only=True` клиент также проверяет доступ к каждому сбойному дочернему запуску [совместимой группы](../guides/coordination.md). |
 | `client.schedule(name, workflow, value, **options)` | Логический результат операции в хранилище. Выберите один [режим расписания](../guides/scheduling.md). Ошибочные настройки могут вызвать `ValueError`. |
 | `client.pause_schedule(name, paused=True)` | Логический результат операции в хранилище. Передайте `False`, чтобы возобновить будущие старты. |
+
+Для управления подписками RabbitMQ используйте [client.subscriptions](subscriptions.md) с явной политикой доступа.
