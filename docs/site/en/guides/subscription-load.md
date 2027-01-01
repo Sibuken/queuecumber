@@ -68,3 +68,34 @@ Rotating 20 credential versions reopened 20 channels. A broker outage left the o
 Run `make verify-ms4` from the source checkout. We measured images `ec7d45cad6de` (0.7.2) and `441f26ae1208` (managed subscriptions). The ARM64 Docker host ran PostgreSQL 15.20, two RabbitMQ 4.2.9 brokers and five workers running Python 3.15.3. The load generator used Python 3.14.11. Each worker had one CPU, 640 MiB of memory, one executor slot and a prefetch of one per channel. PostgreSQL had three CPUs and 2 GiB. Each broker had one CPU and 1 GiB. Workflow log storage was disabled.
 
 The 100 queues were spread across two brokers. Each run started with a fresh journal and a 60-second warmup. The control client submitted one workflow per transaction. Across all timed windows it completed 90,000 workflows. The full command also checks recovery and wheel installation. Allow over four hours for the measurements.
+
+## PostgreSQL cost after 0.8.0
+
+A separate short comparison used five workers, 100 queues, two brokers and a journal limited to three CPUs and 2 GiB. Each fresh stack warmed up for 10 seconds. We compared 0.8.0 (`06d58b4`) with journal V17 and the updated worker. Each window lasted 45 seconds, or 54 seconds for owner loss. H and P show medians of three runs. Other rows have one sample per build.
+
+| Measurement | 0.8.0 | V17 |
+| --- | ---: | ---: |
+| Idle · confirmed assignments / rows updated | 900 / 900 | 900 / 300 |
+| Idle · WAL, MiB | 1.020 | 0.824 |
+| Idle · subscription connections | 10 | 5 |
+| M · 1% matched, subscription connections | 20 | 15 |
+| M · workflow p99, ms | 14.42 | 14.31 |
+| M · signal commit p99, ms | 11.26 | 13.31 |
+| H · all matched, subscription connections | 30 | 25 |
+| H · workflow p99, ms | 24.38 | 21.94 |
+| H · signal commit p99, ms | 18.43 | 18.43 |
+| H · PostgreSQL CPU, s | 33.26 | 33.25 |
+| H · worker PSS, MiB | 120.19 | 119.83 |
+| P · signal commit p99 during the lock test, ms | 294.91 | 327.68 |
+
+In each H run, 45,000 signals reached the journal and 1,125 control workflows completed. V17 used 25 subscription connections during the burst and 10 after cooldown. The smaller number of lease updates reduced idle WAL by 19%. With all messages matching, WAL fell by only 0.2%. The M and P results show that fewer connections can coincide with longer commit tails.
+
+In M and H the publishers offered 1,000 messages/s while the control client submitted 25 workflows/s. All messages matched in H. In P we held a journal lock for 800 ms at 100 messages/s. Commit p99 is the upper histogram bound for successful attempts. It excludes time before receipt and time spent on earlier attempts. The owner transfer took 25.83 s on 0.8.0 and 16.72 s on V17. The remaining lease at failure affects this value.
+
+[Download the short runs as CSV](../../assets/subscriptions-v17.csv). The file includes two discarded configurations. At two and three delivery connections the H commit p99 rose to 40.96 and 24.58 ms respectively. The selected worker keeps four delivery slots plus one for control. Connection counts are snapshots. The H cooldown sample counts subscription connections after 22 seconds without new publications. Empty cells indicate unavailable measurements. `pg_pct` is the mean share of the three-CPU allocation. Worker memory is the combined Rust and Python PSS.
+
+To run one short pass on the current checkout, use a fresh output directory.
+
+```sh
+make bench-subscriptions MS_MATRIX=reports/ms4/quick BENCH_ARGS="--quick --modes I3 M P R-owner H"
+```

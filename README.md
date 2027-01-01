@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://pypi.org/project/queuecumber/"><img src="https://img.shields.io/badge/PyPI-0.8.0-34d5ac?labelColor=102d3a" alt="PyPI 0.8.0"></a>
+  <a href="https://pypi.org/project/queuecumber/"><img src="https://img.shields.io/badge/PyPI-0.8.1-34d5ac?labelColor=102d3a" alt="PyPI 0.8.1"></a>
   <a href="python/README.md"><img src="https://img.shields.io/badge/Python-3.14%20%7C%203.15-34d5ac?labelColor=102d3a" alt="Python 3.14 and 3.15"></a>
   <a href="https://github.com/Sibuken/queuecumber/actions/workflows/recovery.yml"><img src="https://github.com/Sibuken/queuecumber/actions/workflows/recovery.yml/badge.svg?branch=master" alt="Recovery tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-34d5ac?labelColor=102d3a" alt="Apache License 2.0"></a>
@@ -74,12 +74,12 @@ docker compose -f examples/labels.compose.yaml down -v
 
 ## Install Queuecumber
 
-The 0.8.0 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
+The 0.8.1 platform wheels bundle the Python SDK, executors, CLI, worker and journal migrations. Use CPython 3.14 or 3.15 on Linux with glibc 2.28 or newer (x86-64 or ARM64) or macOS (Apple Silicon). The target host needs no Rust toolchain.
 
 ```sh
 uv venv --python 3.14
 . .venv/bin/activate
-uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.8.0'
+uv pip install --only-binary=:all: 'queuecumber[postgres]>=0.8.1'
 queuecumber --version
 ```
 
@@ -87,9 +87,9 @@ For [one local workflow](docs/site/en/tutorial/quickstart.md), omit `[postgres]`
 
 **Upgrading from 0.5.0 or earlier?** Export any operator audit history you need before migrating. Revision 12 removes those records and keeps technical receipts for retries. Follow the [upgrade procedure](docs/site/en/deployment/upgrade.md) before switching workers and clients.
 
-The [0.8.0 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.8.0) adds [managed RabbitMQ subscriptions](docs/site/en/reference/subscriptions.md). A Rust worker can turn a broker notification into a typed signal for a waiting workflow. You can connect new sources without restarting the worker and resolve credentials from your application database.
+The [0.8.1 release](https://github.com/Sibuken/queuecumber/releases/tag/v0.8.1) reduces PostgreSQL connection use and lease writes for [managed RabbitMQ subscriptions](docs/site/en/reference/subscriptions.md). See the [measurements](docs/site/en/guides/subscription-load.md) for throughput and latency under contention.
 
-**Upgrading from 0.7.x?** [Migrate the journal to V16](docs/site/en/deployment/upgrade.md), refresh worker grants and install the matching [management panel](docs/site/en/deployment/access.md). The application outbox schema stays the same.
+**Upgrading from 0.8.0?** [Migrate the journal to V17](docs/site/en/deployment/upgrade.md) and roll out the new workers. The application outbox schema stays the same.
 
 ## Architecture
 

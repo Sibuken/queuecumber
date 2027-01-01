@@ -211,7 +211,7 @@ def traffic(
     try:
         ch = conn.channel()
         ch.confirm_delivery()
-        rate = 500 if mode in ("F", "M") else 50
+        rate = 500 if mode in ("F", "M", "H") else 50
         for i in range(duration * rate):
             time.sleep(max(0, begin + i / rate - time.monotonic()))
             hit = mode != "F" and (mode != "M" or i % 100 == (i // 100) % 50)
@@ -392,13 +392,13 @@ def workload(
 ) -> dict:
     """Run one observation window and recover from exactly one fault per R run."""
     measured = phase == "measure"
-    active = mode in ("F", "M", "P", "D")
+    active = mode in ("F", "M", "P", "D", "H")
     begin = time.monotonic() + 0.2
     distribution = []
     lock_samples = 0
     with ThreadPoolExecutor(4) as pool:
         jobs = []
-        controls = mode in ("B0", "B1", "B2", "M")
+        controls = mode in ("B0", "B1", "B2", "M", "H")
         flow = (
             pool.submit(control, env, defs, phase, begin, seconds) if controls else None
         )
@@ -729,6 +729,10 @@ def one(mode: str, duration: int, warmup: int, report: Path) -> dict:
                                     backlog += info.message_count
                                 conn.close()
                             assert not backlog
+                        source_count = (
+                            "select count(*) from pg_stat_activity "
+                            "where application_name like 'qc-sub-%'"
+                        )
                         result.update(
                             network="Docker bridge, publishers on loopback",
                             host_journal_rtt_ms=rtt,
@@ -745,11 +749,7 @@ def one(mode: str, duration: int, warmup: int, report: Path) -> dict:
                                 "queuecumber",
                                 "--version",
                             ),
-                            source_sessions=sql(
-                                db,
-                                "select count(*) from pg_stat_activity "
-                                "where application_name like 'qc-sub-%'",
-                            ),
+                            source_sessions=sql(db, source_count),
                             mode=mode,
                             workers=WORKERS,
                             instances=size,
@@ -830,6 +830,11 @@ def one(mode: str, duration: int, warmup: int, report: Path) -> dict:
                                 metrics(after)[key] - metrics(before)[key]
                                 == result["published"]
                             )
+                        if mode == "H":
+                            # Outside the timed window, wait one idle timeout
+                            # plus a renewal tick and a little scheduling slack.
+                            time.sleep(22)
+                            result["sessions_after_idle"] = sql(db, source_count)
                         return result
             finally:
                 docker("network", "disconnect", network, env["QC_DB_NAME"], check=False)
@@ -840,8 +845,19 @@ def one(mode: str, duration: int, warmup: int, report: Path) -> dict:
 def main() -> None:
     """Keep raw observations even when a later gate fails."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
-    parser.add_argument("--smoke", action="store_true")
+    parser.add_argument(
+        "--modes",
+        nargs="+",
+        choices=(*MODES, "H"),
+        default=list(MODES),
+    )
+    timing = parser.add_mutually_exclusive_group()
+    timing.add_argument("--smoke", action="store_true")
+    timing.add_argument(
+        "--quick",
+        action="store_true",
+        help="One short comparison window per mode",
+    )
     parser.add_argument("--output", type=Path, default=ROOT / "reports/ms4/matrix")
     args = parser.parse_args()
     output = args.output.resolve()
@@ -849,19 +865,26 @@ def main() -> None:
     image_ids = {
         tag: docker("image", "inspect", "--format", "{{.Id}}", tag) for tag in IMAGES
     }
-    for rep in range(1 if args.smoke else 3):
+    warmup = 2 if args.smoke else 10 if args.quick else 60
+    for rep in range(1 if args.smoke or args.quick else 3):
         for mode in args.modes:
             name = output / f"{mode}-{rep}.json"
             if name.exists():
                 prev = json.loads(name.read_bytes())
                 tag = IMAGES[int(mode != "B0")]
-                if prev["smoke"] != args.smoke or prev["image_id"] != image_ids[tag]:
+                if (
+                    prev["resources"]["warmup_seconds"] != warmup
+                    or prev["image_id"] != image_ids[tag]
+                ):
                     msg = f"{name.name} is incompatible. Use a fresh directory."
                     raise ValueError(msg)
                 continue
             print(time.strftime("%FT%T"), name.name, flush=True)
-            data = one(mode, 6 if args.smoke else 300, 2 if args.smoke else 60, output)
-            data["smoke"] = args.smoke
+            duration = 6 if args.smoke else 300
+            if args.quick:
+                duration = 54 if mode == "R-owner" else 45
+            data = one(mode, duration, warmup, output)
+            data["smoke"] = args.smoke or args.quick
             data["resources"] = {
                 "worker_cpus": 1,
                 "memory_mib": 640,
@@ -876,9 +899,10 @@ def main() -> None:
                 "max_open": 8,
                 "body_limit": 1024 * 1024,
                 "dispatch_pool": 4,
+                "control_pool": 1,
                 "renew_seconds": 5,
                 "control_batch": 1,
-                "warmup_seconds": 2 if args.smoke else 60,
+                "warmup_seconds": warmup,
             }
             data["docker"] = docker(
                 "info",

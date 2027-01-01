@@ -80,4 +80,6 @@ V15 checks secret versions and worker capacity when placing subscriptions. Reapp
 
 V16 validates application provider names and includes them in worker selection. It updates two journal functions without adding tables or copying credentials.
 
-Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 16.
+V17 replaces the subscription worker function and preserves its grants. Lease checks still run every five seconds. Only leases with 16 seconds or less remaining require a write. Existing V16 workers can use the updated function.
+
+Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 17.

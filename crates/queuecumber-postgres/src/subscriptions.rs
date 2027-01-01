@@ -14,15 +14,17 @@ use tokio_postgres::types::Type;
 pub(crate) struct Store {
     pub changed: watch::Sender<u64>,
     hint: Mutex<(Instant, String)>,
-    control: Pool,
-    dispatch: Pool,
+    pub(crate) control: Pool,
+    pub(crate) dispatch: Pool,
 }
 impl Store {
     pub fn new(dsn: Arc<str>) -> Self {
         Self {
             changed: watch::channel(0).0,
             hint: Mutex::new((Instant::now(), String::new())),
-            control: Pool::new(dsn.clone(), 2).named("qc-sub-control"),
+            // Keep lease checks independent of delivery transactions, including
+            // when a journal lock blocks all dispatch slots.
+            control: Pool::new(dsn.clone(), 1).named("qc-sub-control"),
             dispatch: Pool::new(dsn, 4).named("qc-sub-dispatch"),
         }
     }
@@ -71,7 +73,9 @@ impl SubscriptionStore for Store {
             .map_err(|_| Error::other("subscription control unavailable"))?;
         let response: Value = rows[0].get(0);
         c.recycle();
-        if op == "claim"
+        if op == "renew" {
+            self.dispatch.trim_idle(Duration::from_secs(15));
+        } else if op == "claim"
             && request["known"].as_array().is_some_and(Vec::is_empty)
             && response.as_array().is_some_and(Vec::is_empty)
         {
@@ -83,20 +87,20 @@ impl SubscriptionStore for Store {
     async fn dispatch(&self, token: &Value, message: &Value) -> Result<Value> {
         let mut c = self.dispatch.get().await?;
         let tx = c.transaction().await.map_err(Error::other)?;
-        tx.batch_execute("set local lock_timeout='500ms'; set local statement_timeout='2s'")
-            .await
-            .map_err(Error::other)?;
-        let rows = tx
-            .query_typed(
-                "select queuecumber.subscription_dispatch($1,$2)",
-                &[(token, Type::JSONB), (message, Type::JSONB)],
-            )
-            .await
-            .map_err(|_| Error::other("subscription delivery unavailable"))?;
+        // tokio-postgres sends queries in first-poll order. Pipeline the
+        // transaction-local timeouts ahead of dispatch on the same connection.
+        let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
+            &[(token, Type::JSONB), (message, Type::JSONB)];
+        let (_, row) = tokio::try_join!(
+            biased;
+            tx.batch_execute("set local lock_timeout='500ms'; set local statement_timeout='2s'"),
+            tx.query_typed_one("select queuecumber.subscription_dispatch($1,$2)", params),
+        )
+        .map_err(|_| Error::other("subscription delivery unavailable"))?;
         tx.commit()
             .await
             .map_err(|_| Error::other("subscription delivery unknown"))?;
         c.recycle();
-        Ok(rows[0].get(0))
+        Ok(row.get(0))
     }
 }

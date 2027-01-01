@@ -210,15 +210,19 @@ impl Journal for Postgres {
         )
     }
     fn local_metrics(&self, out: &mut String) {
-        Pool::metrics(
-            out,
-            &[
-                ("scheduler", &self.scheduler),
-                ("renewals", &self.renewals),
-                ("tasks", &self.tasks),
-                ("logs", &self.logs),
-            ],
-        );
+        let mut pools = vec![
+            ("scheduler", &self.scheduler),
+            ("renewals", &self.renewals),
+            ("tasks", &self.tasks),
+            ("logs", &self.logs),
+        ];
+        if let Some(sources) = self.sources.get() {
+            pools.extend([
+                ("subscription_control", &sources.control),
+                ("subscription_dispatch", &sources.dispatch),
+            ]);
+        }
+        Pool::metrics(out, &pools);
         out.push_str("# TYPE queuecumber_postgres_sql_seconds histogram\n");
         for (name, histogram) in &self.sql {
             histogram.render(out, "queuecumber_postgres_sql_seconds", "operation", name);

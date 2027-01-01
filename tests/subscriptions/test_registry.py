@@ -17,7 +17,7 @@ from tests.subscriptions.lab import connect, database, manifest, op
 def test_ac07_published() -> None:
     with database() as env, connect(env) as db:
         assert db.execute("select max(version) from schema_migrations").fetchone() == (
-            16,
+            17,
         )
         assert db.execute(
             "select name,version from subscription_catalog",
@@ -294,6 +294,77 @@ def test_ac13_ac26_version_specific_scope() -> None:
         assert worker(db, "claim", wrong) == []
         right = register(db, plan)
         assert worker(db, "claim", right)[0]["token"]["id"] == "A"
+
+
+def test_ac14_renew_writes_only_due_assignments() -> None:
+    with database() as env, connect(env) as db:
+        plan = manifest(env)["subscriptions"][0]
+        sid = register(db, plan)
+        for key in ("fresh", "due", "expired", "revoked"):
+            assert add(db, plan, key)["changed"]
+        tokens = [r["token"] for r in worker(db, "claim", sid)]
+        ids = {t["id"]: t["assignment_id"] for t in tokens}
+        assert len(ids) == 4
+        db.execute(
+            "update subscription_owners set lease_until=clock_timestamp()+"
+            "case id when 'due' then interval '12s' else interval '-1s' end "
+            "where id in ('due','expired')",
+        )
+        op(
+            db,
+            "pause",
+            namespace="cloud",
+            tenant="test",
+            id="revoked",
+            request_id=str(uuid4()),
+        )
+
+        def leases():
+            return dict(db.execute("select id, lease_until from subscription_owners"))
+
+        before = leases()
+        expected = {ids["fresh"], ids["due"]}
+        assert set(worker(db, "renew", sid, tokens=tokens)) == expected
+        after = leases()
+        assert {k for k in after if after[k] != before[k]} == {"due"}
+        assert after["due"] > before["due"]
+        assert set(worker(db, "renew", sid, tokens=tokens)) == expected
+        assert leases() == after
+        assert worker(db, "renew", sid, tokens=[]) == []
+        fresh = next(t for t in tokens if t["id"] == "fresh")
+        assert worker(db, "renew", sid, tokens=[fresh | {"epoch": -1}]) == []
+        assert worker(db, "renew", sid, tokens=[fresh, fresh]) == [ids["fresh"]]
+
+
+def test_ac14_renew_rechecks_after_owner_lock() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tests.subscriptions.lab import wait_for
+
+    with database() as env, connect(env) as db, connect(env) as peer:
+        plan = manifest(env)["subscriptions"][0]
+        sid = register(db, plan)
+        add(db, plan, "east")
+        token = worker(db, "claim", sid)[0]["token"]
+        with ThreadPoolExecutor(1) as pool:
+            peer_pid = peer.info.backend_pid
+            with db.transaction():
+                db.execute(
+                    "update subscription_owners set lease_until=clock_timestamp() "
+                    "where id='east'",
+                )
+                pending = pool.submit(worker, peer, "renew", sid, tokens=[token])
+                wait_for(
+                    lambda: db.execute(
+                        "select pg_backend_pid()=any(pg_blocking_pids(%s))",
+                        (peer_pid,),
+                    ).fetchone()[0],
+                    3,
+                )
+            assert pending.result(timeout=3) == []
+        assert db.execute(
+            "select lease_until<=clock_timestamp() from subscription_owners",
+        ).fetchone() == (True,)
 
 
 def test_ac13_ac14_race() -> None:

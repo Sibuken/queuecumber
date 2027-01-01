@@ -458,7 +458,7 @@ def test_ac24_ac30_upgrade(tmp_path: Path) -> None:
             command(BIN, "db", "migrate", env=env)
             assert db.execute(
                 "select max(version) from schema_migrations",
-            ).fetchone() == (16,)
+            ).fetchone() == (17,)
             assert count(db, "subscription_capabilities") == 0
             plan = catalog["subscriptions"][0]
             assert add(db, plan, "q000", name="q000", config=config(entry))["changed"]
@@ -596,6 +596,14 @@ def test_ac22_ac27_settling_during_termination(tmp_path: Path) -> None:
             publish(ch, event("next"))
             code, metrics = http_get(port, "/metrics")
             assert code == 200
+            for pool, capacity in (
+                ("subscription_control", 1),
+                ("subscription_dispatch", 4),
+            ):
+                assert (
+                    f'queuecumber_postgres_pool_capacity{{pool="{pool}"}} {capacity}\n'
+                    in metrics
+                )
             prefix = "queuecumber_subscription_"
             for name, value in {
                 "received": 15,

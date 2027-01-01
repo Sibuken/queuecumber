@@ -1,6 +1,6 @@
 # Operate RabbitMQ readers
 
-Use a native build with the default `source-amqp` feature and PostgreSQL migration V16. A [published definition](../reference/subscriptions.md) describes the queue and rules. Workers also require an explicit policy covering the instance, its secret and allowed workflow targets. Plan for one AMQP connection per running instance.
+Use a native build with the default `source-amqp` feature and PostgreSQL migration V16 or later. Apply [V17](../backend/migrations.md) for lower lease write volume. A [published definition](../reference/subscriptions.md) describes the queue and rules. Workers also require an explicit policy covering the instance, its secret and allowed workflow targets. Plan for one AMQP connection per running instance.
 
 ## Prepare a deployment
 
@@ -186,10 +186,12 @@ Use the gauges `queuecumber_subscription_opening`, `queuecumber_subscription_pro
 
 The initial profile limits each worker to 32 readers, eight parallel opens and one unacknowledged delivery per channel. The configured prefetch is an upper bound. Each body is limited to 1 MiB, headers to 32 KiB. Socket buffers, TLS and interpreter memory are additional. Reserve spare capacity for failure. With five replicas capped at 20, losing a replica leaves room for 80 readers.
 
-A worker renews ownership every five seconds against a 30-second database lease. The journal rejects stale writes after revocation. TCP connections can briefly overlap during a partition. SIGTERM stops admission first. The default reader drain budget is 30 seconds within the 50-second process termination budget. Allow time for database and broker cleanup. Do not rely on a DRAINED status when the database is unavailable.
+Each reader worker opens at most five additional PostgreSQL connections on demand. One handles ownership and status. Four handle signal delivery. At each successful lease check the worker releases delivery connections idle for at least 15 seconds, keeping the most recently returned one warm. Budget these separately from `QUEUECUMBER_DB_POOL_SIZE` and the listener. For example, ten reader workers can use up to 50 additional connections. Inspect `queuecumber_postgres_pool_capacity`, `queuecumber_postgres_pool_active` and `queuecumber_postgres_pool_wait_seconds` with the `subscription_control` and `subscription_dispatch` pool labels. Rising dispatch wait times alongside a growing broker backlog can indicate contention. Check database locks and available connection slots before adding readers.
+
+Workers verify ownership every five seconds. With journal V17, PostgreSQL extends a valid lease to 30 seconds only when at most 16 seconds remain. Stable assignments normally receive one write every 15 seconds. The worker's renewed counter includes confirmations that require no update. The journal rejects stale writes after revocation. TCP connections can briefly overlap during a partition. SIGTERM stops admission first. The default reader drain budget is 30 seconds within the 50-second process termination budget. Allow time for database and broker cleanup. Do not rely on a DRAINED status when the database is unavailable.
 
 Activation requires an eligible replica for every enabled subscription and enough total capacity. Each compatible ready session counts once. One worker with 20 slots cannot cover 100 subscriptions. Total capacity alone cannot guarantee placement for overlapping policies. Verify actual assignments after cutover.
 
-Warm a new build with matching definitions and normal workflow capacity before activation. For rollback, pause affected bindings, drain readers, verify the broker backlog and activate the previous build. Keep V16 installed. A V13-era worker can still execute ordinary workflows. It cannot own subscriptions.
+Warm a new build with matching definitions and normal workflow capacity before activation. For rollback, pause affected bindings, drain readers, verify the broker backlog and activate the previous build. Leave the journal at its current revision. A V13-era worker can still execute ordinary workflows. It cannot own subscriptions.
 
 [See measured throughput, memory use and takeover time](../guides/subscription-load.md).

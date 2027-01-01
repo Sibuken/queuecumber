@@ -18,6 +18,7 @@ use tokio_postgres::Client;
 struct Connection {
     client: Client,
     driver: JoinHandle<()>,
+    idle_since: Instant,
 }
 impl Drop for Connection {
     fn drop(&mut self) {
@@ -58,11 +59,9 @@ impl std::ops::DerefMut for Lease<'_> {
 impl Lease<'_> {
     pub fn recycle(mut self) {
         if !self.is_closed() {
-            self.pool
-                .idle
-                .lock()
-                .unwrap()
-                .push(self.connection.take().unwrap());
+            let mut connection = self.connection.take().unwrap();
+            connection.idle_since = Instant::now();
+            self.pool.idle.lock().unwrap().push(connection);
         }
     }
 }
@@ -133,6 +132,17 @@ impl Pool {
         self.idle.lock().unwrap().clear();
     }
 
+    /// Release surplus connections after a burst. Keep the most recently
+    /// returned connection warm for sparse traffic.
+    pub(crate) fn trim_idle(&self, age: Duration) {
+        let mut idle = self.idle.lock().unwrap();
+        if let Some(newest) = idle.pop() {
+            let now = Instant::now();
+            idle.retain(|c| now.duration_since(c.idle_since) < age);
+            idle.push(newest);
+        }
+    }
+
     pub async fn get(&self) -> Result<Lease<'_>> {
         let start = Instant::now();
         let permit = self.slots.acquire().await.map_err(Error::other)?;
@@ -164,7 +174,11 @@ impl Pool {
                     let _ = conn.await;
                 });
                 self.created.fetch_add(1, Ordering::Relaxed);
-                Connection { client, driver }
+                Connection {
+                    client,
+                    driver,
+                    idle_since: Instant::now(),
+                }
             }
         };
         self.active.fetch_add(1, Ordering::Relaxed);
@@ -201,7 +215,34 @@ mod tests {
         let driver = tokio::spawn(async move {
             let _ = driver.await;
         });
-        (Connection { client, driver }, peer)
+        (
+            Connection {
+                client,
+                driver,
+                idle_since: Instant::now(),
+            },
+            peer,
+        )
+    }
+
+    #[tokio::test]
+    async fn trim_only_releases_surplus_idle_connections() {
+        let pool = Pool::new("invalid".into(), 4);
+        let (mut old, _first) = handshake().await;
+        old.idle_since -= Duration::from_secs(30);
+        let (fresh, _second) = handshake().await;
+        let (active, _third) = handshake().await;
+        pool.idle.lock().unwrap().extend([old, fresh, active]);
+        let lease = pool.get().await.unwrap();
+        pool.trim_idle(Duration::from_secs(15));
+        assert_eq!(pool.idle.lock().unwrap().len(), 1);
+        assert!(!lease.is_closed());
+        lease.recycle();
+        pool.trim_idle(Duration::from_secs(15));
+        assert_eq!(pool.idle.lock().unwrap().len(), 2);
+        pool.trim_idle(Duration::ZERO);
+        assert_eq!(pool.idle.lock().unwrap().len(), 1);
+        pool.get().await.unwrap().recycle();
     }
 
     #[tokio::test]

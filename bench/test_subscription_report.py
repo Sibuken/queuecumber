@@ -54,3 +54,37 @@ def test_bad_row_rejected(change: dict) -> None:
     }
     with pytest.raises(ValueError, match="B0"):
         validate(row | change, "B0", 0)
+
+
+def test_ac25_subscription_pool_and_renewal_budgets() -> None:
+    data = {
+        "mode": "I3",
+        "repeat": 0,
+        "workers": 5,
+        "seconds": 300,
+        "instances": 100,
+        "connections": 100,
+        "channel_opens": 100,
+        "pg_sessions": 26,
+        "source_sessions": 5,
+        "smoke": False,
+        "extra": 0,
+        "missing": 0,
+        "resources": {"warmup_seconds": 60, "control_pool": 1, "dispatch_pool": 4},
+        "workflow_count": 0,
+        "sql": {"renew": {"calls": 100, "rows": 2000}},
+        "observed_renew_rows": 6000,
+        "distribution": [(0, [20] * 5)],
+        "matches": 0,
+        "published": 0,
+        "unique": 0,
+        "duplicates": 0,
+    }
+    validate(data, "I3", 0)
+    for change in (
+        {"source_sessions": 16},
+        {"sql": {"renew": {"calls": 300, "rows": 6000}}},
+        {"observed_renew_rows": 2000},
+    ):
+        with pytest.raises(ValueError, match="I3"):
+            validate(data | change, "I3", 0)

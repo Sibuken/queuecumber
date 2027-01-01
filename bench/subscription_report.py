@@ -132,6 +132,24 @@ def validate(data: dict, mode: str, rep: int) -> None:
         name,
         "renewal batch bound",
     )
+    # Older matrices predate the separate control pool budget. For V17 a
+    # confirmation need not write a row. Do not reward missed lease checks.
+    resources = data["resources"]
+    if "control_pool" in resources:
+        idle = mode in {"I1", "I2", "I3", "F"}
+        slots = resources["control_pool"] + (0 if idle else resources["dispatch_pool"])
+        require(data["source_sessions"] <= WORKERS * slots, name, "source sessions")
+        confirmations = data["observed_renew_rows"]
+        require(
+            confirmations >= (math.floor(data["seconds"] / 5) - 1) * data["instances"],
+            name,
+            "lease confirmations",
+        )
+        require(
+            renew["rows"] <= data["instances"] * math.ceil(data["seconds"] / 14),
+            name,
+            "lease writes",
+        )
     if mode != "P":
         require(
             all(sum(s) == data["instances"] for _, s in rows),
@@ -359,7 +377,7 @@ def render(result: dict) -> str:
         ),
         "",
         (
-            "| Mode | Unique | Dispatch | Renew calls / rows | Workflow p99 ms "
+            "| Mode | Unique | Dispatch | Lease updates / rows | Workflow p99 ms "
             "(all) | Commit p99 µs | ACK p99 µs | Rust / Python / PG CPU s | "
             "PSS MiB | WAL MiB |"
         ),

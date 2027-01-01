@@ -32,10 +32,18 @@ V16 adds an optional provider name to a secret reference. PostgreSQL and the loc
 
 A provider requires Python on the reader. A short-lived process per connection keeps credentials out of the workflow executor pool and avoids a persistent interpreter for idle queues. Serializing launches bounds memory during reconnects at the cost of slower recovery with expensive imports. The provider is trusted code with the worker's privileges. File and inline references retain native-only operation.
 
+## Subscription connections and lease writes
+
+Use a single PostgreSQL control slot and four dedicated dispatch slots per reader worker. Delivery cannot occupy the control slot. Expose both through the existing pool metrics. This caps connection demand independently of queue count. A worker can queue more deliveries behind a slow transaction. Check pool waits, redeliveries and end-to-end delay under contention before increasing reader density.
+
+Reducing dispatch capacity to two or three raised the median commit p99 at 1,000 matches per second in short local trials. Instead, trim surplus sockets idle for 15 seconds on each successful renewal. Keep the last returned socket warm. Pipeline the transaction-local timeouts and dispatch in order on one socket. The client must still await a successful commit before acknowledging the delivery.
+
+V17 keeps the five-second ownership check and the original 30-second lease. It locks and verifies the assignment tokens in one batch, confirms fresh leases without an update and extends those with at most 16 seconds left. That threshold covers the worker's local 14-second deadline measured from the start of the request. The write checks expiration again after lock waits. Extending the worker polling interval would also delay detection of a lost assignment.
+
 ## Follow-up
 
 [Interface improvements](managed-subscriptions-interface.md) cover readiness checks, input validation and offline diagnostics. The document also records open questions about repeated work and policy ergonomics.
 
 ## Rollback
 
-Stop provisioning instances, pause enabled bindings and drain their owners. Check outstanding deliveries, retries and dead-letter queues. Reactivate the previous workflow build with its matching SDK and disable subscriptions on remaining workers. Leave the V14 through V16 objects in place and preserve V13 receipts. Keep the mounted identities until all encrypted records have been migrated or removed.
+Stop provisioning instances, pause enabled bindings and drain their owners. Check outstanding deliveries, retries and dead-letter queues. Reactivate the previous workflow build with its matching SDK and disable subscriptions on remaining workers. Leave the V14 through V17 objects in place and preserve V13 receipts. Keep the mounted identities until all encrypted records have been migrated or removed.

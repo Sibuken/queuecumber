@@ -51,6 +51,7 @@ _JOURNAL_MIGRATIONS = [
     (14, "subscriptions"),
     (15, "subscription_placement"),
     (16, "subscription_providers"),
+    (17, "subscription_renewals"),
 ]
 
 

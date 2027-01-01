@@ -62,7 +62,14 @@ def snapshot(*, subscriptions: bool = False) -> dict:
         "peak_bytes": int((cgroup / "memory.peak").read_text()),
         "memory_bytes": int((cgroup / "memory.current").read_text()),
         "metrics": [
-            line for line in metrics if line.startswith("queuecumber_subscription_")
+            line
+            for line in metrics
+            if line.startswith(
+                (
+                    "queuecumber_subscription_",
+                    'queuecumber_postgres_pool_wait_seconds_bucket{pool="subscription_',
+                ),
+            )
         ],
     }
 
