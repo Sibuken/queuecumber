@@ -26,3 +26,12 @@ end$$;
 grant usage on schema queuecumber to qc_subscription_admin;
 grant execute on function subscription_control(text,jsonb),subscription_validate(jsonb) to qc_subscription_admin;
 grant execute on function subscription_worker(text,jsonb),subscription_hint(),subscription_snapshot(),subscription_dispatch(jsonb,jsonb) to qc_worker;
+
+-- Do not grant the operator role to workers or tenant-facing services.
+do $$begin
+ if not exists(select from pg_roles where rolname='qc_policy_operator') then
+  create role qc_policy_operator nologin;
+ end if;
+end$$;
+grant usage on schema queuecumber to qc_policy_operator;
+grant execute on function subscription_policy_request(text[],jsonb),subscription_policy_status(text[]) to qc_policy_operator;

@@ -180,12 +180,12 @@ async def test_adaptive_polling_and_authorization() -> None:
     assert await handle.result(timeout=1) == "BOX-18"
     assert poller_entries == 1
     assert len(backend.reads) == 3
-    assert checks == [
-        ("start", label.name),
+    expected_read = [
         ("read", handle.run_id),
-        ("read", handle.run_id),
-        ("read", handle.run_id),
+        ("read_workflow", label.name),
+        ("read_result", label.name),
     ]
+    assert checks == [("start", label.name)] + expected_read * 3
 
     plain_states = iter([("RUNNING", None), ("SUCCEEDED", "BOX-19")])
 
@@ -339,7 +339,12 @@ async def test_listen_backend_subscribe_before_read_and_fallback() -> None:
     assert modes == {"LISTEN"}
     assert events == ["sub:one", "read:one", "read:one", "unsub:one"]
     assert poller_entries == 0
-    assert checks == [("start", label.name), ("read", "one"), ("read", "one")]
+    expected_read = [
+        ("read", "one"),
+        ("read_workflow", label.name),
+        ("read_result", label.name),
+    ]
+    assert checks == [("start", label.name)] + expected_read * 2
 
     # Fallback to adaptive fast polling when listen_run yields None.
     active = False
@@ -351,7 +356,31 @@ async def test_listen_backend_subscribe_before_read_and_fallback() -> None:
     assert modes == {"polling"}
     assert poller_entries == 1
     assert events == ["sub:one", "unsub:one"]
-    assert checks == [("read", "one"), ("read", "one")]
+    assert checks == expected_read * 2
+
+
+async def test_poll_rechecks_result_permission_before_next_read() -> None:
+    allowed = True
+
+    class RevokingBackend(RecordingBackend):
+        async def result(self, key: RunKey) -> tuple:
+            nonlocal allowed
+            self.reads.append(key)
+            allowed = False
+            return "RUNNING", None
+
+    backend = RevokingBackend()
+    client = Client(
+        app,
+        "cloud",
+        "shop",
+        backend=backend,
+        authorize=lambda _n, _t, action, _target: allowed or action != "read_result",
+    )
+    handle = await client.start(label, "BOX")
+    with pytest.raises(PermissionError, match="read_result"):
+        await handle.result(timeout=1)
+    assert len(backend.reads) == 1
 
 
 async def test_wait_modes_during_disconnect() -> None:

@@ -446,7 +446,7 @@ def test_ac24_ac30_upgrade(tmp_path: Path) -> None:
             command(BIN, "db", "migrate", env=env)
             assert db.execute(
                 "select max(version) from schema_migrations",
-            ).fetchone() == (18,)
+            ).fetchone() == (19,)
             assert count(db, "subscription_capabilities") == 0
             plan = catalog["subscriptions"][0]
             assert add(db, plan, "q000", name="q000", config=config(entry))["changed"]

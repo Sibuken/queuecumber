@@ -7,10 +7,10 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, Protocol, Unpack, runtime_checkable
 
-from ._submission import Submission
 from .activity import InputT, T, WorkflowFailed
 from .backend import Backend, RunKey
 from .codec import decode_recorded, schema_id, typed
+from .operation_reads import OperationReads, check_result
 from .routing import ActiveRunNotFound, AmbiguousActiveRun, WorkflowRouting
 from .scheduling import ScheduleOptions, schedule_definition
 
@@ -57,12 +57,21 @@ class RunHandle[T]:
         self.run_id = run_id
         self.output = output
         self._wait_modes: set[str] | None = None
+        self._binding: tuple[RunKey, str] | None = None
 
-    async def _read(self) -> tuple[str, Any]:
-        self.client.check("read", self.run_id)
-        return await self.client.backend.result(
-            RunKey(self.client.namespace, self.client.tenant, self.run_id),
-        )
+    async def _authorize(self, key: RunKey, *, result: bool) -> None:
+        self.client.check("read", key.run_id)
+        if self.client.authorize is None:
+            return
+        # A manually constructed handle has no trusted workflow name. Cache
+        # the scoped identity only, never the authorization decision.
+        if self._binding is None or self._binding[0] != key:
+            self._binding = key, await self.client.backend.workflow(key)
+        name = self._binding[1]
+        if result:
+            check_result(self.client, name)
+        else:
+            self.client.check("read_workflow", name)
 
     def _raise_if_failed(self, state: str, value: Any) -> None:  # noqa: ANN401
         if state in ("FAILED", "CANCELLED", "TIMED_OUT", "NON_DETERMINISTIC"):
@@ -70,7 +79,9 @@ class RunHandle[T]:
 
     async def status(self) -> str:
         """Read the current state without waiting for completion."""
-        return (await self._read())[0]
+        key = RunKey(self.client.namespace, self.client.tenant, self.run_id)
+        await self._authorize(key, result=False)
+        return (await self.client.backend.result(key))[0]
 
     async def _poll_until(
         self,
@@ -86,7 +97,7 @@ class RunHandle[T]:
             if skip:
                 skip = False
             else:
-                self.client.check("read", self.run_id)
+                await self._authorize(key, result=True)
             state, value = await read(key)
             if state == "SUCCEEDED":
                 return True, decode_recorded(self.output, value)
@@ -104,7 +115,7 @@ class RunHandle[T]:
             key = RunKey(self.client.namespace, self.client.tenant, self.run_id)
             backend = self.client.backend
             if isinstance(backend, _ListenBackend):
-                self.client.check("read", self.run_id)
+                await self._authorize(key, result=True)
                 async with backend.listen_run(key.run_id) as event:
                     if event is not None:
                         while True:
@@ -128,7 +139,7 @@ class RunHandle[T]:
                             else:
                                 if self._wait_modes is not None:
                                     self._wait_modes.add("LISTEN")
-                            self.client.check("read", self.run_id)
+                            await self._authorize(key, result=True)
                 return await self._poll(key, already_checked=True)
             return await self._poll(key)
 
@@ -163,7 +174,7 @@ class RunHandle[T]:
         return value
 
 
-class Client(Submission):
+class Client(OperationReads):
     """Submit commands and read results from one scoped backend."""
 
     def __init__(  # noqa: PLR0913 - Keep the documented keyword options explicit.
@@ -226,6 +237,13 @@ class Client(Submission):
     def _key(self, run_id: str) -> RunKey:
         return RunKey(self.namespace, self.tenant, run_id)
 
+    def _handle(self, run_id: str, workflow: Handler[Any, T]) -> RunHandle[T]:
+        handle: RunHandle[T] = RunHandle(self, run_id, workflow.output)
+        if self.authorize is not None:
+            # Only the client can seed an identity from a trusted submission or lookup.
+            handle._binding = self._key(run_id), workflow.name  # noqa: SLF001
+        return handle
+
     # The caller selects the command and its result type.
     async def _apply(self, op: ClientCommand, run_id: str, **data: object) -> Any:  # noqa: ANN401
         self.check(op, run_id)
@@ -270,7 +288,8 @@ class Client(Submission):
         """Resolve a run and recover its output type from the registry."""
         self.check("read", run_id)
         name = await self.backend.workflow(self._key(run_id))
-        return RunHandle(self, run_id, self.app.handlers[name].output)
+        self.check("read_workflow", name)
+        return self._handle(run_id, self.app.handlers[name])
 
     def _routing(self) -> WorkflowRouting:
         if not isinstance(self.backend, WorkflowRouting):
@@ -294,8 +313,10 @@ class Client(Submission):
         action: str,
     ) -> tuple[str, str] | None:
         targets = await self._routing().workflow_targets(request)
-        for run_id, _ in targets:
+        for run_id, name in targets:
             self.check(action, run_id)
+            if action == "read":
+                self.check("read_workflow", name)
         if len(targets) > 1:
             raise AmbiguousActiveRun(request["workflow_id"])
         return targets[0] if targets else None
@@ -306,7 +327,7 @@ class Client(Submission):
         if target is None:
             return None
         run_id, name = target
-        return RunHandle(self, run_id, self.app.handlers[name].output)
+        return self._handle(run_id, self.app.handlers[name])
 
     async def signal_by_workflow_id(
         self,
@@ -415,7 +436,7 @@ class Client(Submission):
             request_ttl=request_ttl,
         )
         run = await self.backend.execute("start", j, session=session)
-        return RunHandle(self, run, workflow.output)
+        return self._handle(run, workflow)
 
     async def start_many(
         self,
@@ -478,4 +499,4 @@ class Client(Submission):
         ):
             msg = "Incomplete start_many response"
             raise RuntimeError(msg)
-        return [RunHandle(self, run, workflow.output) for run in runs]
+        return [self._handle(run, workflow) for run in runs]

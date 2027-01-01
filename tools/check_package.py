@@ -51,6 +51,7 @@ def validate_wheel(wheel: Path, version: str, target: str) -> None:
             "py.typed",
             "_runtime/executor_pb2.pyi",
             "outbox.py",
+            "operation_reads.py",
             "_schema.py",
             "expressions.py",
             "subscriptions.py",
@@ -269,6 +270,10 @@ import sys
 from unittest.mock import create_autospec
 backend = create_autospec(Backend, instance=True)
 assert Client(App("cloud"), "cloud", "shop", backend=backend).backend is backend
+for method in (
+    'find_runs_by_key', 'get_run_details', 'get_run_keys', 'list_workflow_runs',
+):
+    assert callable(getattr(Client, method))
 assert not any(k.startswith('queuecumber._runtime') for k in sys.modules)
 for old in ('backends', 'storage', 'cli', 'watcher', 'operations', 'management'):
     assert find_spec('queuecumber.' + old) is None

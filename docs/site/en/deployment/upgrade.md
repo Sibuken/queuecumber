@@ -2,6 +2,19 @@
 
 A release can change the Python SDK, Rust worker and PostgreSQL journal independently. Treat the application build ID as a separate value. A successful package install tells you nothing about replaying open orders.
 
+## From 0.9.0 to 0.9.1
+
+Back up the journal. Deploy SDK and worker 0.9.1 with [journal V19](../backend/migrations.md).
+V19 backfills submission times and adds lookup indexes. Allow time for this before
+switching clients. Apply the updated roles script. Existing static policies remain
+usable until the first operator request. Follow the [reader rollout](subscriptions.md)
+to enable live updates. Keep the application outbox unchanged.
+
+Before deploying the SDK, update any `authorize` allowlist. In addition to
+`read` on a run ID, grant `read_workflow` on the workflow names the caller may
+inspect and `read_result` on those whose outcomes they may receive. These checks
+also apply to [existing run handles](../reference/client.md).
+
 ## From 0.8.x to 0.9.0 (journal V18)
 
 Back up the journal and run `queuecumber db migrate` as its owner using a build with V18. Existing signal definitions keep working. Update both the SDK and the workers. Publish a new definition version with the workflow catalog and provision [start permissions](subscriptions.md) before switching the binding. Drain or isolate old messages if the new rule changes their interpretation. Before rolling back, pause the new bindings, finish queued workflows and restore the old definitions and worker policies. Preserve the journal and its request keys.

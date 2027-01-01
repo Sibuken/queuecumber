@@ -226,7 +226,11 @@ async def test_result_during_listener_startup(
         handle = await client.get_run(run_id)
         checks.clear()
         assert await handle.result(timeout=2) == "done"
-        assert checks == [("read", run_id)] * (1 if ready else 2)
+        assert checks == [
+            ("read", run_id),
+            ("read_workflow", echo.name),
+            ("read_result", echo.name),
+        ] * (1 if ready else 2)
         assert not listener._waiters  # noqa: SLF001
     finally:
         await client.aclose()

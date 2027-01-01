@@ -7,6 +7,7 @@ mod metrics;
 mod owner_batch;
 mod pool;
 mod subscriptions;
+pub use subscriptions::policy_command;
 mod tls;
 mod worker;
 pub use worker::{Postgres, Topic, subscribe};

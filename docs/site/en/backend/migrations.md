@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Check | Expected result |
 | --- | --- |
-| `queuecumber.schema_migrations` | This checkout installs `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes`, `12 command_receipts`, `13 workflow_signals` and `14 subscriptions` |
+| `queuecumber.schema_migrations` | This checkout installs `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes`, `12 command_receipts`, `13 workflow_signals`, `14 subscriptions`, `15 subscription_placement`, `16 subscription_providers`, `17 subscription_renewals`, `18 subscription_starts` and `19 operation_reads_and_subscription_policies` |
 | `queuecumber.schema_version` | Worker storage protocol `1` |
 | `queuecumber.catalog` | Both label handlers for this example |
 
@@ -84,4 +84,12 @@ V17 replaces the subscription worker function and preserves its grants. Lease ch
 
 V18 records permitted start targets in the subscription catalog and checks them during assignment and delivery. Existing bindings retain signal permissions only. Event starts use the existing request keys and command queue. No new table is required. Reapply the output of `queuecumber db sql roles` to let `qc_subscription_admin` validate placement.
 
-Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 18.
+V19 adds indexed request-key and resource history [reads](../reference/client.md).
+It initializes the submission timestamp on existing runs using their prior eligibility
+time. Schedule a maintenance window for the backfill and index builds on large journals.
+
+The same migration adds the durable per-replica policy table and protects the worker registration
+entry point. Reapply the roles script. Use SDK and worker 0.9.1 together with V19
+for [live policy changes](../deployment/subscriptions.md) and operation recovery.
+
+Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 19.

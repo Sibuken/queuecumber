@@ -119,3 +119,92 @@ For [batch submission](../guides/start.md), pass `workflow_ids` to `start_many` 
 | `client.pause_schedule(name, paused=True)` | Boolean backend result. Pass `False` to resume future starts. |
 
 Use [client.subscriptions](subscriptions.md) to manage RabbitMQ readers under an explicit authorization policy.
+
+## Recover an operation
+
+Use SDK 0.9.1 with PostgreSQL [migration V19](../backend/migrations.md) or later.
+All four methods accept an optional SQLAlchemy `AsyncSession` as `session=`.
+Each read uses one SELECT in that transaction and sees uncommitted `start` and
+`start_many` calls. The SDK places the SELECT inside a savepoint. If PostgreSQL
+denies access, the SDK rolls back to that savepoint. Earlier writes and locks
+remain in the outer transaction. The application controls the request lock,
+commit, rollback and session lifetime. Without a session, each call opens its own
+read transaction.
+
+| Awaitable | Result |
+| --- | --- |
+| `find_runs_by_key(key, workflows=names)` | A tuple of all retained `RequestKey` matches ordered by workflow name. Pass an explicit nonempty collection of names, including retired handlers. |
+| `get_run_keys(run_id)` | All retained request bindings, ordered by workflow and key. Deduplication can produce several aliases. None has priority. |
+| `get_run_details(run_id)` | A `RunDetails` snapshot or `None` if absent in this scope. Never waits for completion. |
+| `list_workflow_runs(workflow_id, limit=50, cursor=None)` | A `RunPage` with `runs` and `next_cursor`. Includes both open and closed runs. |
+
+```python
+async def recover(client, session, key):
+    links = await client.find_runs_by_key(
+        key,
+        workflows={"create.v1", "create.v2", "refused"},
+        session=session,
+    )
+    if len(links) != 1 or links[0].expired or not links[0].run_available:
+        return "review", None
+    run = await client.get_run_details(links[0].run_id, session=session)
+    if run is None or run.input.state != "available":
+        return "review", None
+    return run.workflow, run.input.value
+```
+
+Lock the business key in the application transaction before recovery. Compare the
+decoded owner, target and request fingerprint with the retry. A registered refusal
+can settle the decision even while its compensation workflow is still queued.
+For a batch, look up all keys of the original first run, verify the expected operation
+and resolve each position in input order. Stop automatic compensation on ambiguity.
+
+### Interpret a snapshot
+
+Both summaries and details expose `run_id`, `workflow`, `workflow_id`, `status` and
+`submitted_at`. Each of `details.input` and `details.result` is a `RecordedValue`.
+Only read `.value` when `.state == ValueState.AVAILABLE`.
+
+| State | Meaning |
+| --- | --- |
+| `available` | Decoded with the matching local registration. A successful JSON null has value `None`. |
+| `pending` | Still open. Inspect status for review or cancellation. |
+| `failed` | Closed without success. A failure, timeout or cancellation alone does not establish a business outcome. |
+| `unavailable` | Successful run with no retained result. |
+| `missing_schema` | The local catalog lacks the original registration. Identifiers and status remain readable. |
+| `decode_error` | The stored value did not decode with that registration. No raw fallback is exposed. |
+
+### Visibility and retention
+
+Each `RequestKey` has `workflow`, `run_id`, `key`, `expires_at` (`None` for no deadline),
+`expired` at statement time and `run_available`. Expired rows remain visible until
+cleanup or key reuse. A retained binding with a deleted run has `run_available=False`.
+Removing keys leaves runs searchable by UUID or address. History cleanup alone does
+not erase the result column. Reads extend no deadlines. Internal subscription event
+receipts are outside the client key space. A key is unique per namespace, tenant
+and workflow name. An empty tuple means no retained match in that scope. Keep the
+evidence for the whole retry window. If history may have expired, suspend automatic
+submission and compensation until reconciliation.
+
+Pages contain 1 to 100 requested items, newest registration first, then descending
+UUID for ties. Use the returned cursor with the same namespace, tenant and address
+until it is `None`. A mismatched cursor raises `ValueError`. Each page starts strictly
+after the last position. Newer inserts appear on a fresh first page. Late commits
+behind the cursor can appear on later pages. Use one `REPEATABLE READ` transaction
+for a fixed snapshot. A cursor is a position and conveys no permissions.
+
+### Authorize recovery
+
+Use a trusted service with scoped `authorize`. Omitting the callback trusts the caller.
+Every returned UUID requires `read`. All reads check `read_workflow` by name.
+This includes `get_run`, `get_active_run` and `handle.status()`. Each result
+read also requires `read_result`, including retries while `handle.result()`
+waits. You can grant status access while withholding the result.
+
+Key search checks `find_runs` and `read_keys` for
+**every requested name**, even absent ones. Reverse lookup checks `lookup_keys` on
+the UUID and `read_keys` on each name. Details require `read_input` and `read_result`
+on the workflow. History requires `history` on the address and `read_workflow` on
+each name on the page, including its lookahead. A refusal raises `PermissionError`
+for the call. A journal failure raises `OperationReadError`. Never treat either as
+a free key. The application owns recovery of a failed database transaction.

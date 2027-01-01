@@ -167,6 +167,37 @@ fn receipt(
     }
 }
 
+/// Use a dedicated operator login. This connection never belongs to a worker.
+pub async fn policy_command(
+    dsn: String,
+    replicas: &[String],
+    policy: Option<Value>,
+) -> Result<Value> {
+    let pool = Pool::new(dsn.into(), 1).named("qc-policy-operator");
+    let client = pool.get().await?;
+    let result = match policy {
+        Some(doc) => {
+            client
+                .query_one(
+                    "select queuecumber.subscription_policy_request($1,$2)",
+                    &[&replicas, &doc],
+                )
+                .await
+        }
+        None => {
+            client
+                .query_one(
+                    "select queuecumber.subscription_policy_status($1)",
+                    &[&replicas],
+                )
+                .await
+        }
+    };
+    result
+        .map(|row| row.get(0))
+        .map_err(|_| Error::other("policy command unavailable"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

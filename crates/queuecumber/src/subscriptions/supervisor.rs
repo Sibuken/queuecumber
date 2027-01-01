@@ -25,13 +25,18 @@ const SAFE: Duration = Duration::from_secs(14);
 const MAX_READERS: usize = 32;
 mod metrics;
 mod reader;
+mod reload;
 pub use metrics::metrics;
 use metrics::*;
+#[cfg(all(feature = "source-amqp", feature = "postgresql"))]
+pub use reload::operator;
 
 pub struct Runtime {
     store: Store,
     plans: Registry,
-    policy: Policy,
+    policy: Arc<Policy>,
+    replica: Option<String>,
+    path: std::path::PathBuf,
     queue: String,
     session: String,
     capacity: usize,
@@ -171,27 +176,35 @@ pub async fn prepare(
         return Ok(None);
     };
     let cap = limits.capacity;
-    let policy = Policy::parse(
-        &tokio::fs::read(std::env::var_os("QUEUECUMBER_SUBSCRIPTION_POLICY").ok_or_else(invalid)?)
-            .await
-            .map_err(|_| invalid())?,
-    )
-    .ok_or_else(invalid)?;
-    #[cfg(feature = "source-amqp")]
-    super::credentials::check_providers(&policy)
+    let path = std::path::PathBuf::from(
+        std::env::var_os("QUEUECUMBER_SUBSCRIPTION_POLICY").ok_or_else(invalid)?,
+    );
+    let policy = reload::read(&path).await.map_err(|_| invalid())?;
+    reload::check(&policy)
         .await
         .map_err(|_| Error::other("subscription provider unavailable"))?;
+    let replica = std::env::var("QUEUECUMBER_SUBSCRIPTION_REPLICA").ok();
+    if replica.is_some() != policy.version.is_some()
+        || replica.as_deref().is_some_and(|id| !super::valid_name(id))
+    {
+        return Err(invalid());
+    }
     let queue = std::env::var("QUEUECUMBER_QUEUE").unwrap_or_else(|_| "default".into());
     let build = std::env::var("QUEUECUMBER_BUILD").unwrap_or_else(|_| "001".into());
     if catalog["build"] != build {
         return Err(invalid());
     }
-    let registration = json!({
+    let mut registration = json!({
         "session": session, "build": build, "queue": queue,
         "plans": catalog["subscriptions"], "capacity": cap,
         "scopes": policy.scopes(),
         "role": if only { "subscriptions" } else { "combined" }
     });
+    if let Some(id) = &replica {
+        registration["replica"] = json!(id);
+        registration["version"] = json!(policy.version);
+        registration["digest"] = json!(policy.digest);
+    }
     let store = db.subscriptions().ok_or_else(invalid)?;
     let starts = plans.plans.values().any(|program| {
         program
@@ -217,7 +230,9 @@ pub async fn prepare(
     Ok(Some(Arc::new(Runtime {
         store,
         plans,
-        policy,
+        policy: Arc::new(policy),
+        replica,
+        path,
         queue,
         session: session.into(),
         capacity: cap,
@@ -230,6 +245,7 @@ pub async fn prepare(
 
 #[derive(Clone)]
 struct Lease {
+    policy: Arc<Policy>,
     owner: Arc<OwnershipToken>,
     row: Arc<Value>,
     program: Arc<Program>,
@@ -249,6 +265,7 @@ impl Lease {
     }
     fn compatible(&self, other: &Self) -> bool {
         self.token()["incarnation"] == other.token()["incarnation"]
+            && self.policy.digest == other.policy.digest
             && self.row["restart"] == other.row["restart"]
             && self.program.plan["source"] == other.program.plan["source"]
             && self.program.concurrency == other.program.concurrency
@@ -259,7 +276,11 @@ impl Lease {
 }
 impl Runtime {
     pub async fn register(&self) -> Result<()> {
-        if control(&self.store, "register", self.registration.clone()).await?["ok"] != true {
+        let reply = control(&self.store, "register", self.registration.clone()).await?;
+        if reply["ok"] != true
+            || (self.replica.is_some()
+                && (reply["managed"] != true || !self.confirm(&self.policy).await))
+        {
             return Err(invalid());
         }
         Ok(())
@@ -270,6 +291,13 @@ impl Runtime {
         mut ready: watch::Receiver<bool>,
     ) -> Result<()> {
         let mut changes = self.store.changes();
+        let mut active = reload::Active {
+            policy: self.policy.clone(),
+            confirmed: true,
+            uncertain: false,
+        };
+        let candidate = self.candidate(active.confirmed_digest());
+        tokio::pin!(candidate);
         let mut readers = Readers::new();
         let mut tasks = JoinSet::new();
         let mut renew = tokio::time::interval_at(tokio::time::Instant::now() + RENEW, RENEW);
@@ -281,14 +309,17 @@ impl Runtime {
             AWAITING_OWNER.store(awaiting, Ordering::Relaxed);
             // A released or SKIP LOCKED row can stay available without another
             // notification. Retry once per worker with room, never per reader.
-            let can_retry = *ready.borrow() && awaiting > 0 && readers.len() < self.capacity;
-            if (discover && *ready.borrow())
+            let can_retry = !active.uncertain
+                && *ready.borrow()
+                && awaiting > 0
+                && readers.len() < self.capacity;
+            if (discover && !active.uncertain && *ready.borrow())
                 || (can_retry && retry_at <= tokio::time::Instant::now())
             {
                 let reconcile = discover;
                 discover = false;
                 if self
-                    .discover(&mut readers, &mut tasks, &stop, reconcile)
+                    .discover(&mut readers, &mut tasks, &stop, reconcile, &active.policy)
                     .await
                     .is_err()
                 {
@@ -304,6 +335,10 @@ impl Runtime {
                 _ = stop.changed() => break,
                 _ = renew.tick(), if !readers.is_empty() => {
                     discover |= self.renew(&mut readers).await.is_err();
+                }
+                checked = &mut candidate, if self.replica.is_some() => {
+                    discover |= self.reload(&mut active, checked).await;
+                    candidate.set(self.candidate(active.confirmed_digest()));
                 }
                 Some(result) = tasks.join_next() => {
                     readers.remove(&result.map_err(Error::other)?);
@@ -340,6 +375,7 @@ impl Runtime {
         tasks: &mut JoinSet<String>,
         stop: &watch::Receiver<bool>,
         reconcile: bool,
+        policy: &Arc<Policy>,
     ) -> Result<()> {
         let known: Vec<_> = readers
             .values()
@@ -360,7 +396,7 @@ impl Runtime {
             return Err(invalid());
         };
         for row in rows {
-            let rule = self.policy.binding(&row, &self.queue).ok_or_else(invalid)?;
+            let rule = policy.binding(&row, &self.queue).ok_or_else(invalid)?;
             let plan = (
                 row["name"].as_str().ok_or_else(invalid)?.to_owned(),
                 row["version"].as_str().ok_or_else(invalid)?.to_owned(),
@@ -372,6 +408,7 @@ impl Runtime {
                 .filter(|p| rule.allows(p))
                 .ok_or_else(invalid)?;
             let lease = Lease {
+                policy: policy.clone(),
                 owner: Arc::new(
                     serde_json::from_value(row["token"].clone()).map_err(|_| invalid())?,
                 ),

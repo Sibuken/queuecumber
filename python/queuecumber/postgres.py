@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from queuecumber.backend import RunKey  # noqa: TC001 - Public runtime annotations.
 from queuecumber.codec import encode
+from queuecumber.operation_reads import OperationReadError
 from queuecumber.routing import (
     ActiveRunNotFound,
     AmbiguousActiveRun,
@@ -47,6 +48,40 @@ _ROUTE_ERRORS = {
     "changed": RunChanged,
     "unavailable": RunNotSignalable,
     "conflict": SignalConflict,
+}
+_LINKS = """
+    select k.workflow,k.run_id::text as run_id,k.key,
+           case when isfinite(k.expires_at) then k.expires_at end as expires_at,
+           coalesce(k.expires_at<=statement_timestamp(),false) as expired,
+           r.run_id is not null as run_available
+    from queuecumber.request_keys k left join queuecumber.runs r
+      on (r.namespace,r.tenant,r.workflow,r.run_id)
+         =(k.namespace,k.tenant,k.workflow,k.run_id)
+    where k.namespace=:ns and k.tenant=:tenant and not (k.request ? 'source')
+"""
+_HISTORY = """
+    select run_id::text as run_id,workflow,workflow_id,status,submitted_at
+    from queuecumber.runs
+    where namespace=:ns and tenant=:tenant and workflow_id=:address
+      and hashtextextended(workflow_id,0)=hashtextextended(:address,0)
+"""
+_ORDER = " order by submitted_at desc,runs.run_id desc limit :size"
+_READS = {
+    "find": text(
+        _LINKS
+        + " and k.key=:key and k.workflow=any(cast(:names as text[]))"
+        + " order by k.workflow",
+    ),
+    "keys": text(_LINKS + " and k.run_id=:run order by k.workflow,k.key"),
+    "details": text("""
+        select workflow,workflow_id,status,submitted_at,registration,input,result,
+               result is not null as has_result,closed_at is not null as closed
+        from queuecumber.runs where namespace=:ns and tenant=:tenant and run_id=:run
+    """),
+    "history": text(_HISTORY + _ORDER),
+    "next": text(
+        _HISTORY + " and (submitted_at,run_id)<(:stamp,cast(:run as uuid))" + _ORDER,
+    ),
 }
 _WORKFLOW = text("""
     select workflow from queuecumber.runs
@@ -304,6 +339,42 @@ class Postgres:
             return (await session.execute(statement, params)).scalar_one()
         async with self.engine.begin() as conn:
             return (await conn.execute(statement, params)).scalar_one()
+
+    async def read_operations(
+        self,
+        query: str,
+        params: dict[str, Any],
+        *,
+        session: object | None,
+    ) -> list[dict[str, Any]]:
+        """Use the caller's transaction and suppress database diagnostics."""
+        if session is not None and not isinstance(session, AsyncSession):
+            msg = "PostgreSQL requires an AsyncSession"
+            raise TypeError(msg)
+        statement = _READS[
+            "next" if query == "history" and "stamp" in params else query
+        ]
+        try:
+            if session is not None:
+                # Isolate a denied SELECT without flushing pending ORM work
+                # or rolling back the application's transaction.
+                conn = await session.connection(bind_arguments={"clause": statement})
+                async with conn.begin_nested():
+                    rows = await conn.execute(statement, params)
+            else:
+                async with self.engine.connect() as conn:
+                    rows = await conn.execute(statement, params)
+            return [dict(row) for row in rows.mappings()]
+        except Exception as exc:  # noqa: BLE001 - no driver diagnostics or bound values escape.
+            denied = (
+                isinstance(exc, DBAPIError)
+                and getattr(exc.orig, "sqlstate", None) == "42501"
+            )
+        if denied:
+            msg = "operation read"
+            raise PermissionError(msg)
+        msg = "Operation journal unavailable"
+        raise OperationReadError(msg)
 
     async def workflow_targets(self, request: dict[str, Any]) -> list[tuple[str, str]]:
         """Look up scoped candidates for reads and authorization."""

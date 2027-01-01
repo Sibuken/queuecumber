@@ -143,11 +143,101 @@ The worker checks registered names at startup. Each connection or reconnect runs
 
 Raise `SecretUnavailable` for a temporary outage or a version still propagating. This and a process timeout trigger `RECONNECTING`. Other exceptions or invalid credentials returned by the provider cause `FAILED` with code `credentials`. For rotation, allow the new version on eligible workers, update the application record, then upsert the new reference and increment the generation if used. Wait for the applied revision before retiring the previous version.
 
+## Change live permissions
+
+Use SDK and worker 0.9.1 with PostgreSQL [migration V19](../backend/migrations.md).
+A policy version controls a replica. A subscription revision identifies the connection
+the service requested. Both checks are necessary.
+
+### Enable versioned policies once
+
+1. Run `queuecumber db migrate` and reapply `queuecumber db sql roles` as journal owner.
+   Give a separate operator login the `qc_policy_operator` role. Keep it out of tenant
+   services and workers. Use its direct `QUEUECUMBER_LISTEN_DSN` only for operator commands.
+2. Assign each process a stable `QUEUECUMBER_SUBSCRIPTION_REPLICA`, such as `reader-a`.
+   Use the same ID after restarts. Add a positive top-level integer `"version": 1` to
+   the preceding policy and keep `QUEUECUMBER_SUBSCRIPTION_POLICY` pointing at a file
+   only the operator can replace. Mount the directory so atomic renames are visible.
+3. Before the first request, drain legacy readers on this journal. The first accepted
+   policy locks the journal into versioned registration. Live legacy readers cause
+   `unmanaged_workers`. A process cannot bypass a revocation by dropping its ID.
+   Request version 1 for every target, install the matching files and start the workers.
+   Keep the static file format without a version only on journals outside this mode.
+
+### Roll out a change
+
+Stage the entire next policy with a higher version on a trusted host. Preserve local
+trust settings, provider names and credential paths. Run the operator command in the
+same application environment for provider checks. Group only replicas with identical
+policies. Use separate requests for different local paths.
+
+```bash
+queuecumber subscriptions policy-request /run/staged/v2.json reader-a reader-b
+queuecumber subscriptions policy-status reader-a reader-b
+```
+
+A successful request commits the **restrictions** immediately. Distribute that file
+through your protected configuration channel, replacing each local file atomically.
+A replica waits two seconds between checks and uses startup validation. The supervisor
+continues managing readers while it checks providers. Only selectors, grant
+names, version labels and fingerprints reach the journal. Keep secret contents, paths
+and trust roots local. The fingerprint includes private settings and binding order.
+An exact binding wins over a wildcard. Signal and start permissions remain separate.
+
+In a higher version, reordering or expanding `targets` and `start_targets` keeps
+an otherwise unchanged reader connected. The journal keeps the previous target
+sets until the replica validates and installs the new file. Removing a target
+immediately invalidates the old assignment when the request commits.
+
+Check `complete` in the status JSON for the **entire target list**. Each row has
+`replica`, `requested`, `applied`, `online`, `confirmed` and `error`. A successful
+status command can report partial deployment. An absent, expired or unready process
+cannot confirm. A lost installation response causes a retry and reconciliation before
+confirmation. A journal outage leaves the outcome unknown. Recheck status after recovery.
+
+An identical request is a no-op. The CLI rejects malformed files, lower versions
+and conflicting content before changing the target set. A local error leaves the last
+accepted configuration subject to any committed restrictions. Look for `invalid_policy`,
+`provider_unavailable`, `stale_version`, `version_conflict` or `not_requested`.
+Restore the requested file or request a higher version. To roll back, submit the earlier
+contents with a new version. Do not delete the version records.
+
+### Connect or rotate one source
+
+1. Allow both endpoints or both secret versions on enough replicas. Wait for
+   `complete: true`. The policy does not edit the registry or resume a paused source.
+2. Keep the source ID stable. Use a new generation if the service manages generations.
+   Validation checks placement at one instant. It reserves no capacity and opens no
+   connection. Wait for the exact revision returned by the change.
+
+```python
+api = client.subscriptions
+options = dict(subscription=disks, connection=next_connection)
+placement = await api.validate("east", **options)
+if placement.ready:
+    change = await api.upsert("east", generation=12, **options)
+    await api.wait_running("east", revision=change.revision, timeout=30)
+```
+
+3. After the new connection is running, remove the old grant in another policy version.
+   Check confirmations and retire the old credentials. A change to one source leaves
+   unrelated readers connected.
+
+For emergency revocation, issue the restrictive policy for **all** eligible replicas
+immediately. A versioned file with `"bindings": []` removes every grant on its targets.
+The journal serializes this request with delivery. It invalidates affected assignments
+even on disconnected workers. A previous token cannot renew or write. While a replica
+is updating, only unchanged existing readers can continue. New access requires local
+approval. Without a replacement, expect `awaiting_owner` and messages in RabbitMQ.
+Committed starts and signals remain valid. Ownership loss or an uncertain write leaves
+the message unacknowledged. Redelivery uses the original event key within its retention
+window. See [delivery guarantees](../reference/subscriptions.md).
+
 ## Rotate credentials
 
 For a file-backed `SecretRef`, stage the next file and policy on enough replicas to serve the affected queues. A worker advertises the version names in its policy. File paths and contents stay local. If A advertises only `v1` and B advertises `v2`, B can claim the new `v2` assignment. With no compatible replica the subscription waits for an owner. An exact binding takes precedence over `*`. Check the file before switching. Advertising a missing or unreadable file can still cause `FAILED` with code `credentials`.
 
-Restart workers that need the updated policy. Upsert the new version and advance any external generation. Wait for the new applied revision before revoking the old login. A metadata change or a compatible rule change can reuse the connection. A credential or endpoint change reopens only that instance.
+Follow the versioned policy procedure above. Static policies still require a restart. A metadata change or a compatible rule change can reuse the connection. A credential or endpoint change reopens only that instance.
 
 Install the SDK and the `queuecumber` executable together in the same virtual environment. The SDK runs the helper from that interpreter’s scripts directory and supplies the secret over standard input. Pass only a host name or IP address as `host`. A broker URL can carry a password and will be rejected.
 

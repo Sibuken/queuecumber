@@ -53,6 +53,7 @@ _JOURNAL_MIGRATIONS = [
     (16, "subscription_providers"),
     (17, "subscription_renewals"),
     (18, "subscription_starts"),
+    (19, "operation_reads_and_subscription_policies"),
 ]
 
 
@@ -1259,3 +1260,56 @@ def test_ac603_retention_probe(
             == expected
         )
         assert one(db, "select monitoring()->>'cleanup_lag_seconds'") == "0"
+
+
+def test_qc01_qc02_upgrade_from_v18(db: psycopg.Connection) -> None:
+    """Preserve old decisions, including JSON null, and close the legacy grant."""
+    with _old_journal(db, 18) as (journal, dsn):
+        journal.execute("""
+            do $$begin
+              if not exists(select from pg_roles where rolname='qc_worker') then
+                create role qc_worker nologin;
+              end if;
+              if not exists(select from pg_roles where rolname='qc_upgrade_reader') then
+                create role qc_upgrade_reader nologin;
+              end if;
+            end$$;
+            grant execute on function subscription_worker(text,jsonb)
+                to qc_worker, qc_upgrade_reader;
+            insert into catalog(name,registration_id,definition)
+            values ('legacy','r1','{"kind":"workflow","version":"1"}');
+            with prior as (
+               insert into runs(run_id,namespace,tenant,workflow,workflow_id,
+                   input,status,closed_at,result,eligible_at)
+               values (gen_random_uuid(),'cloud','test','legacy','vm',
+                   '{}','SUCCEEDED',now(),'null',now()-interval '1 day')
+               returning *
+            )
+            insert into request_keys(namespace,tenant,workflow,key,request,run_id)
+              select namespace,tenant,workflow,'retained','{}',run_id from prior;
+            update runs set workflow_id=(
+                select string_agg(gen_random_uuid()::text,'')
+                  from generate_series(1,200)
+            );
+        """)
+        for _ in range(2):
+            subprocess.run(
+                ["queuecumber", "db", "migrate", "--schema-only"],
+                env={**os.environ, "QUEUECUMBER_LISTEN_DSN": dsn},
+                check=True,
+                timeout=15,
+            )
+            assert journal.execute("""
+                select key,submitted_at=eligible_at,result='null'::jsonb
+                from runs join request_keys using(run_id)
+            """).fetchall() == [("retained", True, True)]
+            assert journal.execute("""
+                select has_function_privilege(
+                    'qc_worker','subscription_worker(text,jsonb)','execute'),
+                    has_function_privilege(
+                    'qc_worker','subscription_worker_v17(text,jsonb)','execute'),
+                    has_function_privilege(
+                    'qc_worker','subscription_policy_request(text[],jsonb)','execute'),
+                    has_function_privilege(
+                    'qc_upgrade_reader','subscription_worker_v17(text,jsonb)','execute')
+            """).fetchone() == (True, False, False, False)

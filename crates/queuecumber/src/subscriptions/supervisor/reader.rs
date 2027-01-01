@@ -70,13 +70,13 @@ impl Runtime {
     async fn connect(&self, lease: &Lease) -> Result<Arc<dyn Reader>, Exit> {
         use crate::subscriptions::{amqp, credentials};
         let row = &lease.row;
-        let rule = self
+        let rule = lease
             .policy
             .binding(row, &self.queue)
             .ok_or(Exit::Failed("forbidden"))?;
         let _permit = self.open.acquire().await.map_err(|_| Exit::Stop)?;
         let _opening = Gauge::enter(&OPENING, 1);
-        let secret = credentials::resolve(&self.policy, rule, row)
+        let secret = credentials::resolve(&lease.policy, rule, row)
             .await
             .map_err(|err| {
                 if err.code == "ProviderUnavailable" {
@@ -232,12 +232,18 @@ impl Session<'_> {
                     if change.is_err() { break Err(Exit::Stop); }
                     // Renewals extend admission even when a pending delivery
                     // waits for a recipient longer than the original lease.
-                    let Some(next) = lease.valid_until(&assignments.borrow()) else {
+                    let current = assignments.borrow();
+                    // A revoked assignment must close the channel even when a
+                    // pending dispatch is blocked. Drop its futures without ACK.
+                    if current.is_none() {
+                        return Err(Exit::Stop);
+                    }
+                    let Some(next) = lease.valid_until(&current) else {
                         break Ok(());
                     };
                     expires = next;
                 }
-                _ = tokio::time::sleep_until(expires.into()) => break Ok(()),
+                _ = tokio::time::sleep_until(expires.into()) => return Err(Exit::Stop),
                 Some(done) = pending.next(), if !pending.is_empty() => {
                     if let Err(exit) = done { break Err(exit); }
                 }

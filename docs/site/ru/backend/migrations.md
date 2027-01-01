@@ -56,7 +56,7 @@ ORDER BY name;
 
 | Проверка | Ожидаемый результат |
 | --- | --- |
-| `queuecumber.schema_migrations` | Текущая сборка устанавливает `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes`, `12 command_receipts`, `13 workflow_signals` и `14 subscriptions` |
+| `queuecumber.schema_migrations` | Текущая сборка устанавливает `1 journal`, `2 result_notify`, `4 timer_lease_batches`, `5 parent_completion`, `6 retention_backlog`, `7 retention_categories`, `8 fifo_claim`, `9 log_budget`, `10 completion_writes`, `11 retention_probes`, `12 command_receipts`, `13 workflow_signals`, `14 subscriptions`, `15 subscription_placement`, `16 subscription_providers`, `17 subscription_renewals`, `18 subscription_starts` и `19 operation_reads_and_subscription_policies` |
 | `queuecumber.schema_version` | Версия протокола хранения воркера `1` |
 | `queuecumber.catalog` | В этом примере оба обработчика этикеток |
 
@@ -84,4 +84,13 @@ V17 обновляет функцию воркера подписок с сох�
 
 V18 сохраняет разрешённые цели запуска в каталоге подписок и проверяет их при назначении и доставке. Действующие привязки сохраняют только права на отправку сигналов. Запуски используют существующие ключи запросов и очередь команд. Новые таблицы не нужны. Чтобы роль `qc_subscription_admin` могла проверять размещение, повторно примените вывод `queuecumber db sql roles`.
 
-Выполните `queuecumber db migrate` из обновлённого пакета один раз для каждой базы журнала. Для ревизий с 9 по 18 в базе приложения с outbox ничего менять не нужно.
+V19 добавляет индексы для [поиска ключей и истории ресурса](../reference/client.md).
+Для прежних запусков время регистрации заполняется по сохранённому времени допуска
+к исполнению. На больших журналах предусмотрите окно обслуживания для заполнения
+столбца и построения индексов.
+
+Эта же миграция добавляет таблицу версий политики реплик и защищает регистрацию воркеров.
+Повторно примените скрипт ролей. Для [смены прав без перезапуска](../deployment/subscriptions.md)
+и чтения операций вместе используйте SDK и воркер 0.9.1 с V19.
+
+Выполните `queuecumber db migrate` из обновлённого пакета один раз для каждой базы журнала. Для ревизий с 9 по 19 в базе приложения с outbox ничего менять не нужно.

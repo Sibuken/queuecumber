@@ -2,11 +2,15 @@
 use super::{json, valid_name};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Policy {
+    pub version: Option<i64>,
+    #[serde(skip)]
+    pub digest: String,
     bindings: Vec<Binding>,
     #[serde(default)]
     pub identities: BTreeMap<String, String>,
@@ -97,6 +101,8 @@ impl Binding {
             && (self.inline || self.secret_id.is_some())
             && self.secret_id.as_deref() != Some("")
             && !ep.host.is_empty()
+            && !ep.host.contains(['/', '@', '?', '#'])
+            && !ep.host.chars().any(char::is_whitespace)
             && ep.port > 0
             && !ep.virtual_host.is_empty()
             && ep.virtual_host.len() <= 255
@@ -151,10 +157,23 @@ impl Binding {
     }
 }
 
+fn hash(value: &Value) -> String {
+    use std::fmt::Write;
+    let mut hash = String::with_capacity(64);
+    for b in Sha256::digest(value.to_string().as_bytes()) {
+        write!(hash, "{b:02x}").expect("string write");
+    }
+    hash
+}
+
 impl Policy {
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        let policy: Self = serde_json::from_value(json::parse(bytes, 8, "policy").ok()?).ok()?;
-        if policy.bindings.is_empty()
+        let raw = json::parse(bytes, 8, "policy").ok()?;
+        let digest = hash(&raw);
+        let mut policy: Self = serde_json::from_value(raw).ok()?;
+        policy.digest = digest;
+        if policy.version.is_some_and(|v| v < 1)
+            || (policy.bindings.is_empty() && policy.version.is_none())
             || policy
                 .identities
                 .iter()
@@ -197,7 +216,7 @@ impl Policy {
             .iter()
             .enumerate()
             .map(|(index, b)| {
-                json!({
+                let mut scope = json!({
                     "index": index,
                     "namespace": b.namespace,
                     "tenant": b.tenant,
@@ -211,7 +230,20 @@ impl Policy {
                     "provider": b.provider,
                     "versions": b.versions.labels(),
                     "inline": b.inline,
-                })
+                });
+                if self.version.is_some() {
+                    let identities = b.inline.then_some(&self.identities);
+                    scope["local"] =
+                        hash(&json!([b.allow_plain, b.tls_roots, b.wait_ms, identities])).into();
+                    if let Versions::Files(files) = &b.versions {
+                        scope["files"] = files
+                            .iter()
+                            .map(|(label, path)| (label.clone(), Value::String(hash(&json!(path)))))
+                            .collect::<serde_json::Map<String, Value>>()
+                            .into();
+                    }
+                }
+                scope
             })
             .collect()
     }

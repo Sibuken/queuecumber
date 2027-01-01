@@ -16,6 +16,18 @@ mod wire;
 fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     #[cfg(all(feature = "source-amqp", feature = "postgresql"))]
+    if let [sub, cmd, rest @ ..] = args.as_slice()
+        && sub == "subscriptions"
+        && matches!(cmd.as_str(), "policy-request" | "policy-status")
+    {
+        let reply = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(subscriptions::supervisor::operator(cmd, rest));
+        println!("{reply}");
+        std::process::exit(if reply["ok"] == true { 0 } else { 1 });
+    }
+    #[cfg(all(feature = "source-amqp", feature = "postgresql"))]
     if let [sub, cmd, path] = args.as_slice()
         && sub == "subscriptions"
         && cmd == "rotate-key"

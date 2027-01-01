@@ -17,6 +17,15 @@ from .app import ActivityDecorator, App
 from .backend import Backend, RunKey
 from .client import Client, RunHandle
 from .codec import encode, schema_id, typed
+from .operation_reads import (
+    OperationReadError,
+    RecordedValue,
+    RequestKey,
+    RunDetails,
+    RunPage,
+    RunSummary,
+    ValueState,
+)
 from .routing import (
     ActiveRunNotFound,
     AmbiguousActiveRun,
@@ -54,17 +63,24 @@ __all__ = [
     "Handler",
     "InputT",
     "OnFailure",
+    "OperationReadError",
     "Outcome",
+    "RecordedValue",
+    "RequestKey",
     "RetryPolicy",
     "RunChanged",
+    "RunDetails",
     "RunHandle",
     "RunKey",
     "RunNotSignalable",
+    "RunPage",
+    "RunSummary",
     "SignalConflict",
     "Suspend",
     "T",
     "TemporaryFailure",
     "UnknownEffect",
+    "ValueState",
     "WorkflowContext",
     "WorkflowFailed",
     "activate",
