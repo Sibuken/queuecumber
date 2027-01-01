@@ -4,7 +4,7 @@ Two storage providers both call their disk `d-7`. East sends an object, west sen
 
 ## Run the example
 
-Use a checkout containing migration V15, Python 3.14 or 3.15, uv and Docker Compose v2. Building from source needs the repository's Rust toolchain. With a matching prebuilt wheel installed with the `postgres` extra, run the Python module directly. From the repository root the source command is
+Use a checkout containing migration V16, Python 3.14 or 3.15, uv and Docker Compose v2. Building from source needs the repository's Rust toolchain. With a matching prebuilt wheel installed with the `postgres` extra, run the Python module directly. From the repository root the source command is
 
 ```bash
 uv run --locked --extra postgres python -m examples.managed_subscriptions

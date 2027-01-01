@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import warnings
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -23,7 +24,16 @@ from .workflow import Handler, deterministic
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
 
-    from .subscriptions import InvalidPolicy, RabbitMQ, Subscription, UnmatchedPolicy
+    from .subscriptions import (
+        Credentials,
+        InvalidPolicy,
+        RabbitMQ,
+        SecretRequest,
+        Subscription,
+        UnmatchedPolicy,
+    )
+
+    type Provider = Callable[[SecretRequest], Awaitable[Credentials]]
 
 DEFAULT_RETRY = RetryPolicy()
 
@@ -67,6 +77,29 @@ class App:
         self.hooks: dict[str, list[Any]] = {}
 
         self.subscriptions: dict[tuple[str, str], Subscription] = {}
+        self.secret_providers: dict[str, Provider] = {}
+
+    def secret_provider(
+        self,
+        name: str,
+    ) -> Callable[[Provider], Provider]:
+        """Register trusted worker code without adding a route to the catalog."""
+        from .subscriptions import DefinitionConflict, valid_id  # noqa: PLC0415
+
+        if not valid_id(name):
+            msg = "Invalid secret provider name"
+            raise ValueError(msg)
+
+        def register(fn: Provider) -> Provider:
+            if name in self.secret_providers:
+                raise DefinitionConflict(name)
+            if not inspect.iscoroutinefunction(fn):
+                msg = "A secret provider must be async"
+                raise TypeError(msg)
+            self.secret_providers[name] = fn
+            return fn
+
+        return register
 
     def subscription(
         self,

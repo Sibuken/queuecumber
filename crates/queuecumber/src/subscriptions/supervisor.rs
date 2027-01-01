@@ -127,6 +127,10 @@ pub async fn prepare(
             .map_err(|_| invalid())?,
     )
     .ok_or_else(invalid)?;
+    #[cfg(feature = "source-amqp")]
+    super::credentials::check_providers(&policy)
+        .await
+        .map_err(|_| Error::other("subscription provider unavailable"))?;
     let queue = std::env::var("QUEUECUMBER_QUEUE").unwrap_or_else(|_| "default".into());
     let build = std::env::var("QUEUECUMBER_BUILD").unwrap_or_else(|_| "001".into());
     if catalog["build"] != build {

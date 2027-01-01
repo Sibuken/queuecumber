@@ -26,10 +26,16 @@ V15 preserves the published V14 checksum. PostgreSQL chooses the most specific a
 
 Activation checks coverage and counts the slots of each compatible ready session once. This catches definite shortfalls without computing an assignment graph during deployment. A subset of queues can still compete for too few compatible slots. Monitor the journal-wide `awaiting_owner` gauge and reconsider a placement solver if this occurs in practice.
 
+## Application-owned credentials
+
+V16 adds an optional provider name to a secret reference. PostgreSQL and the local policy both match it before resolution. Only the deployed application registers code. A subscription cannot specify an import target, a database query or a key path. This keeps the application's storage schema and password decryption outside Queuecumber.
+
+A provider requires Python on the reader. A short-lived process per connection keeps credentials out of the workflow executor pool and avoids a persistent interpreter for idle queues. Serializing launches bounds memory during reconnects at the cost of slower recovery with expensive imports. The provider is trusted code with the worker's privileges. File and inline references retain native-only operation.
+
 ## Follow-up
 
 [Interface improvements](managed-subscriptions-interface.md) cover readiness checks, input validation and offline diagnostics. The document also records open questions about repeated work and policy ergonomics.
 
 ## Rollback
 
-Stop provisioning instances, pause enabled bindings and drain their owners. Check outstanding deliveries, retries and dead-letter queues. Reactivate the previous workflow build with its matching SDK and disable subscriptions on remaining workers. Leave the V14 and V15 objects in place and preserve V13 receipts. Keep the mounted identities until all encrypted records have been migrated or removed.
+Stop provisioning instances, pause enabled bindings and drain their owners. Check outstanding deliveries, retries and dead-letter queues. Reactivate the previous workflow build with its matching SDK and disable subscriptions on remaining workers. Leave the V14 through V16 objects in place and preserve V13 receipts. Keep the mounted identities until all encrypted records have been migrated or removed.

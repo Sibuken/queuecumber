@@ -17,7 +17,7 @@ from tests.subscriptions.lab import connect, database, manifest, op
 def test_ac07_published() -> None:
     with database() as env, connect(env) as db:
         assert db.execute("select max(version) from schema_migrations").fetchone() == (
-            15,
+            16,
         )
         assert db.execute(
             "select name,version from subscription_catalog",

@@ -177,7 +177,7 @@ MS_BASE ?= 039e69d6789c507a201ac4bb977d0650fa2693ba
 .PHONY: verify-ms2 verify-ms3 verify-ms4 ms-images bench-subscriptions
 verify-ms2: verify-ms1
 	@if test -f spec/managed-subscriptions/acceptance/registry.json; then cmp spec/managed-subscriptions/acceptance/registry.json tests/subscriptions/fixtures/registry.json; fi
-	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_registry.py tests/subscriptions/test_brokers.py -k 'not ac16 and not ac18 and not ac19 and not ac21'
+	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_registry.py tests/subscriptions/test_providers.py tests/subscriptions/test_brokers.py -k 'not ac16 and not ac18 and not ac19 and not ac21'
 
 verify-ms3: verify-ms2
 	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_brokers.py -k 'ac16 or ac18 or ac19 or ac21'

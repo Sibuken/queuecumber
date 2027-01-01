@@ -6,6 +6,8 @@ A definition describes which messages can signal an existing workflow. An instan
 
 Import `RabbitMQ`, `SecretRef`, `InlineCredentials`, `Instance` and the management exceptions from `queuecumber.subscriptions`. Use `app.subscription(name, version, source, on_invalid="hold", on_unmatched="ack")` with `RabbitMQ(queue, codec="json", prefetch=8)`. The queue must exist. Names, versions and instance IDs are 1–128 ASCII letters, digits, dots, underscores or hyphens.
 
+Use `SecretRef("rabbit-east", provider="application", version="2")` with [an application credential provider](../deployment/subscriptions.md). Register an async function with `@app.secret_provider("application")`. It receives a `SecretRequest` and returns `Credentials`. Raise `SecretUnavailable` to retry. Omitting `provider` selects file lookup.
+
 Add rules with `events.when(predicate).signal(T, signal_id=…, payload=…, workflow_id=…)`. Use exactly one of `workflow_id` and `run_id`. Only workflow addressing accepts an optional `expected_run_id`. Use the original run ID captured when the external operation began. A missing guard selects the current unique recipient. Explicit null and malformed guards fail validation. A guard cannot resolve multiple active recipients.
 
 The first true predicate wins. Its projection must match a type declared by an authorized workflow. Use plain dataclasses, nested dataclasses, lists and strict JSON scalars. Keep fields required. A missing field, extra field or the wrong type invalidates the message. There is no fallthrough to a later rule. The reader cannot start workflows.

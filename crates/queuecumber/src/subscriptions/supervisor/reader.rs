@@ -76,7 +76,13 @@ impl Runtime {
         let _opening = Gauge::enter(&OPENING, 1);
         let secret = credentials::resolve(&self.policy, rule, row)
             .await
-            .map_err(|_| Exit::Failed("credentials"))?;
+            .map_err(|err| {
+                if err.code == "ProviderUnavailable" {
+                    Exit::Retry("credentials")
+                } else {
+                    Exit::Failed("credentials")
+                }
+            })?;
         let params = OpenParams {
             source: &lease.program.plan["source"],
             endpoint: &row["config"]["endpoint"],

@@ -1,7 +1,7 @@
-//! Only the trusted worker holds an identity. SQL and management see ciphertext.
+//! Only a trusted worker resolves references and opens sealed credentials.
 use super::{
     Error, Result, Value, json,
-    policy::{Binding, Policy},
+    policy::{Binding, Policy, Versions},
 };
 use age::{
     pq::{Identity, Recipient},
@@ -70,17 +70,106 @@ fn open(key: &Identity, envelope: &Value, binding: &Value) -> Result<Value> {
     Ok(value)
 }
 
-/// Resolve only local paths selected by the verified policy. Read on every
-/// connection so a restart can pick up a newly mounted file.
+// A provider runs only at connection time, never on a delivery. Serialize
+// imports so simultaneous reconnects cannot start a fleet of Python processes.
+static PROVIDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+const MAX_REPLY: u64 = 8192;
+
+fn temporary() -> Error {
+    Error::new("ProviderUnavailable", "credentials")
+}
+
+async fn invoke(request: Value) -> Result<Value> {
+    use std::{process::Stdio, time::Duration};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        process::Command,
+    };
+
+    let _slot = PROVIDER.acquire().await.map_err(|_| invalid())?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut command = Command::new("python");
+        command.args(["-P", "-m", "queuecumber._runtime.secret_provider"]);
+        for key in [
+            "QUEUECUMBER_API_KEY",
+            "QUEUECUMBER_API_KEYS",
+            "QUEUECUMBER_SESSION_SECRET",
+            "QUEUECUMBER_DSN",
+            "QUEUECUMBER_LISTEN_DSN",
+            "QUEUECUMBER_SUBSCRIPTION_POLICY",
+        ] {
+            command.env_remove(key);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| invalid())?;
+        let mut input = child.stdin.take().ok_or_else(invalid)?;
+        input
+            .write_all(request.to_string().as_bytes())
+            .await
+            .map_err(|_| invalid())?;
+        drop(input);
+        let mut data = Vec::new();
+        child
+            .stdout
+            .take()
+            .ok_or_else(invalid)?
+            .take(MAX_REPLY + 1)
+            .read_to_end(&mut data)
+            .await
+            .map_err(|_| invalid())?;
+        if data.len() as u64 > MAX_REPLY || !child.wait().await.map_err(|_| invalid())?.success() {
+            return Err(invalid());
+        }
+        let reply = json::parse(&data, 2, "credentials").map_err(|_| invalid())?;
+        if reply["retry"] == true {
+            return Err(temporary());
+        }
+        Ok(reply)
+    })
+    .await
+    .map_err(|_| temporary())?
+}
+
+pub(super) async fn check_providers(policy: &Policy) -> Result<()> {
+    let names = policy.providers();
+    if !names.is_empty()
+        && (std::env::var_os("QUEUECUMBER_APP").is_none()
+            || invoke(json!({"check":names})).await?["ready"] != true)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Resolve only local paths or providers selected by the verified policy.
+/// Resolve every connection, including reconnects after a reader restart.
 pub(super) async fn resolve(policy: &Policy, rule: &Binding, row: &Value) -> Result<Secret> {
     let cfg = &row["config"];
     let credential = &cfg["credential"];
     let version = credential["version"].as_str().ok_or_else(invalid)?;
     let value = match credential["kind"].as_str() {
         Some("ref") => {
-            let path = rule.versions.get(version).ok_or_else(invalid)?;
-            let bytes = tokio::fs::read(path).await.map_err(|_| invalid())?;
-            json::parse(&bytes, 8, "credentials").map_err(|_| invalid())?
+            if let Versions::Files(files) = &rule.versions {
+                let path = files.get(version).ok_or_else(invalid)?;
+                let bytes = tokio::fs::read(path).await.map_err(|_| invalid())?;
+                json::parse(&bytes, 8, "credentials").map_err(|_| invalid())?
+            } else {
+                let token = &row["token"];
+                let endpoint = &cfg["endpoint"];
+                invoke(json!({
+                    "provider":rule.provider, "id":credential["id"], "version":version,
+                    "namespace":token["namespace"], "tenant":token["tenant"],
+                    "subscription":row["name"], "source_id":token["id"],
+                    "host":endpoint["host"], "port":endpoint["port"],
+                    "virtual_host":endpoint["virtual_host"], "tls_profile":endpoint["tls_profile"],
+                }))
+                .await?
+            }
         }
         Some("inline") => {
             let token = &row["token"];

@@ -1,6 +1,6 @@
 # Operate RabbitMQ readers
 
-Use a native build with the default `source-amqp` feature and PostgreSQL migration V15. A [published definition](../reference/subscriptions.md) describes the queue and rules. Workers also require an explicit policy covering the instance, its secret and allowed workflow targets. Plan for one AMQP connection per running instance.
+Use a native build with the default `source-amqp` feature and PostgreSQL migration V16. A [published definition](../reference/subscriptions.md) describes the queue and rules. Workers also require an explicit policy covering the instance, its secret and allowed workflow targets. Plan for one AMQP connection per running instance.
 
 ## Prepare a deployment
 
@@ -50,7 +50,7 @@ PostgreSQL checks the namespace, tenant, definition, worker queue, endpoint and 
 
 Use one rule for each combination of selectors and credential kind. Duplicate rules at the same priority, unknown fields and a `wait_ms` value outside 0–30,000 prevent worker startup. A missing match leaves the instance waiting for an eligible worker. The journal stores public selectors and targets. Paths to credentials, private identities and trust roots stay on the worker.
 
-Start a separate reader fleet with the exported catalog. This command requires no Python runtime on the worker.
+Start a separate reader fleet with the exported catalog. File and inline credentials work without Python on the worker.
 
 ```bash
 export QUEUECUMBER_CATALOG_FILE=/srv/app/catalog.json
@@ -80,9 +80,65 @@ result = await client.subscriptions.upsert(
 
 Check `await client.subscriptions.get("east")`. When the revision matches and state is RUNNING, switch the publisher or retire the previous consumer. Avoid two independent consumers processing the same queue during migration.
 
+## Read credentials from an application database
+
+If your application already stores a username and an encrypted password, keep the existing table and key. Register a provider on the worker's trusted app. In this example, `accounts` is your repository and `decrypt_password` is your existing decryption function. Only the password needs decryption.
+
+```python
+from queuecumber.subscriptions import (
+    Credentials,
+    RabbitMQ,
+    SecretRef,
+    SecretRequest,
+    SecretUnavailable,
+)
+
+
+@app.secret_provider("application")
+async def resolve_credentials(ref: SecretRequest) -> Credentials:
+    try:
+        row = await accounts.get_credentials(
+            namespace=ref.namespace,
+            tenant=ref.tenant,
+            source_id=ref.source_id,
+            secret_id=ref.id,
+            version=ref.version,
+        )
+    except TimeoutError as exc:
+        raise SecretUnavailable from exc
+    if row is None or row.host != ref.host or row.virtual_host != ref.virtual_host:
+        raise PermissionError
+    return Credentials(
+        username=row.username,
+        password=decrypt_password(row.encrypted_password),
+    )
+
+
+connection = RabbitMQ.Connection(
+    host="east.example.org",
+    credentials=SecretRef("rabbit-east", provider="application", version="2"),
+)
+```
+
+Pass this connection to the same `upsert` call above. The journal stores the provider name, secret ID and version for the credential. The worker checks the endpoint, including port and TLS profile, against its policy before calling the provider. Keep all other binding fields above and replace the secret settings with these fields.
+
+```json
+{
+  "provider": "application",
+  "secret_id": "rabbit-east",
+  "versions": ["1", "2"]
+}
+```
+
+Install the SDK, your application and its dependencies in the worker's Python environment. Put that environment's `python` on PATH and set `QUEUECUMBER_APP=myapp.subscriptions:app` even with an exported catalog and `--subscriptions-only`. The native-only image lacks Python. Use a trusted, importable module. Give it read access to the relevant rows through an application setting such as `APPLICATION_DSN` and mount the existing private key. The helper does not inherit `QUEUECUMBER_DSN` or `QUEUECUMBER_LISTEN_DSN`. Never log the result or pass keys in subscription metadata.
+
+The worker checks registered names at startup. Each connection or reconnect runs the provider in a short-lived Python process with a private reply pipe. Initialize resources inside the call, independently of workflow startup hooks. Calls run one at a time per worker with a five-second process deadline and an 8 KiB JSON reply limit. Slow imports can delay opening several queues. Message delivery stays in Rust.
+
+Raise `SecretUnavailable` for a temporary outage or a version still propagating. This and a process timeout trigger `RECONNECTING`. Other exceptions or invalid credentials returned by the provider cause `FAILED` with code `credentials`. For rotation, allow the new version on eligible workers, update the application record, then upsert the new reference and increment the generation if used. Wait for the applied revision before retiring the previous version.
+
 ## Rotate credentials
 
-For a `SecretRef`, stage the next file and policy on enough replicas to serve the affected queues. A worker advertises the version names in its policy. File paths and contents stay local. If A advertises only `v1` and B advertises `v2`, B can claim the new `v2` assignment. With no compatible replica the subscription waits for an owner. An exact binding takes precedence over `*`. Check the file before switching. Advertising a missing or unreadable file can still cause `FAILED` with code `credentials`.
+For a file-backed `SecretRef`, stage the next file and policy on enough replicas to serve the affected queues. A worker advertises the version names in its policy. File paths and contents stay local. If A advertises only `v1` and B advertises `v2`, B can claim the new `v2` assignment. With no compatible replica the subscription waits for an owner. An exact binding takes precedence over `*`. Check the file before switching. Advertising a missing or unreadable file can still cause `FAILED` with code `credentials`.
 
 Restart workers that need the updated policy. Upsert the new version and advance any external generation. Wait for the new applied revision before revoking the old login. A metadata change or a compatible rule change can reuse the connection. A credential or endpoint change reopens only that instance.
 
@@ -134,6 +190,6 @@ A worker renews ownership every five seconds against a 30-second database lease.
 
 Activation requires an eligible replica for every enabled subscription and enough total capacity. Each compatible ready session counts once. One worker with 20 slots cannot cover 100 subscriptions. Total capacity alone cannot guarantee placement for overlapping policies. Verify actual assignments after cutover.
 
-Warm a new build with matching definitions and normal workflow capacity before activation. For rollback, pause affected bindings, drain readers, verify the broker backlog and activate the previous build. Keep V15 installed. A V13-era worker can still execute ordinary workflows. It cannot own subscriptions.
+Warm a new build with matching definitions and normal workflow capacity before activation. For rollback, pause affected bindings, drain readers, verify the broker backlog and activate the previous build. Keep V16 installed. A V13-era worker can still execute ordinary workflows. It cannot own subscriptions.
 
 [See measured throughput, memory use and takeover time](../guides/subscription-load.md).

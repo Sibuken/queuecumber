@@ -66,6 +66,36 @@ class SecretRef:
     id: str
     _: KW_ONLY
     version: str
+    provider: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SecretRequest:
+    """Trusted assignment passed to a registered connection-time provider."""
+
+    provider: str
+    id: str
+    version: str
+    namespace: str
+    tenant: str
+    subscription: str
+    source_id: str
+    host: str
+    port: int
+    virtual_host: str
+    tls_profile: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Credentials:
+    """Ephemeral provider result. Never part of the subscription configuration."""
+
+    username: str
+    password: str
+
+
+class SecretUnavailable(Exception):  # noqa: N818
+    """Retry a transient application store outage with the reader's backoff."""
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -152,6 +182,10 @@ def _binding(source_id: str, conn: RabbitMQ.Connection) -> dict:
         if not _text(auth.id):
             raise InvalidConfiguration
         credential = {"kind": "ref", "version": auth.version, "id": auth.id}
+        if auth.provider is not None:
+            if not valid_id(auth.provider):
+                raise InvalidConfiguration
+            credential["provider"] = auth.provider
     else:
         credential = {"kind": "inline", "version": auth.version}
     return {"id": source_id, "endpoint": endpoint, "credential": credential}

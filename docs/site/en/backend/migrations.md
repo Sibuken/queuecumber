@@ -78,4 +78,6 @@ V14 adds the [managed subscription registry](../deployment/subscriptions.md), ow
 
 V15 checks secret versions and worker capacity when placing subscriptions. Reapply the output of `queuecumber db sql roles` to grant `qc_worker` access to `subscription_snapshot()`. When upgrading from the V14 preview, replace the subscription workers. Older replicas do not advertise secret versions and cannot claim new `SecretRef` bindings.
 
-Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 15.
+V16 validates application provider names and includes them in worker selection. It updates two journal functions without adding tables or copying credentials.
+
+Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 16.
