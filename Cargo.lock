@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "queuecumber"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "age",
  "amq-protocol",
@@ -1910,6 +1910,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -3044,6 +3045,7 @@ checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

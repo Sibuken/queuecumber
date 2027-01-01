@@ -133,7 +133,7 @@ pub fn parse(input: &[u8], depth: usize, path: &str) -> Result<Value> {
     })
 }
 
-pub fn size(value: &Value, limit: usize, path: &str) -> Result<usize> {
+pub fn size(value: &impl serde::Serialize, limit: usize, path: &str) -> Result<usize> {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {

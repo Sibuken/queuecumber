@@ -10,6 +10,7 @@ import subprocess
 import sysconfig
 from copy import copy
 from dataclasses import KW_ONLY, dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -20,11 +21,14 @@ from .expressions import MAX_PLAN, Encoder
 if TYPE_CHECKING:
     from .app import App
     from .settings import SecretStr
+    from .workflow import Handler
 
 type InvalidPolicy = Literal["hold", "reject"]
 type UnmatchedPolicy = Literal["ack", "hold"]
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 _MAX_RULES = 64
+_MAX_CONCURRENCY = 8
+_MAX_TTL = timedelta(days=36500)
 _MAX_ID = 1024
 _MAX_PORT = 65535
 _MAX_VHOST = 255
@@ -201,6 +205,8 @@ class Subscription:
     source: RabbitMQ
     on_invalid: InvalidPolicy = "hold"
     on_unmatched: UnmatchedPolicy = "ack"
+    on_conflict: InvalidPolicy | None = None
+    concurrency: int = 1
     _rules: list[tuple[type, dict]] = field(
         default_factory=list,
         init=False,
@@ -223,14 +229,28 @@ class Subscription:
         if type(self.source) is not RabbitMQ:
             raise PlanError(self.name, "source.driver_id", "UnsupportedDriver")
         self.source.definition(self.name)
+        if self.on_conflict not in (None, "hold", "reject"):
+            raise PlanError(self.name, "on_conflict")
+        if type(self.concurrency) is not int or not 1 <= self.concurrency <= min(
+            self.source.prefetch,
+            _MAX_CONCURRENCY,
+        ):
+            raise PlanError(self.name, "concurrency")
 
     def when(self, predicate: object) -> Route:
         """Begin the next rule in declaration order."""
         return Route(self, predicate)
 
-    def _schema(self, t: type, index: int, budget: Encoder) -> tuple[str, dict]:
+    def _schema(
+        self,
+        t: type,
+        index: int,
+        budget: Encoder,
+        *,
+        start: bool,
+    ) -> tuple[str, dict]:
         try:
-            if not any(
+            if not start and not any(
                 h.kind == "workflow" and t in h.signals
                 for h in self.app.handlers.values()
             ):
@@ -250,6 +270,8 @@ class Subscription:
             code = (
                 "LimitExceeded"
                 if isinstance(exc, OverflowError)
+                else "UnsupportedInput"
+                if start
                 else "UnsupportedSignal"
             )
             raise PlanError(self.name, f"rules[{index}].schema_id", code) from None
@@ -268,13 +290,14 @@ class Subscription:
         types = {}
         budget = Encoder()
         for index, (t, rule) in enumerate(self._rules):
-            if t not in types:
-                key, shape = self._schema(t, index, budget)
+            start = "start" in rule
+            if (t, start) not in types:
+                key, shape = self._schema(t, index, budget, start=start)
                 if key in schemas and schemas[key] != shape:
                     raise DefinitionConflict(self.name)
-                types[t] = key
+                types[t, start] = key
                 schemas[key] = shape
-            rules.append({**rule, "schema_id": types[t]})
+            rules.append({**rule, "schema_id": types[t, start]})
         plan = encode(
             {
                 "ir_version": 1,
@@ -282,6 +305,8 @@ class Subscription:
                 "version": self.version,
                 "source": self.source.definition(self.name),
                 "on_invalid": self.on_invalid,
+                **({"on_conflict": self.on_conflict} if self.on_conflict else {}),
+                **({"concurrency": self.concurrency} if self.concurrency != 1 else {}),
                 "on_unmatched": self.on_unmatched,
                 "schemas": schemas,
                 "rules": rules,
@@ -373,15 +398,83 @@ class Subscription:
         expected_run_id: object,
     ) -> Subscription:
         """Validate and snapshot one declaration with the remaining plan budget."""
+        n = len(self._rules)
+        if (run_id is _UNSET) == (workflow_id is _UNSET) or (
+            run_id is not _UNSET and expected_run_id is not _UNSET
+        ):
+            raise PlanError(self.name, f"rules[{n}].target")
+        return self._add_rule(
+            predicate,
+            signal,
+            expressions={"signal_id": signal_id, "payload": payload},
+            address={
+                "run_id": run_id,
+                "workflow_id": workflow_id,
+                "expected_run_id": expected_run_id,
+            },
+        )
+
+    def add_start(
+        self,
+        predicate: object,
+        workflow: Handler,
+        event_id: object,
+        projection: object,
+        ttl: timedelta | None,
+    ) -> Subscription:
+        """Validate a fixed workflow target before encoding its input."""
+        from .workflow import Handler  # noqa: PLC0415
+
+        if (
+            not isinstance(workflow, Handler)
+            or workflow.kind != "workflow"
+            or self.app.handlers.get(workflow.name) is not workflow
+            or workflow.deduplication_key is not None
+        ):
+            raise PlanError(
+                self.name,
+                f"rules[{len(self._rules)}].workflow",
+                "UnsupportedWorkflow",
+            )
+        ttl_ms = None
+        if ttl is not None:
+            unit = timedelta(milliseconds=1)
+            if (
+                not isinstance(ttl, timedelta)
+                or not unit <= ttl <= _MAX_TTL
+                or ttl % unit
+            ):
+                raise PlanError(self.name, "deduplication_ttl")
+            ttl_ms = ttl // unit
+        if any(
+            rule.get("start") == workflow.name and rule.get("ttl_ms") != ttl_ms
+            for _, rule in self._rules
+        ):
+            raise PlanError(self.name, "deduplication_ttl", "InconsistentTTL")
+        return self._add_rule(
+            predicate,
+            workflow.input,
+            ttl_ms=ttl_ms,
+            workflow=workflow.name,
+            expressions={"event_id": event_id, "input": projection},
+        )
+
+    def _add_rule(  # noqa: PLR0913 - shared expression budget
+        self,
+        predicate: object,
+        model: type,
+        *,
+        workflow: str | None = None,
+        ttl_ms: int | None = None,
+        expressions: dict[str, object],
+        address: dict[str, object] | None = None,
+    ) -> Subscription:
+        """Snapshot either action within the same expression budget."""
         if self._plan is not None:
             raise DefinitionConflict(self.name)
         n = len(self._rules)
         if n >= _MAX_RULES:
             raise PlanError(self.name, "rules", "LimitExceeded")
-        if (run_id is _UNSET) == (workflow_id is _UNSET) or (
-            run_id is not _UNSET and expected_run_id is not _UNSET
-        ):
-            raise PlanError(self.name, f"rules[{n}].target")
         encoder = copy(self._encoder)
 
         def node(key: str, value: object) -> dict:
@@ -395,29 +488,26 @@ class Subscription:
                 )
                 raise PlanError(self.name, f"rules[{n}].{key}", code) from None
 
-        target = {
-            k: node(f"target.{k}", v)
-            for k, v in (
-                ("run_id", run_id),
-                ("workflow_id", workflow_id),
-                ("expected_run_id", expected_run_id),
-            )
-            if v is not _UNSET
-        }
-        rule = {
-            "when": node("when", predicate),
-            "target": target,
-            "signal_id": node("signal_id", signal_id),
-            "payload": node("payload", payload),
-        }
-        self._rules.append((signal, rule))
+        rule: dict = {"when": node("when", predicate)}
+        if workflow is not None:
+            rule["start"] = workflow
+            if ttl_ms is not None:
+                rule["ttl_ms"] = ttl_ms
+        else:
+            rule["target"] = {
+                k: node(f"target.{k}", v)
+                for k, v in (address or {}).items()
+                if v is not _UNSET
+            }
+        rule.update({key: node(key, value) for key, value in expressions.items()})
+        self._rules.append((model, rule))
         object.__setattr__(self, "_encoder", encoder)
         return self
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Route:
-    """A predicate awaiting one typed signal action."""
+    """A predicate awaiting one terminal action."""
 
     subscription: Subscription
     predicate: object
@@ -442,6 +532,39 @@ class Route:
             workflow_id=workflow_id,
             expected_run_id=expected_run_id,
         )
+
+    def start(
+        self,
+        workflow: Handler,
+        *,
+        event_id: object,
+        input: object,  # noqa: A002 - matches the workflow input in the catalog.
+        deduplication_ttl: timedelta | None = None,
+    ) -> Subscription:
+        """Start the registered workflow once per source event."""
+        return self.subscription.add_start(
+            self.predicate,
+            workflow,
+            event_id,
+            input,
+            deduplication_ttl,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationReport:
+    """Snapshot of journal capability and placement, without live broker I/O."""
+
+    published: bool
+    binding: bool
+    secret_version: bool
+    targets: bool
+    available: bool
+
+    @property
+    def ready(self) -> bool:
+        """At least one compatible worker has a slot for this instance."""
+        return self.available
 
 
 class StaleGeneration(ValueError):  # noqa: N818

@@ -17,28 +17,28 @@ from psycopg.types.json import Jsonb
 from tests.subscriptions.lab import (
     APP,
     BIN,
+    add,
+    binding,
     brokers,
+    change,
     channel,
     command,
+    config,
     connect,
+    count,
     database,
     docker,
+    event,
+    http_get,
     manifest,
+    prepare,
     process,
+    publish,
+    start,
+    status,
     wait_for,
     worker_env,
 )
-from tests.subscriptions.test_brokers import (
-    binding,
-    change,
-    config,
-    count,
-    event,
-    prepare,
-    publish,
-    status,
-)
-from tests.subscriptions.test_registry import add, start
 
 
 def call(db, op, **kwargs):
@@ -153,18 +153,6 @@ def test_ac12_ac22_missed_release(tmp_path: Path) -> None:
                 assert current["state"] == "RUNNING"
                 assert count(db) == 1
         ch.connection.close()
-
-
-def http_get(port, path):
-    from http.client import HTTPConnection
-
-    conn = HTTPConnection("127.0.0.1", port, timeout=1)
-    try:
-        conn.request("GET", path)
-        response = conn.getresponse()
-        return response.status, response.read().decode()
-    finally:
-        conn.close()
 
 
 def test_ac12_ac13_skipped_claim(tmp_path: Path) -> None:
@@ -458,7 +446,7 @@ def test_ac24_ac30_upgrade(tmp_path: Path) -> None:
             command(BIN, "db", "migrate", env=env)
             assert db.execute(
                 "select max(version) from schema_migrations",
-            ).fetchone() == (17,)
+            ).fetchone() == (18,)
             assert count(db, "subscription_capabilities") == 0
             plan = catalog["subscriptions"][0]
             assert add(db, plan, "q000", name="q000", config=config(entry))["changed"]
@@ -562,7 +550,7 @@ def test_ac24_ac30_upgrade(tmp_path: Path) -> None:
 
 
 def test_ac22_ac27_settling_during_termination(tmp_path: Path) -> None:
-    from tests.subscriptions.test_brokers import queue_count
+    from tests.subscriptions.lab import queue_count
 
     with database() as env, connect(env) as db, brokers(env, tmp_path) as nodes:
         ch = channel(env, nodes["east"][0])

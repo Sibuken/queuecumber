@@ -1,23 +1,32 @@
-# Attach disks from two RabbitMQ regions
+# Import and attach disks from two RabbitMQ regions
 
-Two storage providers both call their disk `d-7`. East sends an object, west sends a JSON string inside a wrapper. Both can call the first event `evt-91`. The application starts an attachment workflow in each region and waits for a typed `DiskReady` signal. The worker consumes both queues with one published routing rule.
+Two storage providers both call their disk `d-7`. East sends an object, west sends a JSON string inside a wrapper. Both can call the first event `evt-91`. The application starts an attachment workflow in each region and waits for a typed `DiskReady` signal. The worker consumes both queues with one definition with two rules.
 
 ## Run the example
 
-Use a checkout containing migration V16, Python 3.14 or 3.15, uv and Docker Compose v2. Building from source needs the repository's Rust toolchain. With a matching prebuilt wheel installed with the `postgres` extra, run the Python module directly. From the repository root the source command is
+Use a checkout containing migration V18, Python 3.14 or 3.15, uv and Docker Compose v2. Building from source needs the repository's Rust toolchain. With a matching prebuilt wheel installed with the `postgres` extra, run the Python module directly. From the repository root the source command is
 
 ```bash
 uv run --locked --extra postgres python -m examples.managed_subscriptions
 ```
 
-The launcher creates PostgreSQL, two RabbitMQ nodes, durable queues and a dead-letter route. It binds random loopback ports and starts a combined worker. Expect these four lines in the application output.
+The launcher creates PostgreSQL, two RabbitMQ nodes, durable queues and a dead-letter route. It binds random loopback ports and starts a combined worker. Expect these five lines in the application output.
 
 ```text
 east reader ready
 west reader ready
+east d-8 imported once from two distinct events
 east d-7 attached
 west d-7 attached
 ```
+
+The app checks `validate(...).published` before each upsert. A worker can still be starting. After the write, `wait_running` confirms the reader has connected at the requested revision.
+
+## Why three deliveries create two runs and one disk
+
+The lab publishes `disk.discovered` for `d-8` with IDs `first`, `first`, `second`. No workflow is waiting. The start rule sends the trusted region, project and disk to `disks.import`. The repeated ID confirms the first run. The second ID starts another run for the same disk.
+
+Each run calls an activity that checks the project against a simulated read-only provider backed by `public.provider_disks`. A unique key on `(region, disk)` in `public.inventory` protects against concurrent imports and activity retries. These demo tables belong to the application. In production, use a provider API and a restricted application database connection.
 
 The launcher stops the worker and removes the temporary services and volumes on exit. The local credential files and plaintext exception only apply to this disposable project.
 

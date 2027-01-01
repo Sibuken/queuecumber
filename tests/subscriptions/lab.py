@@ -299,3 +299,218 @@ def process(env: dict, path: Path, *, only: bool = True) -> Iterator[subprocess.
                 except subprocess.TimeoutExpired:
                     task.kill()
                     task.wait()
+
+
+def worker(db, action, session, **kw):
+    """Execute an ownership operation."""
+    return db.execute(
+        "select subscription_worker(%s,%s)",
+        (action, Jsonb({"session": session, **kw})),
+    ).fetchone()[0]
+
+
+ENDPOINT = {
+    "host": "localhost",
+    "port": 5671,
+    "virtual_host": "/",
+    "tls_profile": "default",
+}
+SCOPE = {
+    "namespace": "cloud",
+    "tenant": "test",
+    "name": "resources",
+    "id": "*",
+    "endpoint": ENDPOINT,
+    "secret_id": "test",
+    "versions": ["one"],
+    "targets": ["resources.wait.v1"],
+}
+
+
+def register(db, plan, **kw):
+    """Advertise an isolated test session."""
+    session = str(uuid4())
+    db.execute(
+        "insert into worker_sessions(id,build,active,ready,expires_at,manifest) "
+        "select %s,%s,true,true,clock_timestamp()+interval '20s',"
+        "jsonb_object_agg(name,registration_id) from catalog",
+        (session, kw.get("build", "001")),
+    )
+    args = {
+        "capacity": 10,
+        "role": "combined",
+        "queue": "default",
+        "plans": [plan],
+        "build": "001",
+        "scopes": [SCOPE],
+    } | kw
+    args["scopes"] = [dict(scope, index=i) for i, scope in enumerate(args["scopes"])]
+    if not worker(db, "register", session, **args)["ok"]:
+        message = "Registration failed"
+        raise AssertionError(message)
+    return session
+
+
+def add(db, plan, key, **kw):
+    """Bind the published plan to a source."""
+    cfg = {
+        "endpoint": ENDPOINT,
+        "credential": {"kind": "ref", "id": "test", "version": "one"},
+        "metadata": {},
+    }
+    req = {
+        "namespace": "cloud",
+        "tenant": "test",
+        "id": key,
+        "name": "resources",
+        "version": "1",
+        "config": cfg,
+        "plan": plan,
+        "request_id": str(uuid4()),
+    }
+    return op(db, "upsert", **(req | kw))
+
+
+def start(db, address):
+    """Create a recipient for the resource signal fixture."""
+    run = str(uuid4())
+    registration = db.execute(
+        "select registration_id from catalog where name='resources.wait.v1'",
+    ).fetchone()[0]
+    db.execute(
+        "select apply('start',%s)",
+        (
+            Jsonb(
+                {
+                    "namespace": "cloud",
+                    "tenant": "test",
+                    "workflow": "resources.wait.v1",
+                    "workflow_id": address,
+                    "input": "r-7",
+                    "run": run,
+                    "key": run,
+                    "registration": registration,
+                },
+            ),
+        ),
+    )
+    return run
+
+
+def send(db, token, msg):
+    """Deliver a projection with its independently issued lease."""
+    return db.execute(
+        "select subscription_dispatch(%s,%s)",
+        (Jsonb(token), Jsonb(msg)),
+    ).fetchone()[0]
+
+
+def binding(key, port, path, *, tls=False):
+    """Build a worker binding for one disposable endpoint."""
+    endpoint = {
+        "host": "localhost" if tls else "127.0.0.1",
+        "port": port,
+        "virtual_host": "/",
+        "tls_profile": "lab" if tls else "local",
+    }
+    return {
+        "namespace": "cloud",
+        "tenant": "test",
+        "name": "resources",
+        "id": key,
+        "targets": ["resources.wait.v1"],
+        "endpoint": endpoint,
+        "secret_id": "lab",
+        "versions": {
+            "one": str(path / "secret.json"),
+            "two": str(path / "second.json"),
+        },
+        "allow_plain": not tls,
+        "tls_roots": str(path / "tls/ca.pem"),
+    }
+
+
+def config(entry, version="one"):
+    """Match the requested credential version to the public endpoint."""
+    return {
+        "endpoint": entry["endpoint"],
+        "credential": {"kind": "ref", "id": "lab", "version": version},
+        "metadata": {},
+    }
+
+
+def status(db, key):
+    """Read the source status in the lab tenant."""
+    return op(db, "get", namespace="cloud", tenant="test", id=key)
+
+
+def change(db, key, action, **kw):
+    """Submit an independent mutation with a new command ID."""
+    return op(
+        db,
+        action,
+        **(
+            {
+                "namespace": "cloud",
+                "tenant": "test",
+                "id": key,
+                "request_id": str(uuid4()),
+            }
+            | kw
+        ),
+    )
+
+
+def event(key, **values):
+    """Create a resource notification with optional overrides."""
+    return {
+        "id": key,
+        "kind": "resource.ready",
+        "data": {"key": "r-7", "state": "READY"},
+        **values,
+    }
+
+
+def publish(ch, item):
+    """Send one message through the independent publisher."""
+    ch.basic_publish(
+        "",
+        "resource.events",
+        json.dumps(item).encode() if not isinstance(item, bytes) else item,
+    )
+
+
+def count(db, table="signals"):
+    """Count journal records using a quoted table identifier."""
+    from psycopg import sql
+
+    return db.execute(
+        sql.SQL("select count(*) from {}").format(sql.Identifier(table)),
+    ).fetchone()[0]
+
+
+def queue_count(ch, queue="resource.events"):
+    """Observe ready messages without consuming them."""
+    return ch.queue_declare(queue, passive=True).method.message_count
+
+
+def prepare(env, nodes, path):
+    """Provision matching secrets and application bindings."""
+    entries = [binding(node, ports[0], path) for node, ports in nodes.items()]
+    auth = json.dumps({"username": "lab", "password": env["QC_LAB_PASSWORD"]})
+    (path / "secret.json").write_text(auth)
+    (path / "second.json").write_text(auth)
+    return entries
+
+
+def http_get(port, path):
+    """Read a diagnostic endpoint on the local worker."""
+    from http.client import HTTPConnection
+
+    conn = HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        return response.status, response.read().decode()
+    finally:
+        conn.close()

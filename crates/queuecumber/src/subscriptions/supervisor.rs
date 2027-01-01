@@ -49,7 +49,7 @@ fn invalid() -> Error {
     Error::other("invalid subscription policy or manifest")
 }
 pub const BUFFER_MIB: u64 = 64;
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct Limits {
     pub capacity: usize,
     pub parallel_open: usize,
@@ -91,6 +91,20 @@ impl Limits {
             reason,
         }
     }
+
+    // Charge all channels for the widest installed plan, even if the driver
+    // has already buffered deliveries that the supervisor has not polled.
+    fn with_width(mut self, width: usize) -> Self {
+        let slots = (self.buffer_budget_mib.saturating_sub(16) * 2 / 3) as usize;
+        let capacity = slots / width;
+        if capacity < self.capacity {
+            self.capacity = capacity;
+            self.parallel_open = self.parallel_open.min(capacity);
+            self.reason = "delivery_credits";
+        }
+        self.prefetch = width;
+        self
+    }
 }
 
 pub fn enabled() -> bool {
@@ -98,12 +112,15 @@ pub fn enabled() -> bool {
         && std::env::var("QUEUECUMBER_SUBSCRIPTIONS").as_deref() != Ok("0")
         && std::env::var_os("STANDBY").is_none()
 }
-pub async fn prepare(
-    db: &dyn Journal,
-    session: &str,
+pub struct Setup {
+    pub limits: Limits,
     only: bool,
-    limits: Limits,
-) -> Result<Option<Arc<Runtime>>> {
+    plans: Registry,
+    catalog: Value,
+}
+
+/// The CLI preview and a running worker use the same validated plan and budget.
+pub async fn setup(only: bool, limits: Limits) -> Result<Option<Setup>> {
     if !enabled() {
         if only {
             return Err(invalid());
@@ -121,6 +138,39 @@ pub async fn prepare(
     if plans.plans.is_empty() {
         return if only { Err(invalid()) } else { Ok(None) };
     }
+    let width = plans
+        .plans
+        .values()
+        .map(|plan| plan.concurrency)
+        .max()
+        .unwrap_or(1);
+    let limits = limits.with_width(width);
+    if limits.capacity == 0 {
+        return Err(invalid());
+    }
+    Ok(Some(Setup {
+        limits,
+        only,
+        plans,
+        catalog,
+    }))
+}
+
+pub async fn prepare(
+    db: &dyn Journal,
+    session: &str,
+    setup: Option<Setup>,
+) -> Result<Option<Arc<Runtime>>> {
+    let Some(Setup {
+        limits,
+        only,
+        plans,
+        catalog,
+    }) = setup
+    else {
+        return Ok(None);
+    };
+    let cap = limits.capacity;
     let policy = Policy::parse(
         &tokio::fs::read(std::env::var_os("QUEUECUMBER_SUBSCRIPTION_POLICY").ok_or_else(invalid)?)
             .await
@@ -136,10 +186,6 @@ pub async fn prepare(
     if catalog["build"] != build {
         return Err(invalid());
     }
-    let cap = limits.capacity;
-    if cap == 0 {
-        return Err(invalid());
-    }
     let registration = json!({
         "session": session, "build": build, "queue": queue,
         "plans": catalog["subscriptions"], "capacity": cap,
@@ -147,15 +193,25 @@ pub async fn prepare(
         "role": if only { "subscriptions" } else { "combined" }
     });
     let store = db.subscriptions().ok_or_else(invalid)?;
-    if control(&store, "probe", json!({})).await? != true {
+    let starts = plans.plans.values().any(|program| {
+        program
+            .rules
+            .iter()
+            .any(|rule| matches!(rule.action, super::Action::Start { .. }))
+    });
+    let supported = timeout(DB, store.capabilities())
+        .await
+        .map_err(|_| invalid())??;
+    if !supported.signals || starts && !supported.starts {
         return Err(Error::other(
             "managed subscriptions require an upgraded journal and worker grants",
         ));
     }
     CAPACITY.store(cap as u64, Ordering::Relaxed);
     eprintln!(
-        "subscriptions capacity={cap} prefetch=1 max_open={} max_body_bytes={}",
-        cap.min(8),
+        "subscriptions capacity={cap} prefetch={} max_open={} max_body_bytes={}",
+        limits.prefetch,
+        limits.parallel_open,
         json::MAX_BODY
     );
     Ok(Some(Arc::new(Runtime {
@@ -174,6 +230,7 @@ pub async fn prepare(
 
 #[derive(Clone)]
 struct Lease {
+    owner: Arc<OwnershipToken>,
     row: Arc<Value>,
     program: Arc<Program>,
     wait: Duration,
@@ -194,6 +251,7 @@ impl Lease {
         self.token()["incarnation"] == other.token()["incarnation"]
             && self.row["restart"] == other.row["restart"]
             && self.program.plan["source"] == other.program.plan["source"]
+            && self.program.concurrency == other.program.concurrency
             && ["endpoint", "credential"]
                 .iter()
                 .all(|k| self.row["config"][k] == other.row["config"][k])
@@ -307,9 +365,18 @@ impl Runtime {
                 row["name"].as_str().ok_or_else(invalid)?.to_owned(),
                 row["version"].as_str().ok_or_else(invalid)?.to_owned(),
             );
+            let program = self
+                .plans
+                .plans
+                .get(&plan)
+                .filter(|p| rule.allows(p))
+                .ok_or_else(invalid)?;
             let lease = Lease {
+                owner: Arc::new(
+                    serde_json::from_value(row["token"].clone()).map_err(|_| invalid())?,
+                ),
                 row: Arc::new(row),
-                program: self.plans.plans.get(&plan).ok_or_else(invalid)?.clone(),
+                program: program.clone(),
                 wait: Duration::from_millis(rule.wait_ms),
                 expires: start + SAFE,
             };
@@ -383,6 +450,14 @@ mod tests {
             ),
             (32, 8, 2)
         );
+        let wider = limits.with_width(8);
+        assert_eq!(
+            (wider.capacity, wider.parallel_open, wider.prefetch),
+            (4, 4, 8)
+        );
+        assert_eq!(wider.reason, "delivery_credits");
+        assert_eq!(Limits::new(None, 1.0, 32).with_width(4).capacity, 2);
+        assert_eq!(Limits::new(Some(64), 1.0, 3).with_width(4).capacity, 3);
         let limits = Limits::new(Some(18), 0.5, 20);
         assert_eq!(
             (

@@ -14,3 +14,4 @@ class Capabilities:
     transport: str
     shared_sql_session: bool
     limits: tuple[str, ...]
+    subscription_starts: bool = False

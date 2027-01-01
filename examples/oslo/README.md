@@ -53,6 +53,22 @@ A valid unrelated event is acknowledged locally. Missing IDs, invalid required f
 
 **One creation per VM address.** An event never starts a workflow. Start the recipient before the notification can arrive. If Nova assigns the UUID only after submission, account for that ordering in your integration. This example has no operation ID in the notification. A delayed, previously unseen event could reach a later run reusing the same address. Keep the installation ID stable across credential changes. For repeated operations include a provider correlation ID in the address or carry a trustworthy original `expected_run_id`. An accepted retry is deduplicated only while its [receipt is retained](../../docs/site/en/reference/client.md).
 
+## When Nova creates the VM before the application knows it
+
+The runnable example expects a waiting workflow. To accept direct creations instead, use a build with journal V18 and register a workflow named `vm.reconcile` with `InstanceCreated` as its input. Publish a new definition version. Inside `route`, replace the final signal rule with the following action, keeping the envelope, version and field checks above it.
+
+```python
+events.when(kind == event_type).start(
+    reconcile_vm,
+    event_id=required_text(event["message_id"]),
+    input=fields,
+)
+```
+
+Authorize `subscriptions.start` for `vm.reconcile` and include it in the binding's `start_targets`. The first match wins. Appending this rule below an identical signal predicate cannot handle a missing recipient. Use one notification stream per installation. Two Nova formats can carry different IDs for one creation.
+
+Have an activity read Nova in the trusted installation and verify the actual VM and project. Check the application's command record. If it identifies an existing operation, signal that operation with its confirmed run ID and a stable signal ID. Otherwise import the verified VM under a unique installation and VM key. Never send another create request to Nova. Separate events and activity retries can race. The [disk example](../managed_subscriptions/README.md) demonstrates the database constraint that keeps one resource row.
+
 ## Check a sample without Docker
 
 ```sh

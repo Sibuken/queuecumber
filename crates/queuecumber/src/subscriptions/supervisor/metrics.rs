@@ -13,6 +13,13 @@ pub(super) static RECONNECTS: AtomicU64 = AtomicU64::new(0);
 pub(super) static FENCED: AtomicU64 = AtomicU64::new(0);
 pub(super) static UNKNOWN: AtomicU64 = AtomicU64::new(0);
 pub(super) static INVALID_INPUT: AtomicU64 = AtomicU64::new(0);
+pub(super) static STARTED: AtomicU64 = AtomicU64::new(0);
+pub(super) static START_DUPLICATE: AtomicU64 = AtomicU64::new(0);
+pub(super) static START_CONFLICT: AtomicU64 = AtomicU64::new(0);
+pub(super) static START_WRITE_ERROR: AtomicU64 = AtomicU64::new(0);
+static RESOURCE_CONFLICT: AtomicU64 = AtomicU64::new(0);
+static SCHEDULING_KEY: AtomicU64 = AtomicU64::new(0);
+pub(super) static START_DENIED: AtomicU64 = AtomicU64::new(0);
 pub(super) static RENEWED: AtomicU64 = AtomicU64::new(0);
 
 // Fixed, logarithmic buckets, eight subdivisions per power of two.
@@ -91,6 +98,13 @@ pub fn metrics(out: &mut String) {
         ("fenced", &FENCED),
         ("unknown", &UNKNOWN),
         ("invalid", &INVALID_INPUT),
+        ("started", &STARTED),
+        ("start_duplicate", &START_DUPLICATE),
+        ("start_conflict", &START_CONFLICT),
+        ("start_write_error", &START_WRITE_ERROR),
+        ("start_denied", &START_DENIED),
+        ("resource_conflict", &RESOURCE_CONFLICT),
+        ("invalid_scheduling_key", &SCHEDULING_KEY),
         ("renewed", &RENEWED),
     ] {
         let _ = writeln!(
@@ -113,5 +127,29 @@ pub fn metrics(out: &mut String) {
             "queuecumber_subscription_{name} {}",
             gauge.load(Ordering::Relaxed)
         );
+    }
+}
+
+pub(super) fn observe_dispatch(
+    result: Result<super::DispatchOutcome, super::DispatchError>,
+    start: bool,
+) {
+    use super::{DispatchOutcome::*, Rejection};
+    match result {
+        Err(_) => {
+            count(&UNKNOWN);
+            if start {
+                count(&START_WRITE_ERROR);
+            }
+        }
+        Ok(Started(_)) => count(&STARTED),
+        Ok(Duplicate(_)) => count(&START_DUPLICATE),
+        Ok(Fenced) => count(&FENCED),
+        Ok(Rejected(Rejection::Invalid)) => count(&INVALID_INPUT),
+        Ok(Rejected(Rejection::SchedulingKey)) => count(&SCHEDULING_KEY),
+        Ok(Rejected(Rejection::ResourceConflict)) => count(&RESOURCE_CONFLICT),
+        Ok(Rejected(Rejection::Conflict)) if start => count(&START_CONFLICT),
+        Ok(Rejected(Rejection::Denied)) if start => count(&START_DENIED),
+        _ => {}
     }
 }

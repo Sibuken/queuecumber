@@ -136,19 +136,26 @@ fn explain(program: &Program, input: Result<Value>) -> Value {
     // Build an allowlist from scratch. A successful projection includes
     // identifiers and user data that must never appear in a diagnostic.
     let mut report = match result {
-        Ok(v) if v["outcome"] == "ignore" => {
+        Ok(None) => {
             trace.rule = None;
             json!({"outcome":"ignore"})
         }
-        Ok(_) => json!({"outcome":"signal"}),
+        Ok(Some(EventAction::Start { .. })) => json!({"outcome":"start"}),
+        Ok(Some(EventAction::Signal { .. })) => json!({"outcome":"signal"}),
         Err(e) => {
             let mut out = invalid(&e);
             if let Some(i) = trace.rule {
                 let rule = &program.rules[i];
                 let schema = &program.plan["schemas"][&rule.schema_id];
-                for root in [&rule.predicate, &rule.id, &rule.target, &rule.payload]
+                let address = match &rule.action {
+                    Action::Signal { target, guard, .. } => {
+                        [Some(target.as_ref()), guard.as_deref()]
+                    }
+                    Action::Start { .. } => [None, None],
+                };
+                for root in [&rule.predicate, &rule.id, &rule.payload]
                     .into_iter()
-                    .chain(rule.guard.iter())
+                    .chain(address.into_iter().flatten())
                 {
                     if e.path.starts_with(&root.path) {
                         locate(root, &e.path, schema, &mut out);

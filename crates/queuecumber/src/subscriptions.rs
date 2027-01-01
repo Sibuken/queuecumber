@@ -3,6 +3,7 @@ pub mod cli;
 mod compile;
 #[cfg(feature = "source-amqp")]
 pub(crate) mod credentials;
+mod delivery;
 mod driver;
 mod eval;
 mod json;
@@ -12,8 +13,9 @@ mod tests;
 
 #[cfg(test)]
 use compile::Compiler;
-use compile::Rule;
+use compile::{Action, Rule};
 use eval::{Context, Observer, V};
+use queuecumber_core::sources::{EventAction, SignalTarget};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -46,14 +48,21 @@ impl Error {
     }
 }
 
+enum Destination {
+    Start(String, String),
+    Signal(SignalTarget, String),
+}
+
 pub struct Program {
+    policy: delivery::DeliveryPolicy,
+    concurrency: usize,
     pub plan: Value,
     rules: Vec<Rule>,
     nodes: usize,
     repeated_parse: Option<u16>,
 }
 impl Program {
-    fn decide(&self, ctx: &mut Context<impl Observer>) -> Result<Value> {
+    fn decide(&self, ctx: &mut Context<impl Observer>) -> Result<Option<EventAction>> {
         ctx.repeated_parse = self.repeated_parse;
         for (index, rule) in self.rules.iter().enumerate() {
             ctx.observer.enter(index, "predicate");
@@ -64,48 +73,87 @@ impl Program {
             {
                 continue;
             }
-            ctx.observer.enter(index, "signal_id");
+            ctx.observer.enter(
+                index,
+                match rule.action {
+                    Action::Start { .. } => "event_id",
+                    Action::Signal { .. } => "signal_id",
+                },
+            );
             let event_id = ctx.eval(&rule.id)?.id("InvalidId", &rule.id.path)?;
-            let id = json!([ctx.input["source_id"], event_id]).to_string();
-            if id.len() > 1024 {
-                return Err(Error::new("LimitExceeded", &rule.id.path));
-            }
-            ctx.observer.enter(index, "target");
-            let target = ctx.eval(&rule.target)?.id("InvalidId", &rule.target.path)?;
-            let mut out = json!({"outcome":"signal","schema_id":rule.schema_id,"signal_id":id});
-            if rule.direct {
-                out["run_id"] = uuid::Uuid::parse_str(&target)
-                    .map_err(|_| Error::new("InvalidId", &rule.target.path))?
-                    .to_string()
-                    .into();
-            } else {
-                out["workflow_id"] = target.into();
-                if let Some(guard) = &rule.guard {
-                    let expected = ctx.eval(guard)?;
-                    if expected != V::Missing {
-                        let text = expected.id("InvalidGuard", &guard.path)?;
-                        out["expected_run_id"] = uuid::Uuid::parse_str(&text)
-                            .map_err(|_| Error::new("InvalidGuard", &guard.path))?
-                            .to_string()
-                            .into();
+            let recipient = match &rule.action {
+                Action::Start { workflow } => Destination::Start(workflow.clone(), event_id),
+                Action::Signal {
+                    target,
+                    direct,
+                    guard,
+                } => {
+                    let id = json!([ctx.input["source_id"], event_id]).to_string();
+                    if id.len() > 1024 {
+                        return Err(Error::new("LimitExceeded", &rule.id.path));
                     }
+                    ctx.observer.enter(index, "target");
+                    let address = ctx.eval(target)?.id("InvalidId", &target.path)?;
+                    let route = if *direct {
+                        SignalTarget::Run {
+                            run_id: uuid::Uuid::parse_str(&address)
+                                .map_err(|_| Error::new("InvalidId", &target.path))?,
+                        }
+                    } else {
+                        let mut expected_run_id = None;
+                        if let Some(guard) = guard {
+                            let expected = ctx.eval(guard)?;
+                            if expected != V::Missing {
+                                let text = expected.id("InvalidGuard", &guard.path)?;
+                                expected_run_id = Some(
+                                    uuid::Uuid::parse_str(&text)
+                                        .map_err(|_| Error::new("InvalidGuard", &guard.path))?,
+                                );
+                            }
+                        }
+                        SignalTarget::Workflow {
+                            workflow_id: address,
+                            expected_run_id,
+                        }
+                    };
+                    Destination::Signal(route, id)
                 }
-            }
+            };
             ctx.observer.enter(index, "projection");
             let payload = ctx.eval(&rule.payload)?.json(&rule.payload.path)?;
             if !compile::shape(&self.plan["schemas"][&rule.schema_id], Some(&payload), 1) {
                 return Err(Error::new("TypeMismatch", &rule.payload.path));
             }
-            out["payload"] = payload;
-            json::size(&out, json::MAX_PLAN, &rule.payload.path)?;
-            return Ok(out);
+            let schema_id = rule.schema_id.clone();
+            let action = match recipient {
+                Destination::Start(workflow, event_id) => EventAction::Start {
+                    workflow,
+                    event_id,
+                    schema_id,
+                    input: payload,
+                },
+                Destination::Signal(target, signal_id) => EventAction::Signal {
+                    target,
+                    signal_id,
+                    schema_id,
+                    payload,
+                },
+            };
+            json::size(&action, json::MAX_PLAN, &rule.payload.path)?;
+            return Ok(Some(action));
         }
-        Ok(json!({"outcome":"ignore"}))
+        Ok(None)
     }
+    fn evaluate(&self, input: &Value) -> Result<Option<EventAction>> {
+        Context::new(input).and_then(|mut ctx| self.decide(&mut ctx))
+    }
+
     pub fn project(&self, input: &Value) -> Value {
-        Context::new(input)
-            .and_then(|mut ctx| self.decide(&mut ctx))
-            .unwrap_or_else(|e| invalid(&e))
+        match self.evaluate(input) {
+            Ok(Some(action)) => json!(action),
+            Ok(None) => json!({"outcome":"ignore"}),
+            Err(e) => invalid(&e),
+        }
     }
 }
 fn invalid(e: &Error) -> Value {
@@ -153,13 +201,30 @@ impl Registry {
                 }
             };
             for (i, rule) in program.rules.iter().enumerate() {
-                if !catalog["handlers"].as_object().is_some_and(|handlers| {
-                    handlers.values().any(|h| {
-                        h["kind"] == "workflow"
-                            && h["signals"][&rule.schema_id] == plan["schemas"][&rule.schema_id]
-                    })
-                }) {
-                    let mut e = Error::new("UnknownSignal", &format!("rules[{i}].schema_id"));
+                let schema = &plan["schemas"][&rule.schema_id];
+                let handlers = &catalog["handlers"];
+                let (valid, error) = match &rule.action {
+                    Action::Signal { .. } => (
+                        handlers.as_object().is_some_and(|hs| {
+                            hs.values().any(|h| {
+                                h["kind"] == "workflow" && h["signals"][&rule.schema_id] == *schema
+                            })
+                        }),
+                        "UnknownSignal",
+                    ),
+                    Action::Start { workflow } => {
+                        let h = &handlers[workflow];
+                        (
+                            h["kind"] == "workflow"
+                                && h["input"] == *schema
+                                && h["definition"]["input"] == rule.schema_id
+                                && h["definition"].get("key_version").is_none(),
+                            "UnknownWorkflow",
+                        )
+                    }
+                };
+                if !valid {
+                    let mut e = Error::new(error, &format!("rules[{i}].schema_id"));
                     e.identify(plan);
                     return Err(e);
                 }

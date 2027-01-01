@@ -26,7 +26,7 @@ from typing import (
 )
 
 from .activity import ActivityError, InputT, T, WorkflowFailed
-from .codec import encode, schema_id, snapshot, typed
+from .codec import decode_recorded, encode, schema_id, snapshot, typed
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator, Iterator
@@ -62,7 +62,7 @@ class ChildHandle[T]:
         value = await self.ctx.command(kind="wait_child", start=self.step)
         if value["status"] != "SUCCEEDED":
             raise WorkflowFailed(value["status"], value["value"])
-        return typed(self.output, value["value"], decode=True)
+        return decode_recorded(self.output, value["value"])
 
 
 @dataclass(frozen=True)
@@ -420,7 +420,7 @@ class WorkflowContext:
         return [
             Outcome(
                 row["run_id"],
-                typed(call.handler.output, row["value"], decode=True),
+                decode_recorded(call.handler.output, row["value"]),
             )
             if row["status"] == "SUCCEEDED"
             else Outcome(
@@ -439,14 +439,13 @@ class WorkflowContext:
         if schema not in self.signals:
             msg = "undeclared signal"
             raise ValueError(msg)
-        return typed(
+        return decode_recorded(
             schema,
             await self.command(
                 kind="wait_signal",
                 schema=schema_id(schema),
                 timeout_ms=None if timeout is None else round(timeout * 1000),
             ),
-            decode=True,
         )
 
     def defer(
@@ -558,17 +557,16 @@ class Handler[InputT, T]:
         ctx.registry[self.name] = self.registration
 
         async def invoke(ctx: WorkflowContext) -> T:
-            return typed(
+            return decode_recorded(
                 self.output,
                 await ctx.command(handler=self.name, input=snapshot(value)),
-                decode=True,
             )
 
         return invoke(ctx)
 
     async def invoke(self, ctx: object, value: object) -> T:
         """Decode the input, call the handler and validate the result."""
-        arg = typed(self.input, value, decode=True)
+        arg = decode_recorded(self.input, value)
         args = (ctx, arg) if self.inject else (arg,)
         if self.is_async:
             result = await self.fn(*args)

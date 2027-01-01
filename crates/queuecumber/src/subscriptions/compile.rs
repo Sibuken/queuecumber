@@ -291,12 +291,21 @@ pub(super) fn version(s: &str, pattern: bool) -> Option<(u64, Option<u64>)> {
     ))
 }
 
+pub(super) enum Action {
+    Signal {
+        target: Box<Node>,
+        direct: bool,
+        guard: Option<Box<Node>>,
+    },
+    Start {
+        workflow: String,
+    },
+}
+
 pub(super) struct Rule {
     pub predicate: Node,
     pub id: Node,
-    pub target: Node,
-    pub direct: bool,
-    pub guard: Option<Node>,
+    pub action: Action,
     pub payload: Node,
     pub schema_id: String,
 }
@@ -342,7 +351,9 @@ pub(super) fn shape(schema: &Value, value: Option<&Value>, depth: usize) -> bool
         Some("integer") => s.len() == 1 && value.is_none_or(Value::is_i64),
         Some("number") => s.len() == 1 && value.is_none_or(Value::is_f64),
         Some("boolean") => s.len() == 1 && value.is_none_or(Value::is_boolean),
-        Some("string") => s.len() == 1 && value.is_none_or(Value::is_string),
+        Some("string") => {
+            s.len() == 1 && value.is_none_or(|v| v.as_str().is_some_and(|s| !s.contains('\0')))
+        }
         _ => false,
     }
 }
@@ -379,27 +390,52 @@ impl Program {
         for (i, rule) in rules.iter().enumerate() {
             let prefix = format!("rules[{i}]");
             let mut expr = |v: &Value, key: &str| compiler.expr(v, 1, &format!("{prefix}.{key}"));
+            let start = rule["start"].as_str();
             let schema_id = rule["schema_id"]
                 .as_str()
                 .filter(|s| schemas.contains_key(*s))
-                .ok_or_else(|| Error::new("UnknownSignal", &format!("{prefix}.schema_id")))?;
-            let target = &rule["target"];
-            let direct = target.get("run_id").is_some();
-            let key = if direct { "run_id" } else { "workflow_id" };
+                .ok_or_else(|| {
+                    let code = if start.is_some() {
+                        "UnknownInput"
+                    } else {
+                        "UnknownSignal"
+                    };
+                    Error::new(code, &format!("{prefix}.schema_id"))
+                })?;
             let predicate = expr(&rule["when"], "when")?;
             if !matches!(predicate.kind, Kind::Bool | Kind::Any) {
                 return Err(Error::new("TypeMismatch", &predicate.path));
             }
+            let (action, id, payload) = if let Some(workflow) = start {
+                (
+                    Action::Start {
+                        workflow: workflow.to_owned(),
+                    },
+                    expr(&rule["event_id"], "event_id")?,
+                    expr(&rule["input"], "input")?,
+                )
+            } else {
+                let target = &rule["target"];
+                let direct = target.get("run_id").is_some();
+                let key = if direct { "run_id" } else { "workflow_id" };
+                (
+                    Action::Signal {
+                        direct,
+                        target: Box::new(expr(&target[key], &format!("target.{key}"))?),
+                        guard: target
+                            .get("expected_run_id")
+                            .map(|v| expr(v, "target.expected_run_id").map(Box::new))
+                            .transpose()?,
+                    },
+                    expr(&rule["signal_id"], "signal_id")?,
+                    expr(&rule["payload"], "payload")?,
+                )
+            };
             compiled.push(Rule {
                 predicate,
-                id: expr(&rule["signal_id"], "signal_id")?,
-                direct,
-                target: expr(&target[key], &format!("target.{key}"))?,
-                guard: target
-                    .get("expected_run_id")
-                    .map(|v| expr(v, "target.expected_run_id"))
-                    .transpose()?,
-                payload: expr(&rule["payload"], "payload")?,
+                id,
+                action,
+                payload,
                 schema_id: schema_id.into(),
             });
         }
@@ -409,7 +445,30 @@ impl Program {
                 &format!("plan{}", e.instance_path()),
             ));
         }
+        let concurrency =
+            plan.get("concurrency")
+                .map_or(Some(1), Value::as_u64)
+                .filter(|n| {
+                    (1..=8).contains(n)
+                        && *n <= plan["source"]["options"]["prefetch"].as_u64().unwrap_or(1)
+                })
+                .ok_or_else(|| Error::new("InvalidOptions", "concurrency"))? as usize;
+        let mut ttls = BTreeMap::new();
+        for r in rules {
+            if let Some(target) = r["start"].as_str() {
+                let ttl = r.get("ttl_ms");
+                if ttl.is_some_and(|v| !v.is_u64())
+                    || ttls
+                        .insert(target, ttl)
+                        .is_some_and(|previous| previous != ttl)
+                {
+                    return Err(Error::new("InvalidOptions", "ttl_ms"));
+                }
+            }
+        }
         Ok(Self {
+            concurrency,
+            policy: delivery::DeliveryPolicy::from_plan(plan),
             plan: plan.clone(),
             rules: compiled,
             nodes: compiler.count,

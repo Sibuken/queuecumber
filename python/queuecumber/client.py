@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Protocol, Unpack, runtime_checkable
 from ._submission import Submission
 from .activity import InputT, T, WorkflowFailed
 from .backend import Backend, RunKey
-from .codec import schema_id, typed
+from .codec import decode_recorded, schema_id, typed
 from .routing import ActiveRunNotFound, AmbiguousActiveRun, WorkflowRouting
 from .scheduling import ScheduleOptions, schedule_definition
 
@@ -89,7 +89,7 @@ class RunHandle[T]:
                 self.client.check("read", self.run_id)
             state, value = await read(key)
             if state == "SUCCEEDED":
-                return True, typed(self.output, value, decode=True)
+                return True, decode_recorded(self.output, value)
             self._raise_if_failed(state, value)
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 return False, None
@@ -111,7 +111,7 @@ class RunHandle[T]:
                             event.clear()
                             state, value = await self.client.backend.result(key)
                             if state == "SUCCEEDED":
-                                return typed(self.output, value, decode=True)
+                                return decode_recorded(self.output, value)
                             self._raise_if_failed(state, value)
                             # Poll through connection setup and reconnect gaps.
                             connected = getattr(backend, "_listen_connected", True)

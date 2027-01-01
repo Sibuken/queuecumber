@@ -116,18 +116,101 @@
           },
           "payload": {
             "$ref": "#/$defs/expr"
+          },
+          "start": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "event_id": {
+            "$ref": "#/$defs/expr"
+          },
+          "input": {
+            "$ref": "#/$defs/expr"
+          },
+          "ttl_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3153600000000
           }
         },
         "required": [
           "when",
-          "signal_id",
-          "schema_id",
-          "target",
-          "payload"
+          "schema_id"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "signal_id",
+              "target",
+              "payload"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "start"
+                  ]
+                },
+                {
+                  "required": [
+                    "event_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "input"
+                  ]
+                },
+                {
+                  "required": [
+                    "ttl_ms"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "required": [
+              "start",
+              "event_id",
+              "input"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "signal_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "target"
+                  ]
+                },
+                {
+                  "required": [
+                    "payload"
+                  ]
+                }
+              ]
+            }
+          }
         ]
       },
       "minItems": 1,
       "maxItems": 64
+    },
+    "concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8
+    },
+    "on_conflict": {
+      "enum": [
+        "hold",
+        "reject"
+      ]
     }
   },
   "required": [

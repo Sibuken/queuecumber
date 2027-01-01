@@ -88,6 +88,56 @@ fn ac01_ac02_ac06_shared_program_and_atomic_manifest() {
         assert!(std::sync::Arc::ptr_eq(&previous, &registry.plans[&key]));
     }
 }
+
+#[test]
+#[cfg(feature = "source-amqp")]
+fn es01_start_requires_a_fixed_handler_and_explicit_worker_permission() {
+    let mut plan = reference();
+    let first = &plan["rules"][0];
+    let id = first["schema_id"].as_str().unwrap().to_owned();
+    plan["rules"] = json!([{
+        "when":first["when"], "start":"import", "event_id":first["signal_id"],
+        "schema_id":id, "input":first["payload"]
+    }]);
+    let manifest = json!({"subscriptions":[plan], "handlers":{"import":{
+        "kind":"workflow", "definition":{"input":id}, "input":plan["schemas"][&id]
+    }}});
+    let mut registry = Registry::default();
+    registry.install(&manifest).unwrap();
+    let program = registry.plans.values().next().unwrap();
+    let mut binding = json!({
+        "namespace":"cloud", "tenant":"org", "id":"a", "name":"resources",
+        "targets":["import"], "inline":true,
+        "endpoint":{"host":"broker","port":5671,"virtual_host":"/","tls_profile":"default"}
+    });
+    let allows = |value| {
+        serde_json::from_value::<policy::Binding>(value)
+            .unwrap()
+            .allows(program)
+    };
+    assert!(!allows(binding.clone()));
+    binding["start_targets"] = json!(["other"]);
+    assert!(!allows(binding.clone()));
+    binding["start_targets"] = json!(["import"]);
+    assert!(allows(binding));
+
+    for (field, bad) in [
+        ("kind", json!("activity")),
+        ("definition", json!({"input":"unexpected"})),
+        ("definition", json!({"input":id,"key_version":"custom"})),
+        ("input", json!({"type":"boolean"})),
+    ] {
+        let mut next = manifest.clone();
+        next["handlers"]["import"][field] = bad;
+        assert_eq!(registry.install(&next).unwrap_err().code, "UnknownWorkflow");
+    }
+    let mut ambiguous = plan.clone();
+    ambiguous["rules"][0]["signal_id"] = plan["rules"][0]["event_id"].clone();
+    assert!(Program::compile(&ambiguous).is_err());
+    plan["rules"][0]["schema_id"] = json!("unknown");
+    assert_eq!(Program::compile(&plan).err().unwrap().code, "UnknownInput");
+}
+
 #[test]
 #[cfg(not(feature = "source-amqp"))]
 fn ac06_disabled_driver() {

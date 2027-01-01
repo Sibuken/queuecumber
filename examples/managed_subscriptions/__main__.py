@@ -1,15 +1,73 @@
 # SPDX-FileCopyrightText: Queuecumber contributors
 
-"""Deliver two provider events through one managed definition."""
+"""Start imports and signal attachments through one managed definition."""
 
 import asyncio
 import json
 
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from examples.managed_subscriptions import app, attach, events
 from examples.managed_subscriptions.lab import Lab, local_lab
 from queuecumber import Client
+
+
+async def discover(lab: Lab, engine: AsyncEngine) -> None:
+    """Compare event identity with business identity in the disposable lab."""
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "create table public.provider_disks (region text, disk text, "
+                "project text not null, primary key(region,disk))",
+            ),
+        )
+        await conn.execute(
+            text(
+                "create table public.inventory "
+                "(like public.provider_disks including all)",
+            ),
+        )
+        await conn.execute(
+            text(
+                "insert into public.provider_disks values ('east','d-8','team-a')",
+            ),
+        )
+
+    keys = ("first", "first", "second")
+    expected = len(set(keys))
+    for key in keys:
+        await asyncio.to_thread(
+            lab.publish,
+            "east",
+            {
+                "type": "disk.discovered",
+                "disk": "d-8",
+                "project": "team-a",
+                "event_id": key,
+            },
+        )
+
+    # Observe the lab journal without keeping a transaction open between polls.
+    async with asyncio.timeout(30):
+        while True:
+            async with engine.connect() as conn:
+                counts = await conn.execute(
+                    text(
+                        "select count(*), count(*) filter (where status='SUCCEEDED') "
+                        "from queuecumber.runs where workflow='disks.import'",
+                    ),
+                )
+                if counts.one() == (expected, expected):
+                    rows = await conn.scalar(
+                        text("select count(*) from public.inventory"),
+                    )
+                    if rows != 1:
+                        message = "Expected one inventory entry"
+                        raise RuntimeError(message)
+                    break
+            await asyncio.sleep(0.1)
+    print("east d-8 imported once from two distinct events")
 
 
 async def run(lab: Lab) -> None:
@@ -18,10 +76,20 @@ async def run(lab: Lab) -> None:
     client = Client(app, "cloud", "storage", engine, authorize=lab.authorize)
     try:
         for region in lab.ports:
+            connection = lab.connection(region)
+            placement = await client.subscriptions.validate(
+                region,
+                subscription=events,
+                connection=connection,
+            )
+            if not placement.published:
+                message = "Publish the subscription with the active build first"
+                raise RuntimeError(message)
+            # A starting worker may not have advertised free slots yet.
             change = await client.subscriptions.upsert(
                 region,
                 subscription=events,
-                connection=lab.connection(region),
+                connection=connection,
                 generation=1,
             )
             await client.subscriptions.wait_running(
@@ -30,6 +98,8 @@ async def run(lab: Lab) -> None:
                 timeout=30,
             )
             print(f"{region} reader ready")
+
+        await discover(lab, engine)
 
         for region in lab.ports:
             disk = "d-7"

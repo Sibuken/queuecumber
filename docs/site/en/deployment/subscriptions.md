@@ -2,6 +2,8 @@
 
 Use a native build with the default `source-amqp` feature and PostgreSQL migration V16 or later. Apply [V17](../backend/migrations.md) for lower lease write volume. A [published definition](../reference/subscriptions.md) describes the queue and rules. Workers also require an explicit policy covering the instance, its secret and allowed workflow targets. Plan for one AMQP connection per running instance.
 
+Event starts, including the disk example below, require [V18](../backend/migrations.md). Use a new definition version when adding an action.
+
 ## Prepare a deployment
 
 1. Back up the journal and retain access to all identities needed to restore encrypted credentials. Provision a durable RabbitMQ queue, a dead-letter exchange and a destination queue. Give the worker permission to check and consume the existing queue. The worker never declares new topology.
@@ -17,6 +19,10 @@ queuecumber catalog export > catalog.json
 3. Grant the trusted service membership in `qc_subscription_admin` and the worker membership in `qc_worker`. These roles span tenants. Keep them out of tenant applications. Set both `QUEUECUMBER_DSN` and the direct listener DSN to worker connections before starting a worker. Deploy exported manifests and policies as trusted, read-only files.
 4. Configure the SDK's `authorize(namespace, tenant, action, target)` callback. Subscription management requires a positive result. Check the tenant, caller and requested action. The service authorizes `subscriptions.upsert`, `get`, `list`, `remove`, `pause`, `resume`, `restart`, `sync` and `remove_missing` with the same prefix. Definition checks use `subscriptions.definition` and `name@version`. Signal checks use `subscriptions.signal` and the workflow name. For `subscriptions.connection`, compare the target with `connection.authorization_target(source_id)` computed from trusted configuration. This checks the ID, endpoint, credential mode, reference and version together. Inline credentials expose only their mode and version. List and set operations require the appropriate scope-wide permission.
 
+Authorize `subscriptions.validate` for the source ID together with the definition, connection and action grants. A filtered list checks `subscriptions.definition`, `subscriptions.list` and per-item `subscriptions.get` only. A read-only operator can inspect a definition without permission to start its handlers.
+
+For each fixed start handler, authorize `subscriptions.start` with its workflow name. Grant `disks.import` separately from `disks.attach`. On the worker, `targets` permits signals and `start_targets` permits starts. Omit an unused list. The selected binding must allow every start target in the definition. A signal-only replica cannot claim it.
+
 ## Pin the endpoint and secret
 
 This policy permits only the east instance. The trusted secret file contains a JSON object with string fields `username` and `password`. Use a separate service account per broker. Grant access only to authorized worker replicas. The worker reads the file again on reconnect.
@@ -30,6 +36,7 @@ This policy permits only the east instance. The trusted secret file contains a J
     "id": "east",
     "queue": "default",
     "targets": ["disks.attach"],
+    "start_targets": ["disks.import"],
     "endpoint": {
       "host": "east.example.org",
       "port": 5671,
@@ -174,6 +181,20 @@ The default unmatched policy acknowledges the delivery without SQL. The default 
 
 The reader sends an individual ACK on the original channel after journal commit. If the process dies in between, RabbitMQ may redeliver. Direct signals deduplicate per run. Workflow-addressed receipts prefer the original recipient, even after closure. By default they become eligible for removal after closure and 90 days from acceptance. Cover the entire replay and dead-letter window. When changing address, guard, key, schema or payload semantics, use a separate stream or drain the backlog and finish the replay window first.
 
+### Monitor event starts
+
+| Counter | Meaning |
+| --- | --- |
+| `queuecumber_subscription_started_total` | Reader saw a newly committed run |
+| `queuecumber_subscription_start_duplicate_total` | Prior run confirmed for the same key and input |
+| `queuecumber_subscription_start_conflict_total` | A different request reused a key |
+| `queuecumber_subscription_resource_conflict_total` | A resource lock rejected the start or the quota configuration conflicted |
+| `queuecumber_subscription_invalid_scheduling_key_total` | The scheduling key was empty or over 1024 UTF-8 bytes |
+| `queuecumber_subscription_start_denied_total` | Journal denied the target |
+| `queuecumber_subscription_start_write_error_total` | Write failed or commit result was uncertain. Reader retries without ACK |
+
+These per-process counters contain no message IDs or input. Verify totals against the journal after a crash. A lost commit response may only appear as a duplicate on retry. Monitor the command backlog separately when executors are offline.
+
 ## Monitor, drain and roll back
 
 Check `/readyz` and `/metrics`. Compare `queuecumber_subscription_received_total` with accepted, ignored, rejected and failed outcomes. Unknown ACK outcomes can cause repeats. The commit and ACK histograms measure microseconds from receipt to the local commit response and to the socket write respectively. Inspect instance status for owner, epoch, applied revision, connection time and safe error category.
@@ -184,9 +205,15 @@ The scheduler scan detects released assignments even after a lost `NOTIFY`. Whil
 
 Use the gauges `queuecumber_subscription_opening`, `queuecumber_subscription_projecting`, `queuecumber_subscription_inflight` and `queuecumber_subscription_inflight_bytes` to see opens, concurrent projections, active handlers and their body bytes. The last two return to zero when handlers finish or are cancelled. They exclude driver buffers and the socket. A worker runs at most two projections in parallel, or one when configured with less than two cores. The planner reserves up to 64 MiB from the memory budget before expanding automatic executor pools. With unknown memory it caps assignments at eight. Check the effective capacity and limiting reason in the worker plan.
 
-The initial profile limits each worker to 32 readers, eight parallel opens and one unacknowledged delivery per channel. The configured prefetch is an upper bound. Each body is limited to 1 MiB, headers to 32 KiB. Socket buffers, TLS and interpreter memory are additional. Reserve spare capacity for failure. With five replicas capped at 20, losing a replica leaves room for 80 readers.
+### Size a busy queue
 
-Each reader worker opens at most five additional PostgreSQL connections on demand. One handles ownership and status. Four handle signal delivery. At each successful lease check the worker releases delivery connections idle for at least 15 seconds, keeping the most recently returned one warm. Budget these separately from `QUEUECUMBER_DB_POOL_SIZE` and the listener. For example, ten reader workers can use up to 50 additional connections. Inspect `queuecumber_postgres_pool_capacity`, `queuecumber_postgres_pool_active` and `queuecumber_postgres_pool_wait_seconds` with the `subscription_control` and `subscription_dispatch` pool labels. Rising dispatch wait times alongside a growing broker backlog can indicate contention. Check database locks and available connection slots before adding readers.
+A worker supports up to 32 readers and eight simultaneous opens. By default each channel has one unsettled delivery. For independent events, set `concurrency=4` on `app.subscription(...)` in a new definition version. Values from 1 to 8 are supported, up to the source's `prefetch`. The reader uses that many broker credits. Each body is limited to 1 MiB and headers to 32 KiB. Budget separately for sockets, TLS and interpreter memory.
+
+With multiple credits, a waiting signal can overlap a start on the same queue. Acknowledgements are individual and can arrive out of order. When one message triggers `hold`, work already admitted can still commit. Use one credit when delivery order matters. A full window of missing recipients still blocks the next message until a slot opens. The four journal dispatch connections per worker are shared across readers.
+
+The widest definition in the installed catalog determines the memory reservation for each reader. With a full 64 MiB budget, widths 1, 4 and 8 allow up to 32, 8 and 4 readers per worker. The configured reader cap may lower these values. Preview with `queuecumber worker plan --json` using the intended policy and catalog. The preview loads the local definition file or exports the Python app, without opening AMQP channels or resolving credentials. Compare `subscriptions.capacity` to `queuecumber_subscription_capacity` at runtime. Allow spare capacity for failover.
+
+Each reader worker opens at most five additional PostgreSQL connections on demand. One handles ownership and status. Four handle starts and signal delivery. At each successful lease check the worker releases delivery connections idle for at least 15 seconds, keeping the most recently returned one warm. Budget these separately from `QUEUECUMBER_DB_POOL_SIZE` and the listener. For example, ten reader workers can use up to 50 additional connections. Inspect `queuecumber_postgres_pool_capacity`, `queuecumber_postgres_pool_active` and `queuecumber_postgres_pool_wait_seconds` with the `subscription_control` and `subscription_dispatch` pool labels. Rising dispatch wait times alongside a growing broker backlog can indicate contention. Check database locks and available connection slots before adding readers.
 
 Workers verify ownership every five seconds. With journal V17, PostgreSQL extends a valid lease to 30 seconds only when at most 16 seconds remain. Stable assignments normally receive one write every 15 seconds. The worker's renewed counter includes confirmations that require no update. The journal rejects stale writes after revocation. TCP connections can briefly overlap during a partition. SIGTERM stops admission first. The default reader drain budget is 30 seconds within the 50-second process termination budget. Allow time for database and broker cleanup. Do not rely on a DRAINED status when the database is unavailable.
 

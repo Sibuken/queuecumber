@@ -180,6 +180,7 @@ verify-ms2: verify-ms1
 	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_registry.py tests/subscriptions/test_providers.py tests/subscriptions/test_brokers.py -k 'not ac16 and not ac18 and not ac19 and not ac21'
 
 verify-ms3: verify-ms2
+	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_event_starts.py tests/subscriptions/test_delivery_policy.py
 	$(MS_PYTHON) -m pytest -q tests/subscriptions/test_brokers.py -k 'ac16 or ac18 or ac19 or ac21'
 
 ms-images:

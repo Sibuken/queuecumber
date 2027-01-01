@@ -62,7 +62,10 @@ pub(super) struct Binding {
     secret_id: Option<String>,
     #[serde(default)]
     inline: bool,
+    #[serde(default)]
     targets: Vec<String>,
+    #[serde(default)]
+    start_targets: Vec<String>,
     #[serde(default)]
     pub versions: Versions,
     pub provider: Option<String>,
@@ -85,8 +88,12 @@ impl Binding {
             && !self.namespace.is_empty()
             && !self.tenant.is_empty()
             && !self.queue().is_empty()
-            && !self.targets.is_empty()
-            && self.targets.iter().all(|target| !target.is_empty())
+            && !(self.targets.is_empty() && self.start_targets.is_empty())
+            && self
+                .targets
+                .iter()
+                .chain(&self.start_targets)
+                .all(|target| !target.is_empty())
             && (self.inline || self.secret_id.is_some())
             && self.secret_id.as_deref() != Some("")
             && !ep.host.is_empty()
@@ -109,6 +116,13 @@ impl Binding {
                 _ => false,
             }
             && self.wait_ms <= 30_000
+    }
+
+    pub fn allows(&self, program: &super::Program) -> bool {
+        program.rules.iter().all(|rule| match &rule.action {
+            super::Action::Signal { .. } => !self.targets.is_empty(),
+            super::Action::Start { workflow } => self.start_targets.contains(workflow),
+        })
     }
 
     fn matches(&self, row: &Value, queue: &str) -> bool {
@@ -191,6 +205,7 @@ impl Policy {
                     "id": b.id,
                     "queue": b.queue(),
                     "targets": b.targets,
+                    "start_targets": b.start_targets,
                     "endpoint": b.endpoint,
                     "secret_id": b.secret_id,
                     "provider": b.provider,

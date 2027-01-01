@@ -86,3 +86,15 @@ def test_command_snapshot_preserves_json_and_isolation() -> None:
         codec.snapshot({"quantity": float("nan")})
     with pytest.raises(UnicodeEncodeError):
         codec.snapshot(Item(2, "\ud800"))
+
+
+def test_journal_numbers_restore_declared_types_only() -> None:
+    data = [[10**16, 10**17, 10**18]]
+    restored = codec.decode_recorded(list[list[float]], data)
+    assert all(type(item) is float for item in restored[0])
+    assert restored[0] == [1e16, 1e17, 1e18]
+    with pytest.raises(TypeError):
+        codec.typed(list[list[float]], data, decode=True)
+    for invalid in (True, "1", None):
+        with pytest.raises(TypeError):
+            codec.decode_recorded(float, invalid)

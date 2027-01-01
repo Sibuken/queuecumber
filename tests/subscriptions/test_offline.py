@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from queuecumber import App, WorkflowContext, encode, typed
+from queuecumber import App, WorkflowContext, encode, schema_id, typed
 from queuecumber.expressions import msg
 from queuecumber.subscriptions import PlanError, RabbitMQ
 
@@ -334,3 +334,84 @@ def test_ac03_ac28_reuse_and_explain_projection() -> None:
     failure = events.explain(body={"envelope": "{"}, source_id="east")
     assert failure["operator"] == "parse_json"
     assert failure["code"] == "InvalidJson"
+
+
+def test_es01_start_projection_and_first_match() -> None:
+    app = App("cloud")
+
+    @app.workflow(name="imports.v1", signals=(str,))
+    async def consume(_ctx: WorkflowContext, item: int) -> int:
+        return item
+
+    events = app.subscription("resources", "2", RabbitMQ("ready"))
+    events.when(msg.body["kind"] == "signal").signal(
+        str,
+        workflow_id="missing",
+        signal_id=msg.body["id"],
+        payload="hello",
+    )
+    events.when(predicate=True).start(
+        consume,
+        event_id=msg.body["id"],
+        input=msg.body["value"],
+    )
+    body = {"kind": "new", "id": "private-event", "value": 4278}
+    assert events.test(body=body, source_id="east") == {
+        "outcome": "start",
+        "workflow": "imports.v1",
+        "event_id": "private-event",
+        "schema_id": schema_id(int),
+        "input": 4278,
+    }
+    explanation = events.explain(body=body, source_id="east")
+    assert explanation["outcome"] == "start"
+    assert explanation["rule"] == 1
+    assert "private-event" not in str(explanation)
+    assert "4278" not in str(explanation)
+    assert (
+        events.test(body=body | {"kind": "signal"}, source_id="east")["outcome"]
+        == "signal"
+    )
+    for patch in ({"value": True}, {"value": "4278"}, {"id": ""}, {"id": 1}):
+        assert events.test(body=body | patch, source_id="east")["outcome"] == "invalid"
+    other = App("other").subscription("test", "v1", RabbitMQ("q"))
+    with pytest.raises(PlanError, match="workflow"):
+        other.when(predicate=True).start(consume, event_id="x", input=1)
+
+
+def test_es01_journal_projection_contract() -> None:
+    from datetime import timedelta
+
+    app = App("cloud")
+
+    @app.workflow(name="consume")
+    async def consume(_ctx: WorkflowContext, item: list[str]) -> int:
+        return len(item)
+
+    events = app.subscription(
+        "resources",
+        "2",
+        RabbitMQ("q"),
+        concurrency=4,
+        on_conflict="reject",
+    )
+    with pytest.raises(PlanError):
+        events.when(predicate=True).start(
+            consume,
+            event_id="e",
+            input=[],
+            deduplication_ttl=timedelta(microseconds=1),
+        )
+    events.when(predicate=True).start(
+        consume,
+        event_id="e",
+        input=msg.body,
+        deduplication_ttl=timedelta(days=1),
+    )
+    assert events.export()["rules"][0]["ttl_ms"] == 86400000
+    assert events.test(body=["hello"], source_id="east")["outcome"] == "start"
+    assert (
+        events.test(body=["hello\x00world"], source_id="east")["outcome"] == "invalid"
+    )
+    with pytest.raises(PlanError):
+        app.subscription("excess", "1", RabbitMQ("q", prefetch=1), concurrency=2)

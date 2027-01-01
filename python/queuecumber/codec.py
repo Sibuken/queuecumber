@@ -8,6 +8,7 @@ import json
 from dataclasses import asdict, fields, is_dataclass
 from functools import lru_cache
 from typing import (
+    Literal,
     cast,
     get_args,
     get_origin,
@@ -57,7 +58,13 @@ def _layout(schema: type) -> tuple[dict[str, type], tuple[tuple[str, type], ...]
     return hints, tuple((f.name, hints[f.name]) for f in fields(schema))
 
 
-def _typed_list(schema: type, value: object, *, decode: bool, check_only: bool) -> list:
+def _typed_list(
+    schema: type,
+    value: object,
+    *,
+    decode: bool | Literal["journal"],
+    check_only: bool,
+) -> list:
     if not isinstance(value, list):
         raise TypeError(schema)
     item = get_args(schema)[0]
@@ -68,11 +75,28 @@ def _typed_list(schema: type, value: object, *, decode: bool, check_only: bool) 
     return [_typed(item, v, decode=decode, check_only=False) for v in value]
 
 
-def _typed(schema: type, value: object, *, decode: bool, check_only: bool) -> object:
+def _scalar(schema: type, value: object, *, recorded: bool) -> object:
+    # JSONB can write an integral float in decimal form with no decimal point.
+    # This conversion is exclusive to reads of already validated records.
+    if recorded and schema is float and type(value) is int:
+        try:
+            return float(value)
+        except OverflowError as exc:
+            raise TypeError(schema) from exc
+    if type(value) is not schema:
+        raise TypeError(schema)
+    return value
+
+
+def _typed(
+    schema: type,
+    value: object,
+    *,
+    decode: bool | Literal["journal"],
+    check_only: bool,
+) -> object:
     if schema is str or schema is int or schema is bool or schema is float:
-        if type(value) is not schema:
-            raise TypeError(schema)
-        return value
+        return _scalar(schema, value, recorded=decode == "journal")
     if get_origin(schema) is list:
         return _typed_list(schema, value, decode=decode, check_only=check_only)
     if is_dataclass(schema):
@@ -80,7 +104,7 @@ def _typed(schema: type, value: object, *, decode: bool, check_only: bool) -> ob
         if decode and isinstance(value, dict):
             value = schema(
                 **{
-                    k: _typed(hints[k], v, decode=True, check_only=False)
+                    k: _typed(hints[k], v, decode=decode, check_only=False)
                     for k, v in value.items()
                 },
             )
@@ -97,6 +121,11 @@ def _typed(schema: type, value: object, *, decode: bool, check_only: bool) -> ob
 def typed[T](schema: type[T], value: object, decode: bool = False) -> T:  # noqa: FBT001, FBT002
     """Validate a typed value and optionally reconstruct nested dataclasses."""
     return cast("T", _typed(schema, value, decode=decode, check_only=False))
+
+
+def decode_recorded[T](schema: type[T], value: object) -> T:
+    """Restore a journal value using its registered type, including nested fields."""
+    return cast("T", _typed(schema, value, decode="journal", check_only=False))
 
 
 def schema_id(t: type) -> str:

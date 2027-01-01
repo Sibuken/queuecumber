@@ -226,13 +226,13 @@ async fn connect(p: OpenParams<'_>, secret: Secret) -> R<Arc<dyn Reader>> {
     if !matches!(method(&mut stream).await?, Class::Queue(Q::DeclareOk(_))) {
         return Err(BAD);
     }
-    // One in-flight delivery per reader prevents a hot source starving the others.
+    // The supervisor budgets credits across all readers before assignment.
     let count = options["prefetch"]
         .as_u64()
         .unwrap_or(1)
         .min(p.credits.messages as u64)
-        .min(1) as u16;
-    if count == 0 || p.credits.bytes < super::json::MAX_BODY {
+        .min(u16::MAX as u64) as u16;
+    if count == 0 || p.credits.bytes < usize::from(count) * super::json::MAX_BODY {
         return Err(Permanent("capacity"));
     }
     write(
@@ -256,6 +256,7 @@ async fn connect(p: OpenParams<'_>, secret: Secret) -> R<Arc<dyn Reader>> {
         max,
         beat,
         q,
+        usize::from(count),
     )))
 }
 fn consume_stream(
@@ -264,10 +265,11 @@ fn consume_stream(
     max: u32,
     beat: Duration,
     q: ShortString,
+    credits: usize,
 ) -> Consumer {
     let (mut r, w) = tokio::io::split(stream);
     let writer = Arc::new(Mutex::new(w));
-    let (tx, rx) = mpsc::channel(1);
+    let (tx, rx) = mpsc::channel(credits);
     let (confirm, closed) = oneshot::channel();
     let alive = Arc::new(AtomicBool::new(true));
     let active = alive.clone();
@@ -548,6 +550,7 @@ mod tests {
                 MAX_FRAME,
                 Duration::from_secs(30),
                 "q".into(),
+                1,
             ),
             server,
         )

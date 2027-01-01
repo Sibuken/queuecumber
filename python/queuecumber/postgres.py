@@ -10,6 +10,7 @@ from typing import Any
 
 import psycopg
 from sqlalchemy import URL, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from queuecumber.backend import RunKey  # noqa: TC001 - Public runtime annotations.
@@ -262,15 +263,23 @@ class Postgres:
     async def subscription_command(self, op: str, request: dict) -> dict:
         """Commit a scoped registry operation before returning its receipt."""
         statement = text(
-            "select queuecumber.subscription_control(:op,cast(:request as jsonb))",
+            "select queuecumber.subscription_validate(cast(:request as jsonb))"
+            if op == "validate"
+            else "select queuecumber.subscription_control(:op,cast(:request as jsonb))",
         )
-        async with self.engine.begin() as conn:
-            return (
-                await conn.execute(
-                    statement,
-                    {"op": op, "request": encode(request).decode()},
-                )
-            ).scalar_one()
+        try:
+            async with self.engine.begin() as conn:
+                return (
+                    await conn.execute(
+                        statement,
+                        {"op": op, "request": encode(request).decode()},
+                    )
+                ).scalar_one()
+        except DBAPIError as exc:
+            if op == "validate" and getattr(exc.orig, "sqlstate", None) == "42883":
+                message = "Subscription validation requires journal V18"
+                raise NotImplementedError(message) from None
+            raise
 
     async def aclose(self) -> None:
         """Close the shared LISTEN connection if one was opened."""

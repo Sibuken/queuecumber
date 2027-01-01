@@ -14,11 +14,14 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from queuecumber import Client
+from tests.subscriptions.lab import SCOPE, add, register, send
+from tests.subscriptions.lab import worker as reader_command
 from tests.support.postgres import call, claim, connect, finish, session
 from tests.support.queries import events, one, status
 
 from .capabilities import Capabilities
 from .catalog import app, echo
+from .catalog import events as subscription
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -32,6 +35,7 @@ class Postgres:
         "PostgreSQL 15",
         "LISTEN/NOTIFY",
         shared_sql_session=True,
+        subscription_starts=True,
         limits=(
             "Notifications are transient. Recovery reads durable commands.",
             "AsyncSession must use the same database as the journal.",
@@ -215,3 +219,21 @@ class Postgres:
                     self.log.read_text().splitlines().count("notified") > before
                 ),
             )
+
+    def acquire_reader(self, source: str) -> dict:
+        """Use the native management and ownership functions on the test database."""
+        plan = subscription.export()
+        assert "error" not in add(self.db, plan, source)
+        scope = SCOPE | {"id": source, "targets": ["echo"], "start_targets": ["echo"]}
+        sid = register(self.db, plan, scopes=[scope])
+        lease = reader_command(self.db, "claim", sid)[0]["token"]
+        assert reader_command(self.db, "status", sid, token=lease, state="RUNNING")
+        return lease
+
+    def release_reader(self, lease: dict) -> None:
+        """Relinquish the current assignment."""
+        assert reader_command(self.db, "release", lease["session"], token=lease)
+
+    def deliver(self, lease: dict, event: dict) -> dict | int | str:
+        """Use the same fenced entry point as the AMQP consumer."""
+        return send(self.db, lease, event)

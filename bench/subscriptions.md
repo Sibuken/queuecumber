@@ -13,6 +13,10 @@ For a short comparison run `make bench-subscriptions MS_MATRIX=reports/ms4/quick
 
 The smoke pass checks provisioning and delivery. The full command repeats all subscription acceptance tests, verifies an offline wheel, runs the example on two brokers, and measures 13 scenarios three times. Each measurement has a 60-second warmup and a 300-second window. Allow at least 3 hours 54 minutes for the timed windows, plus build, provisioning, recovery and teardown. For a new attempt use a fresh `MS_MATRIX` directory. Interrupted runs resume at the next missing row using matching image IDs. Preserve the baseline commit and image digests together with the results.
 
+## Independent starts on one busy queue
+
+Run `.venv/bin/python -m bench.subscription_starts` after the sync and build steps above. It provisions the same disposable lab as the delivery tests. It uses one queue and a subscriptions-only worker, sequentially testing widths 1 and 4. Each JSON line includes the raw follower latencies, nearest-rank percentiles, burst admission rate and journal WAL per start. The command checks for unexpected dead letters, missing runs and missing request keys. See [the measurement method and results](../docs/site/en/guides/subscription-load.md).
+
 ## What to compare
 
 - B0 uses commit `039e69d6789c507a201ac4bb977d0650fa2693ba`. B1 uses the candidate without subscription definitions. B2 adds one definition with an empty registry.

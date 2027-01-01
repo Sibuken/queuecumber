@@ -17,7 +17,7 @@ Open [basic.py](hello/basic.py) and change the order number. This calls the Pyth
 |---|---|---|
 | Recover from a temporary lookup failure | [Retry a read](hello/retry.py) | The second attempt returns the order ID |
 | Route a carrier webhook by shipment ID | [Typed signal and retry](hello/webhook.py) | A new client gets the original receipt after completion |
-| Attach disks in two regions | [Managed RabbitMQ subscriptions](managed_subscriptions/README.md) | Two formats with the same event ID reach different workflows |
+| Import and attach disks in two regions | [Managed RabbitMQ subscriptions](managed_subscriptions/README.md) | Three deliveries create two runs and one inventory entry. Two attachments receive distinct signals |
 | Connect OpenStack installations at runtime | [Nova notifications through RabbitMQ](oslo/README.md) | Two VMs share a UUID. West finishes another creation while east rotates credentials. |
 | Resize a volume twice | [Signals by workflow ID](volume_events/__main__.py) | The second run rejects stale events and confirms 200 GiB |
 | Wait for a manager | [Send a signal](hello/approval.py) | The order is approved, or expires after a minute |

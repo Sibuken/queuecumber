@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 
+from queuecumber import schema_id
 from tests.backends.profiles import selected
 
 if TYPE_CHECKING:
@@ -118,3 +119,41 @@ async def test_ac801_sql_session(backend: Profile) -> None:
     else:
         with pytest.raises(NotImplementedError):
             await backend.transactional_start(commit=True)
+
+
+def test_ac801_event_delivery(backend: Profile) -> None:
+    if not backend.capabilities.subscription_starts:
+        pytest.skip("This profile does not support subscription starts")
+    event = {
+        "outcome": "start",
+        "workflow": "echo",
+        "input": "item",
+        "event_id": str(uuid4()),
+        "schema_id": schema_id(str),
+    }
+    source = str(uuid4())
+    owner = backend.acquire_reader(source)
+    receipt = backend.deliver(owner, event)
+    assert isinstance(receipt, dict)
+    assert receipt["outcome"] == "started"
+    run = receipt["run_id"]
+    assert backend.ready(run) == 1
+    assert backend.deliver(owner, event | {"input": "changed"}) == "conflict"
+    assert backend.deliver(owner, event | {"workflow": "review"}) == "denied"
+    signal = {
+        "outcome": "signal",
+        "signal_id": str(uuid4()),
+        "run_id": run,
+        "schema_id": schema_id(str),
+        "payload": "ready",
+    }
+    seq = backend.deliver(owner, signal)
+    assert isinstance(seq, int)
+    assert backend.deliver(owner, signal) == seq
+    backend.release_reader(owner)
+    assert backend.deliver(owner, event | {"event_id": "stale"}) == "fenced"
+    assert backend.finish(backend.claim(), success="item") == "COMMITTED"
+    next_owner = backend.acquire_reader(source)
+    assert backend.deliver(next_owner, event) == {"outcome": "duplicate", "run_id": run}
+    assert backend.ready(run) == 0
+    backend.release_reader(next_owner)

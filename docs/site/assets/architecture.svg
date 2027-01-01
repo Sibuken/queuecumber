@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1680" height="1060" viewBox="0 0 1680 1060" role="img" aria-labelledby="qc-arch-title qc-arch-desc">
   <title id="qc-arch-title">Queuecumber at a glance</title>
-  <desc id="qc-arch-desc">The Python client submits work to PostgreSQL. A Rust worker claims commands, runs Python handlers in child processes and records outcomes in the journal. An optional Rust reader consumes RabbitMQ events and routes typed signals to existing runs. It acknowledges accepted signals after PostgreSQL commits. Operators use a separate gateway. An optional outbox relay connects a separate application database. A watcher can start Compose workers on demand.</desc>
+  <desc id="qc-arch-desc">The Python client submits work to PostgreSQL. A Rust worker claims commands, runs Python handlers in child processes and records outcomes in the journal. An optional Rust reader consumes RabbitMQ events and starts workflows or signals existing runs. It acknowledges accepted events after PostgreSQL commits. Operators use a separate gateway. An optional outbox relay connects a separate application database. A watcher can start Compose workers on demand.</desc>
 
   <defs>
     <!-- Subtle dot-grid canvas background -->
@@ -248,11 +248,11 @@
   <text x="418" y="785" text-anchor="middle" class="mono" font-size="10.4" font-weight="600" fill="#1e2631">log_buffers · command_receipts</text>
   <text x="418" y="805" text-anchor="middle" class="sans card-sub-muted">bounded logs · retry receipts</text>
 
-  <!-- Subscription registry and signal deduplication -->
+  <!-- Subscription registry and event deduplication -->
   <rect x="298" y="835" width="240" height="62" rx="10" fill="#fff6ed" stroke="#d89567" stroke-width="1.2"/>
   <text x="418" y="851" text-anchor="middle" class="sans schema-tag">«tables»</text>
   <text x="418" y="870" text-anchor="middle" class="mono" font-size="10.4" font-weight="600" fill="#1e2631">subscriptions · subscription_owners</text>
-  <text x="418" y="887" text-anchor="middle" class="mono" font-size="10.4" font-weight="600" fill="#1e2631">signal_receipts</text>
+  <text x="418" y="887" text-anchor="middle" class="mono" font-size="10.4" font-weight="600" fill="#1e2631">signal_receipts · request_keys</text>
   <text x="418" y="915" text-anchor="middle" class="sans col-foot">Optional PgBouncer for queries</text>
   <text x="418" y="931" text-anchor="middle" class="sans col-foot">Direct DSN for LISTEN &amp; migrations</text>
 
@@ -308,7 +308,7 @@
   <!-- Native reader can also run without workflow executors -->
   <rect x="648" y="835" width="254" height="83" rx="10" fill="#ffdfc5" stroke="#d89567" stroke-width="1.2"/>
   <text x="775" y="859" text-anchor="middle" class="sans card-title">Managed subscriptions</text>
-  <text x="775" y="879" text-anchor="middle" class="sans card-sub">Filter events · signal existing runs</text>
+  <text x="775" y="879" text-anchor="middle" class="sans card-sub">Filter · start or signal workflows</text>
   <text x="775" y="901" text-anchor="middle" class="mono" font-size="10.5" fill="#7d3810">Optional: --subscriptions-only</text>
 
   <!-- Vertical Teal IPC Pill -->
@@ -476,7 +476,7 @@
     <path d="M802 920 V984 H78 V918"/>
   </g>
   <g class="sans" font-size="10.5" font-weight="600" fill="#8c3d0f" text-anchor="middle">
-    <text x="593" y="849">typed signal</text>
+    <text x="593" y="849">start / signal</text>
     <text x="593" y="878">COMMIT</text>
     <rect x="470" y="951" width="162" height="18" rx="6" fill="#fff1e2"/>
     <text x="551" y="964">AMQP delivery</text>

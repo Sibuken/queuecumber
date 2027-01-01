@@ -89,6 +89,7 @@ The `queuecumber-core` crate defines the storage contracts. The `queuecumber-pos
 | `Management` | Read a consistent page and return the next position for the gateway to sign. Commit each command together with its receipt. |
 | `Notifications` | Lease a delivery and record its outcome only for that attempt. |
 | `Demand` | Refresh the observer lease and check for work that needs a worker. |
+| `SubscriptionStore` (optional) | Advertise supported actions. Check the owner token and policy, record the action and confirm its receipt in one transaction. |
 | `LogSink` | Save bounded log snapshots outside the workflow commit path. |
 
 A new storage adapter must provide the same atomic operations and failure behavior. Test competing claims, lost replies, expired leases, reconnects and duplicate deliveries. An application transaction stays with its Python client. Use the [outbox](outbox.md) to cross database boundaries.

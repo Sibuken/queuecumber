@@ -193,6 +193,8 @@ pub(super) struct Plan {
     estimated_mib: u64,
     budget_mib: Option<u64>,
     notes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subscriptions: Option<supervisor::Limits>,
     #[serde(skip)]
     pub specs: Vec<ProcessSpec>,
 }
@@ -285,6 +287,7 @@ impl Plan {
             estimated_mib: estimate(&specs),
             budget_mib,
             notes: vec![],
+            subscriptions: None,
             specs,
         };
         if let Some(budget) = budget_mib
@@ -434,19 +437,19 @@ impl Plan {
         }
     }
 
-    pub fn source_limits(&self) -> supervisor::Limits {
-        supervisor::Limits::configured(
+    pub async fn plan_sources(&mut self, only: bool) -> Result<Option<supervisor::Setup>> {
+        let limits = supervisor::Limits::configured(
             self.budget_mib
                 .map(|m| m.saturating_sub(self.estimated_mib)),
             self.resources.cpu,
-        )
+        );
+        let setup = supervisor::setup(only, limits).await?;
+        self.subscriptions = setup.as_ref().map(|s| s.limits);
+        Ok(setup)
     }
 
     pub fn report(&self) -> Value {
         let mut data = json!(self);
-        if supervisor::enabled() {
-            data["subscriptions"] = json!(self.source_limits());
-        }
         data["assumptions"] = json!({"reserve_percent":RESERVE_PERCENT,"supervisor_mib":SUPERVISOR_MIB,"process_mib":PROCESS_MIB,"extra_slot_mib":EXTRA_SLOT_MIB});
         data["total_slots"] = json!(self.capacity.values().sum::<usize>());
         data
@@ -457,8 +460,8 @@ impl Plan {
             println!("{}", self.report());
             return;
         }
-        if supervisor::enabled() {
-            println!("Subscriptions: {}", json!(self.source_limits()));
+        if let Some(limits) = self.subscriptions {
+            println!("Subscriptions: {}", json!(limits));
         }
         let r = self.resources;
         println!("CPU: {} cores ({})", r.cpu, r.cpu_source);

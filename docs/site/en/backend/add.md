@@ -104,6 +104,12 @@ Reject a supplied SQLAlchemy session when the driver cannot join the caller's tr
 
 For the management API, use Redis connections for the configured clusters and snapshot cache. Manual starts require a trusted `Management::manual_module` that commits the application change, start and receipt together. Leave these starts disabled if the hook depends on psycopg. Publish the exact capabilities and limits of each deployment.
 
+### Support managed sources
+
+Implement `Journal::subscriptions` only if the journal can fence a delivery and persist its result atomically. Keep transport handles inside the driver. Implement `SubscriptionStore::capabilities` and advertise starts only when the schema and grants support them. Accept an `OwnershipToken` and an `EventAction` in `dispatch`. Use the trusted binding for namespace, tenant and source. Ensure that concurrent identical starts converge on a single run, including after owner turnover and run completion. An uncertain commit is a retryable error. A permanent rejection follows the declared delivery policy.
+
+For subscription management, implement the optional Python `subscription_command` interface. Keep `validate` read-only and use the same binding rules as assignment. Set `subscription_starts=True` in the test profile and implement `acquire_reader`, `release_reader` and `deliver` to run `test_ac801_event_delivery`.
+
 ## 5. Verify the replacement
 
 Run `make test-backends` for the PostgreSQL baseline. Implement the fault controls in `tests/backends/profile.py` and register a `Lab` in `tests/backends/profiles.py`. Use a standalone Compose file with a Redis service, a test container built with the Redis feature and no PostgreSQL environment variables. Declare `shared_sql_session=False`. Once registered, run `QC_BACKEND_LAB=redis make test-backends`. Inspect `capabilities.json` and `results.xml` in the printed directory.

@@ -7,86 +7,26 @@ from pathlib import Path
 from uuid import uuid4
 
 from tests.subscriptions.lab import (
+    add,
+    binding,
     brokers,
+    change,
     channel,
+    config,
     connect,
+    count,
     database,
+    event,
     manifest,
-    op,
+    prepare,
     process,
+    publish,
+    queue_count,
+    start,
+    status,
     wait_for,
     worker_env,
 )
-from tests.subscriptions.test_registry import add, start
-
-
-def binding(key, port, path, *, tls=False):
-    endpoint = {
-        "host": "localhost" if tls else "127.0.0.1",
-        "port": port,
-        "virtual_host": "/",
-        "tls_profile": "lab" if tls else "local",
-    }
-    return {
-        "namespace": "cloud",
-        "tenant": "test",
-        "name": "resources",
-        "id": key,
-        "targets": ["resources.wait.v1"],
-        "endpoint": endpoint,
-        "secret_id": "lab",
-        "versions": {
-            "one": str(path / "secret.json"),
-            "two": str(path / "second.json"),
-        },
-        "allow_plain": not tls,
-        "tls_roots": str(path / "tls/ca.pem"),
-    }
-
-
-def config(entry, version="one"):
-    return {
-        "endpoint": entry["endpoint"],
-        "credential": {"kind": "ref", "id": "lab", "version": version},
-        "metadata": {},
-    }
-
-
-def status(db, key):
-    return op(db, "get", namespace="cloud", tenant="test", id=key)
-
-
-def change(db, key, action, **kw):
-    return op(
-        db,
-        action,
-        **(
-            {
-                "namespace": "cloud",
-                "tenant": "test",
-                "id": key,
-                "request_id": str(uuid4()),
-            }
-            | kw
-        ),
-    )
-
-
-def event(key, **values):
-    return {
-        "id": key,
-        "kind": "resource.ready",
-        "data": {"key": "r-7", "state": "READY"},
-        **values,
-    }
-
-
-def publish(ch, item):
-    ch.basic_publish(
-        "",
-        "resource.events",
-        json.dumps(item).encode() if not isinstance(item, bytes) else item,
-    )
 
 
 def test_ac16_dual(tmp_path: Path) -> None:
@@ -201,26 +141,6 @@ def test_ac16_dual(tmp_path: Path) -> None:
                 ch.connection.close()
         assert worker.returncode == 0
         assert env["QC_LAB_PASSWORD"] not in (tmp_path / "worker.log").read_text()
-
-
-def count(db, table="signals"):
-    from psycopg import sql
-
-    return db.execute(
-        sql.SQL("select count(*) from {}").format(sql.Identifier(table)),
-    ).fetchone()[0]
-
-
-def queue_count(ch, queue="resource.events"):
-    return ch.queue_declare(queue, passive=True).method.message_count
-
-
-def prepare(env, nodes, path):
-    entries = [binding(node, ports[0], path) for node, ports in nodes.items()]
-    auth = json.dumps({"username": "lab", "password": env["QC_LAB_PASSWORD"]})
-    (path / "secret.json").write_text(auth)
-    (path / "second.json").write_text(auth)
-    return entries
 
 
 def test_ac18_ac20_delivery(tmp_path: Path) -> None:

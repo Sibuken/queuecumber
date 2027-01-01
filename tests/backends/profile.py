@@ -62,3 +62,12 @@ class Profile(Protocol):
 
     async def transactional_start(self, *, commit: bool) -> bool:
         """Check visibility after commit or rollback, or reject unsupported sessions."""
+
+    def acquire_reader(self, source: str) -> dict:
+        """Return an opaque lease on the profile's echo subscription."""
+
+    def release_reader(self, lease: dict) -> None:
+        """Fence the reader before another can take ownership."""
+
+    def deliver(self, lease: dict, event: dict) -> dict | int | str:
+        """Commit a projected action and report its durable outcome."""

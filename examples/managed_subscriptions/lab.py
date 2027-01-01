@@ -56,16 +56,21 @@ class Lab:
         """Allow only the lab's own workflow, bindings and credential pairs."""
         if (namespace, tenant) != ("cloud", "storage"):
             return False
-        if action in ("start", "subscriptions.signal"):
-            return target == "disks.attach"
-        if action == "subscriptions.definition":
-            return target == "disks@1"
+        grants = {
+            "start": "disks.attach",
+            "subscriptions.signal": "disks.attach",
+            "subscriptions.start": "disks.import",
+            "subscriptions.definition": "disks@2",
+        }
+        if action in grants:
+            return target == grants[action]
         if action == "subscriptions.connection":
             return any(
                 target == self.connection(region).authorization_target(region)
                 for region in self.ports
             )
         if action in (
+            "subscriptions.validate",
             "subscriptions.upsert",
             "subscriptions.get",
             "subscriptions.remove",
@@ -175,6 +180,7 @@ class Lab:
                     "name": "disks",
                     "id": region,
                     "targets": ["disks.attach"],
+                    "start_targets": ["disks.import"],
                     "endpoint": self.endpoint(region),
                     "allow_plain": True,
                     "secret_id": region,
@@ -244,10 +250,11 @@ def local_lab() -> Generator[Lab]:
                 **worker_environment(),
                 "QUEUECUMBER_APP": "examples.managed_subscriptions:app",
                 "QUEUECUMBER_DSN": lab.dsn,
+                "DEMO_INVENTORY_DSN": lab.dsn,
                 "QUEUECUMBER_LISTEN_DSN": lab.dsn,
                 "QUEUECUMBER_SUBSCRIPTION_POLICY": str(policy),
                 "QUEUECUMBER_HTTP": "127.0.0.1:0",
-                "QUEUECUMBER_POOLS": '{"workflow":1}',
+                "QUEUECUMBER_POOLS": '{"workflow":2,"async_io":2}',
             }
             subprocess.run(["queuecumber", "db", "migrate"], env=runtime, check=True)
             with subprocess.Popen(

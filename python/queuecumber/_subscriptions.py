@@ -124,14 +124,20 @@ class SubscriptionClient:
                 raise sub.NotFound
             raise PermissionError(op)
 
-    def _definition(self, subscription: sub.Subscription) -> dict:
+    def _check_definition(self, subscription: sub.Subscription) -> None:
         if subscription.app is not self._app:
             raise sub.DefinitionConflict
         self._check("definition", subscription.name + "@" + subscription.version)
+
+    def _definition(self, subscription: sub.Subscription) -> dict:
+        self._check_definition(subscription)
         plan = subscription.export()
+        signals = {r["schema_id"] for r in plan["rules"] if "signal_id" in r}
+        for target in sorted({r["start"] for r in plan["rules"] if "start" in r}):
+            self._check("start", target)
         for handler in self._app.handlers.values():
             if handler.kind == "workflow" and any(
-                sub.schema_id(t) in plan["schemas"] for t in handler.signals
+                sub.schema_id(t) in signals for t in handler.signals
             ):
                 self._check("signal", handler.name)
         return {
@@ -190,6 +196,31 @@ class SubscriptionClient:
         if "error" in result:
             raise _ERRORS.get(result["error"], sub.InvalidConfiguration)
         return result
+
+    async def validate(
+        self,
+        id: str,
+        *,
+        subscription: sub.Subscription,
+        connection: sub.RabbitMQ.Connection,
+    ) -> sub.ValidationReport:
+        """Check placement without resolving secrets or consuming events."""
+        if not sub.valid_id(id):
+            raise sub.InvalidConfiguration
+        self._check("validate", id)
+        definition = self._definition(subscription)
+        binding = _binding(id, connection)
+        self._check("connection", encode(binding).decode())
+        result = await self._execute(
+            "validate",
+            id=id,
+            config={
+                "endpoint": binding["endpoint"],
+                "credential": binding["credential"],
+            },
+            **definition,
+        )
+        return sub.ValidationReport(**result)
 
     async def upsert(
         self,
@@ -330,7 +361,9 @@ class SubscriptionClient:
         limit: int = 50,
     ) -> sub.Page:
         """Read a page within an authorized scope or definition."""
-        name = None if subscription is None else self._definition(subscription)["name"]
+        if subscription is not None:
+            self._check_definition(subscription)
+        name = None if subscription is None else subscription.name
         self._check("list", name or "*")
         if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
             raise sub.InvalidConfiguration

@@ -1,6 +1,19 @@
 name: recovery
 on: [push, pull_request]
 jobs:
+  subscriptions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.7.2'
+      - run: uv sync --locked --extra postgres --no-install-project
+      - run: make verify-ms3
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 40

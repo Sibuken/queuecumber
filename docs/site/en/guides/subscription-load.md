@@ -37,7 +37,7 @@ The pressure test increased bodies from 1 to 16 to 64 KiB and held a journal loc
 
 ## One busy Nova queue
 
-A single AMQP channel has one delivery in flight. To measure head-of-line blocking we started a workflow for the second event, published the first event and immediately published a valid Nova notification for the waiting VM. We alternated two first events on the same queue. One was unrelated and could be ignored locally. The other matched a rule but had no active workflow.
+The original measurement used one delivery in flight per AMQP channel. To measure head-of-line blocking we started a workflow for the second event, published the first event and immediately published a valid Nova notification for the waiting VM. We alternated two first events on the same queue. One was unrelated and could be ignored locally. The other matched a rule but had no active workflow.
 
 | First event | `wait_ms` | Second event p50, ms | p95, ms | Maximum, ms |
 | --- | ---: | ---: | ---: | ---: |
@@ -50,13 +50,32 @@ Each row covers 50 pairs after three warmups. The second message was sent within
 
 PostgreSQL supplied both timestamps, one just before the second publish request and the other from `signal_receipts.accepted_at`. The interval includes the local management HTTP publisher, RabbitMQ and routing up to the receipt insert. It excludes the remainder of the transaction and workflow completion. We also verified every workflow result, the number of dead letters and the unchanged consumer channel. These local measurements use synthetic Nova events.
 
-If you can start the workflow before the external operation, keep `wait_ms=0` and configure a DLQ and replay procedure for unexpected misses. The example uses `on_invalid="reject"`. A positive wait protects against early arrival but delays other messages on that queue. Separate streams with different latency requirements.
+If you can start the workflow before the external operation, keep `wait_ms=0` and configure a DLQ and replay procedure for unexpected misses. The example uses `on_invalid="reject"`. With one credit, a positive wait protects against early arrival but delays other messages on that queue. Separate streams with different latency requirements.
 
 [Download the 232 follower timings](../../assets/subscriptions-oslo.csv). To repeat the measurement from the checkout, run
 
 ```bash
 uv sync --project examples --locked
 examples/.venv/bin/python -m examples.oslo.hot_queue --csv oslo-queue.csv
+```
+
+## Start behind a delayed signal in 0.9.0
+
+A missing recipient can delay unrelated work on the same queue. We published a signal with no recipient and immediately sent an independent workflow start. With `wait_ms=500`, one credit made the start wait for the missing recipient. With four credits it committed while the signal was still pending.
+
+| `concurrency` | Start p50, ms | Start p95, ms | Burst starts/s | WAL bytes/start |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 (default) | 513.57 | 525.55 | 435.0 | 4,100.3 |
+| 4 | 10.24 | 14.55 | 956.4 | 4,460.6 |
+
+[Download the 40 timings](../../assets/subscription-starts.csv). Each configuration used one warmup pair and 20 measured pairs. Timing starts immediately before publishing the second event and ends when an independent PostgreSQL session sees the run, polling at 1 ms intervals. Each missing signal reached the dead-letter queue. The earlier Nova measurement uses a different publisher, payload and endpoint for timing.
+
+The last two columns come from a separate burst of 1,000 distinct starts per configuration. We checked the committed run and key counts, distinct inputs and drained queues. Four credits delivered 2.2 times as many starts per second, with about 9% more WAL per start in this sample. WAL covers the entire test journal. Both phases used the same journal, first one credit and then four. The local ARM64 debug build ran with PostgreSQL 15, RabbitMQ 4.2 and no workflow executors. These figures measure admission only. Repeat on your hardware before [choosing a delivery limit](../deployment/subscriptions.md).
+
+```bash
+uv sync --locked --extra postgres --no-install-project
+cargo build --locked -p queuecumber
+.venv/bin/python -m bench.subscription_starts
 ```
 
 ## Plan spare capacity

@@ -101,7 +101,7 @@ class App:
 
         return register
 
-    def subscription(
+    def subscription(  # noqa: PLR0913 - explicit policy options
         self,
         name: str,
         version: str,
@@ -109,11 +109,22 @@ class App:
         *,
         on_invalid: InvalidPolicy = "hold",
         on_unmatched: UnmatchedPolicy = "ack",
+        on_conflict: InvalidPolicy | None = None,
+        concurrency: int = 1,
     ) -> Subscription:
         """Declare a versioned event source outside the workflow slot registry."""
         from .subscriptions import DefinitionConflict, Subscription  # noqa: PLC0415
 
-        definition = Subscription(self, name, version, source, on_invalid, on_unmatched)
+        definition = Subscription(
+            self,
+            name,
+            version,
+            source,
+            on_invalid,
+            on_unmatched,
+            on_conflict,
+            concurrency,
+        )
         key = (name, version)
         if key in self.subscriptions:
             raise DefinitionConflict(name)

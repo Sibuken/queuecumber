@@ -384,7 +384,9 @@ pub async fn plan(db: Arc<dyn Journal>, json: bool) -> Result<()> {
     let init = timeout(Duration::from_secs(10), db.init())
         .await
         .map_err(|_| Error::other("catalog lookup timed out"))??;
-    sizing::Plan::from_env(&init)?.print(json);
+    let mut plan = sizing::Plan::from_env(&init)?;
+    plan.plan_sources(false).await?;
+    plan.print(json);
     Ok(())
 }
 
@@ -423,7 +425,7 @@ pub async fn worker(db: Arc<dyn Journal>, only: bool) -> Result<()> {
         connecting.elapsed().as_micros()
     );
 
-    let plan = if only {
+    let mut plan = if only {
         sizing::Plan::dedicated()?
     } else {
         sizing::Plan::from_env(&init)?
@@ -431,8 +433,7 @@ pub async fn worker(db: Arc<dyn Journal>, only: bool) -> Result<()> {
     let mut sources = crate::subscriptions::supervisor::prepare(
         db.as_ref(),
         &init.session,
-        only,
-        plan.source_limits(),
+        plan.plan_sources(only).await?,
     )
     .await?;
     if !plan.automatic.is_empty() {

@@ -3,11 +3,13 @@
 """Small deterministic catalog for the shared backend scenarios."""
 
 from queuecumber import App, WorkflowContext
+from queuecumber.expressions import msg
+from queuecumber.subscriptions import RabbitMQ
 
 app = App("cloud")
 
 
-@app.workflow(name="echo")
+@app.workflow(name="echo", signals=(str,))
 async def echo(value: str) -> str:
     """Return the input without calling an external provider."""
     return value
@@ -37,3 +39,17 @@ async def review(value: str) -> str:
 async def limited(value: str) -> str:
     """Exercise a rate-limited activity."""
     return value
+
+
+events = app.subscription("resources", "1", RabbitMQ("contract.events"))
+events.when(msg.body["kind"] == "new").start(
+    echo,
+    event_id=msg.body["id"],
+    input=msg.body["value"],
+)
+events.when(msg.body["kind"] == "update").signal(
+    str,
+    run_id=msg.body["run"],
+    signal_id=msg.body["id"],
+    payload=msg.body["value"],
+)

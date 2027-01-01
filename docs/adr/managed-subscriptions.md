@@ -2,7 +2,7 @@
 
 ## Decision
 
-Use the existing worker session and deployment to own RabbitMQ consumers. A trusted Python application exports a versioned declarative plan and the registered signal shapes. The Rust worker installs the same plan used by the offline command. Instance configuration is mutable, the plan for an existing name and version is immutable. A standalone worker reads an exported manifest and has no executor slots.
+Use the existing worker session and deployment to own RabbitMQ consumers. A trusted Python application exports a versioned declarative plan and the registered signal and input shapes. The Rust worker installs the same plan used by the offline command. Instance configuration is mutable, the plan for an existing name and version is immutable. A standalone worker reads an exported manifest and has no executor slots.
 
 The service must authorize management actions. Trusted worker bindings restrict scope, endpoint, credential source and target workflow. A versioned file reference keeps key management outside the journal. For inline credentials the native helper seals the username and password with age before they reach the SQL client. The authenticated container binds the credential to the scope, ID, endpoint and version. Keep private identities outside PostgreSQL and available to every eligible replacement.
 
@@ -10,7 +10,19 @@ A worker validates the local policy once. It registers public selectors and targ
 
 PostgreSQL serializes changes of the active deployment, session, instance and reader with signal delivery. The journal checks the full ownership token while holding the relevant locks. The transaction uses the existing direct signal operation or the V13 address and receipt procedure. A filter miss bypasses journal dispatch. The scheduler reads a registry revision and a count of unowned or expired assignments. A clean release also changes that count. If a candidate remains, workers with spare capacity retry with jitter to recover from a missed notification or a row skipped under contention. Renewals update all valid assignments in a batch and the supervisor compares the returned set.
 
-A reader uses one channel and at most one unsettled delivery. Enforce the credit at the broker before consuming. Keep network I/O on Tokio and acquire a bounded compute permit before submitting JSON and expression work. A handler retains its channel generation through settlement. An individual ACK follows commit. Losing the ACK can cause redelivery. Stable business keys and sufficiently long receipt retention are essential. A graceful close waits for RabbitMQ's reply before releasing ownership. Otherwise the lease expires.
+A reader uses one channel with a default of one unsettled delivery. For independent messages a plan can admit up to eight, subject to prefetch. The worker sizes reader capacity for the widest plan. It drains admitted work before closing, without extending acknowledgements to earlier deliveries. Enforce the credit at the broker before consuming. Keep network I/O on Tokio and acquire a bounded compute permit before submitting JSON and expression work. A handler retains its channel generation through settlement. An individual ACK follows commit. Losing the ACK can cause redelivery. Stable business keys and sufficiently long receipt retention are essential. A graceful close waits for RabbitMQ's reply before releasing ownership. Otherwise the lease expires.
+
+## Explicit event starts (V18)
+
+Keep the first matching rule terminal. A start fixes a registered workflow and an input schema at publication. SDK authorization, the selected worker binding and journal dispatch independently require start permission. Older readers cannot advertise that binding. A failed signal must never authorize a start.
+
+Reuse `start_work` under the ownership locks instead of keeping a second inbox or a long-running router workflow. The request key includes a bounded digest of the stable source ID and event ID, scoped by namespace, tenant and workflow. The projection is part of the stored request. Reusing the key with a different request conflicts. Keep keys indefinitely by default. A handler can opt into a finite replay horizon that covers recovery from the dead-letter queue. Only the original acceptance sets its expiry.
+
+The native projection returns a typed action. The journal adapter verifies that its receipt matches that action before committing. A single delivery policy maps typed outcomes to settlement, including resource conflicts, invalid scheduling keys and uncertain commits. The driver owns the delivery handle and sends individual acknowledgements. A future ordered transport will need its own progress tracking before it can advertise concurrent settlement.
+
+Management validation reuses the journal's binding selection and checks live worker capacity without resolving credentials. It is an advisory snapshot. Dispatch still checks the current owner and allowed target inside the transaction.
+
+Pause start bindings and finish queued work before rolling back readers. Retain the additive catalog column and request keys. Old signal definitions need no edits.
 
 ## Alternatives and consequences
 
@@ -46,4 +58,4 @@ V17 keeps the five-second ownership check and the original 30-second lease. It l
 
 ## Rollback
 
-Stop provisioning instances, pause enabled bindings and drain their owners. Check outstanding deliveries, retries and dead-letter queues. Reactivate the previous workflow build with its matching SDK and disable subscriptions on remaining workers. Leave the V14 through V17 objects in place and preserve V13 receipts. Keep the mounted identities until all encrypted records have been migrated or removed.
+Stop provisioning instances, pause enabled bindings and drain their owners. Check outstanding deliveries, retries and dead-letter queues. Reactivate the previous workflow build with its matching SDK and disable subscriptions on remaining workers. Leave the V14 through V18 objects in place and preserve V13 receipts and start keys. Keep the mounted identities until all encrypted records have been migrated or removed.

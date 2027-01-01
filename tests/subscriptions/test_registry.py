@@ -7,17 +7,28 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from psycopg.types.json import Jsonb
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from queuecumber import Client
-from tests.subscriptions.lab import connect, database, manifest, op
+from tests.subscriptions.lab import (
+    ENDPOINT,
+    SCOPE,
+    add,
+    connect,
+    database,
+    manifest,
+    op,
+    register,
+    send,
+    start,
+    worker,
+)
 
 
 def test_ac07_published() -> None:
     with database() as env, connect(env) as db:
         assert db.execute("select max(version) from schema_migrations").fetchone() == (
-            17,
+            18,
         )
         assert db.execute(
             "select name,version from subscription_catalog",
@@ -188,71 +199,6 @@ def test_ac10_seal(tmp_path: Path) -> None:
     assert (tmp_path / "identity").stat().st_mode & 0o777 == 0o600
 
 
-def worker(db, action, session, **kw):
-    return db.execute(
-        "select subscription_worker(%s,%s)",
-        (action, Jsonb({"session": session, **kw})),
-    ).fetchone()[0]
-
-
-ENDPOINT = {
-    "host": "localhost",
-    "port": 5671,
-    "virtual_host": "/",
-    "tls_profile": "default",
-}
-SCOPE = {
-    "namespace": "cloud",
-    "tenant": "test",
-    "name": "resources",
-    "id": "*",
-    "endpoint": ENDPOINT,
-    "secret_id": "test",
-    "versions": ["one"],
-    "targets": ["resources.wait.v1"],
-}
-
-
-def register(db, plan, **kw):
-    session = str(uuid4())
-    db.execute(
-        "insert into worker_sessions(id,build,active,ready,expires_at,manifest) "
-        "select %s,%s,true,true,clock_timestamp()+interval '20s',"
-        "jsonb_object_agg(name,registration_id) from catalog",
-        (session, kw.get("build", "001")),
-    )
-    args = {
-        "capacity": 10,
-        "role": "combined",
-        "queue": "default",
-        "plans": [plan],
-        "build": "001",
-        "scopes": [SCOPE],
-    } | kw
-    args["scopes"] = [dict(scope, index=i) for i, scope in enumerate(args["scopes"])]
-    assert worker(db, "register", session, **args)["ok"]
-    return session
-
-
-def add(db, plan, key, **kw):
-    cfg = {
-        "endpoint": ENDPOINT,
-        "credential": {"kind": "ref", "id": "test", "version": "one"},
-        "metadata": {},
-    }
-    req = {
-        "namespace": "cloud",
-        "tenant": "test",
-        "id": key,
-        "name": "resources",
-        "version": "1",
-        "config": cfg,
-        "plan": plan,
-        "request_id": str(uuid4()),
-    }
-    return op(db, "upsert", **(req | kw))
-
-
 def test_ac13_ac30_activation_capacity() -> None:
     """A session is counted once, and only when eligible for some active work."""
     from psycopg.errors import RaiseException
@@ -408,38 +354,6 @@ def test_ac13_ac14_race() -> None:
         assert {i["token"]["id"] for i in recovered} == {"A", "B"}
         assert not worker(db, "release", sid, token=token)
         assert not worker(db, "status", sid, token=token, state="RUNNING")
-
-
-def start(db, address):
-    run = str(uuid4())
-    registration = db.execute(
-        "select registration_id from catalog where name='resources.wait.v1'",
-    ).fetchone()[0]
-    db.execute(
-        "select apply('start',%s)",
-        (
-            Jsonb(
-                {
-                    "namespace": "cloud",
-                    "tenant": "test",
-                    "workflow": "resources.wait.v1",
-                    "workflow_id": address,
-                    "input": "r-7",
-                    "run": run,
-                    "key": run,
-                    "registration": registration,
-                },
-            ),
-        ),
-    )
-    return run
-
-
-def send(db, token, msg):
-    return db.execute(
-        "select subscription_dispatch(%s,%s)",
-        (Jsonb(token), Jsonb(msg)),
-    ).fetchone()[0]
 
 
 def test_ac15_dispatch() -> None:

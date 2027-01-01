@@ -1,6 +1,8 @@
 //! One assignment stream owns one connection. Only a confirmed close can
 //! release the assignment during a drain.
 use super::*;
+use crate::subscriptions::delivery::{Decision, DeliveryPolicy};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::result::Result;
 
 enum Exit {
@@ -92,7 +94,7 @@ impl Runtime {
                 connection_generation: rand::random(),
                 partition_epoch: None,
             },
-            credits: credits(),
+            credits: credits(lease.program.concurrency),
             tls_roots: rule.tls_roots.as_deref(),
             allow_plain: rule.allow_plain,
         };
@@ -215,22 +217,50 @@ impl Session<'_> {
                 .await?;
         }
         let reader = self.reader.as_deref().ok_or(Exit::Stop)?;
-        let event = tokio::select! {
-            biased;
-            _ = self.stop.changed() => return Err(Exit::Stop),
-            _ = self.assignments.changed() => return Ok(()),
-            _ = tokio::time::sleep_until(lease.expires.into()) => return Ok(()),
-            event = reader.next(credits()) => event?,
+        let width = lease.program.concurrency;
+        let mut pending = FuturesUnordered::new();
+        let mut stop = self.stop.clone();
+        let mut assignments = self.assignments.clone();
+        let mut expires = lease.expires;
+        // Keep all deliveries tied to this channel. Stop intake before draining
+        // admitted work, including on a changed binding or a failed delivery.
+        let mut result = loop {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|v| *v) => break Err(Exit::Stop),
+                change = assignments.changed() => {
+                    if change.is_err() { break Err(Exit::Stop); }
+                    // Renewals extend admission even when a pending delivery
+                    // waits for a recipient longer than the original lease.
+                    let Some(next) = lease.valid_until(&assignments.borrow()) else {
+                        break Ok(());
+                    };
+                    expires = next;
+                }
+                _ = tokio::time::sleep_until(expires.into()) => break Ok(()),
+                Some(done) = pending.next(), if !pending.is_empty() => {
+                    if let Err(exit) = done { break Err(exit); }
+                }
+                event = reader.next(credits(1)), if pending.len() < width => {
+                    match event {
+                        Ok(SourceEvent::Delivery(delivery)) => {
+                            if *self.stop.borrow() { break Err(Exit::Stop); }
+                            if let Err(exit) = self.check_lease(lease) { break Err(exit); }
+                            count(&RECEIVED);
+                            pending.push(self.deliver(lease, reader, delivery));
+                        }
+                        Err(error) => break Err(error.into()),
+                        _ => break Err(Exit::Retry("disconnected")),
+                    }
+                }
+            }
         };
-        let SourceEvent::Delivery(delivery) = event else {
-            return Err(Exit::Retry("disconnected"));
-        };
-        if *self.stop.borrow() {
-            return Err(Exit::Stop);
+        while let Some(done) = pending.next().await {
+            if result.is_ok() || matches!(done, Err(Exit::Failed(_))) {
+                result = done;
+            }
         }
-        self.check_lease(lease)?;
-        count(&RECEIVED);
-        self.deliver(lease, reader, delivery).await
+        result
     }
 
     async fn close(&mut self) -> bool {
@@ -281,28 +311,34 @@ impl Session<'_> {
         let projected = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let _active = Gauge::enter(&PROJECTING, 1);
-            let Ok(body) = json::parse(&delivery.body, json::MAX_DEPTH, "body") else {
-                return json!({"outcome":"invalid"});
-            };
+            let body = json::parse(&delivery.body, json::MAX_DEPTH, "body")?;
             let mut input = json!({
                 "source_id": row["token"]["id"], "metadata": row["config"]["metadata"],
                 "routing_key": delivery.routing_key,
             });
             input["headers"] = delivery.headers;
             input["body"] = body;
-            program.project(&input)
+            program.evaluate(&input)
         })
         .await
         .map_err(|_| Exit::Failed("projection"))?;
 
-        let disposition = match projected["outcome"].as_str() {
-            Some("ignore") if lease.program.plan["on_unmatched"] == "ack" => Disposition::Ignored,
-            Some("ignore") => return Err(Exit::Failed("unmatched")),
-            Some("signal") => self.dispatch(lease, &projected, received).await?,
-            _ => {
+        let policy = &lease.program.policy;
+        let decision = match projected {
+            Ok(None) => policy.unmatched(),
+            Ok(Some(action)) => self.dispatch(lease, policy, &action, received).await?,
+            Err(_) => {
                 count(&INVALID_INPUT);
-                lease.invalid_message("invalid")?
+                policy.decide(Ok(DispatchOutcome::Rejected(Rejection::Invalid)), false)
             }
+        };
+        let disposition = match decision {
+            Decision::Accept => Disposition::Accepted,
+            Decision::Ignore => Disposition::Ignored,
+            Decision::Reject => Disposition::Rejected,
+            Decision::Hold(code) => return Err(Exit::Failed(code)),
+            Decision::Retry | Decision::Wait => return Err(Exit::Retry("database")),
+            Decision::Stop => return Err(Exit::Stop),
         };
         let ack = !matches!(disposition, Disposition::Rejected);
         let counter = match disposition {
@@ -327,67 +363,57 @@ impl Session<'_> {
     async fn dispatch(
         &self,
         lease: &Lease,
-        message: &Value,
+        policy: &DeliveryPolicy,
+        message: &EventAction,
         received: Instant,
-    ) -> Result<Disposition, Exit> {
+    ) -> Result<Decision, Exit> {
+        let signal = matches!(message, EventAction::Signal { .. });
         let deadline = Instant::now() + lease.wait;
         let mut delay = Duration::from_millis(50);
         loop {
             self.check_lease(lease)?;
-            let result = timeout(DB, self.runtime.store.dispatch(lease.token(), message)).await;
-            let Ok(Ok(response)) = result else {
-                count(&UNKNOWN);
-                return Err(Exit::Retry("database"));
-            };
-            if response.is_number() {
-                COMMIT.observe(received);
-                commit_barrier().await?;
-                return Ok(Disposition::Accepted);
-            }
-            match response.as_str() {
-                Some("fenced") => {
-                    count(&FENCED);
-                    return Err(Exit::Stop);
+            let result = timeout(DB, self.runtime.store.dispatch(&lease.owner, message))
+                .await
+                .unwrap_or(Err(DispatchError::Timeout));
+            observe_dispatch(result, !signal);
+            let decision = policy.decide(result, signal && Instant::now() < deadline);
+            match decision {
+                Decision::Accept => {
+                    COMMIT.observe(received);
+                    commit_barrier().await?;
                 }
-                Some("missing") if Instant::now() < deadline => {
+                Decision::Wait => {
                     if *self.stop.borrow() {
                         return Err(Exit::Stop);
                     }
                     sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
                     delay = (delay * 2).min(Duration::from_secs(1));
+                    continue;
                 }
-                Some("missing") => return lease.invalid_message("missing"),
-                Some("ambiguous") => return lease.invalid_message("ambiguous"),
-                Some("conflict") => return lease.invalid_message("conflict"),
-                Some("changed") => return lease.invalid_message("run_changed"),
-                Some("denied") => return lease.invalid_message("denied"),
-                Some("unavailable") => return lease.invalid_message("unavailable"),
-                _ => return Err(Exit::Retry("database")),
+                _ => {}
             }
+            return Ok(decision);
         }
     }
 }
 
 impl Lease {
-    fn replaced_by(&self, current: &Option<Lease>) -> bool {
+    fn valid_until(&self, current: &Option<Lease>) -> Option<Instant> {
         current
             .as_ref()
-            .is_none_or(|next| !next.valid() || next.token() != self.token())
+            .filter(|next| next.valid() && next.owner == self.owner)
+            .map(|next| next.expires)
     }
 
-    fn invalid_message(&self, code: &'static str) -> Result<Disposition, Exit> {
-        if self.program.plan["on_invalid"] == "reject" {
-            Ok(Disposition::Rejected)
-        } else {
-            Err(Exit::Failed(code))
-        }
+    fn replaced_by(&self, current: &Option<Lease>) -> bool {
+        self.valid_until(current).is_none()
     }
 }
 
-fn credits() -> Credits {
+fn credits(messages: usize) -> Credits {
     Credits {
-        messages: 1,
-        bytes: json::MAX_BODY,
+        messages,
+        bytes: json::MAX_BODY * messages,
     }
 }
 

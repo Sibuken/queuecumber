@@ -1,7 +1,9 @@
 //! Source-neutral ownership and flow control. Handles never enter the journal.
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{sync::Arc, time::Instant};
+use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 pub enum Progress {
@@ -106,11 +108,114 @@ pub trait Reader: Send + Sync {
     async fn close(&self, deadline: Instant) -> SourceResult<()>;
 }
 
+/// Issued by the journal. Delivery data cannot override the trusted scope.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnershipToken {
+    pub namespace: String,
+    pub tenant: String,
+    pub id: String,
+    pub reader_id: String,
+    pub incarnation: Uuid,
+    pub epoch: i64,
+    pub session: Uuid,
+    pub session_epoch: i64,
+    pub assignment_id: Uuid,
+    pub revision: i64,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum SignalTarget {
+    Run {
+        run_id: Uuid,
+    },
+    Workflow {
+        workflow_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected_run_id: Option<Uuid>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum EventAction {
+    Start {
+        workflow: String,
+        event_id: String,
+        schema_id: String,
+        input: Value,
+    },
+    Signal {
+        #[serde(flatten)]
+        target: SignalTarget,
+        signal_id: String,
+        schema_id: String,
+        payload: Value,
+    },
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Rejection {
+    Invalid,
+    Conflict,
+    ResourceConflict,
+    SchedulingKey,
+    Missing,
+    Ambiguous,
+    RunChanged,
+    Denied,
+    Unavailable,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum DispatchOutcome {
+    Started(Uuid),
+    Duplicate(Uuid),
+    Signaled(i64),
+    Rejected(Rejection),
+    Fenced,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum DispatchError {
+    Unavailable,
+    Timeout,
+    CommitUnknown,
+    InvalidReceipt,
+}
+
+#[derive(Clone, Copy)]
+pub struct SubscriptionCapabilities {
+    pub signals: bool,
+    pub starts: bool,
+}
+
 #[async_trait]
 pub trait SubscriptionStore: Send + Sync {
     /// Wake on registry or ownership changes. The value is the last observed
     /// number of enabled readers awaiting an owner across the journal.
     fn changes(&self) -> tokio::sync::watch::Receiver<u64>;
     async fn control(&self, op: &str, request: &Value) -> std::io::Result<Value>;
-    async fn dispatch(&self, token: &Value, message: &Value) -> std::io::Result<Value>;
+    async fn capabilities(&self) -> std::io::Result<SubscriptionCapabilities>;
+    /// Check authority and persist the action atomically. Success requires a confirmed commit.
+    async fn dispatch(
+        &self,
+        owner: &OwnershipToken,
+        action: &EventAction,
+    ) -> Result<DispatchOutcome, DispatchError>;
+}
+
+impl std::fmt::Debug for OwnershipToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnershipToken(..)")
+    }
+}
+
+impl std::fmt::Debug for EventAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Start { .. } => "Start(..)",
+            Self::Signal { .. } => "Signal(..)",
+        })
+    }
 }

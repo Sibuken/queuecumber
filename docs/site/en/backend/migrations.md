@@ -82,4 +82,6 @@ V16 validates application provider names and includes them in worker selection. 
 
 V17 replaces the subscription worker function and preserves its grants. Lease checks still run every five seconds. Only leases with 16 seconds or less remaining require a write. Existing V16 workers can use the updated function.
 
-Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 17.
+V18 records permitted start targets in the subscription catalog and checks them during assignment and delivery. Existing bindings retain signal permissions only. Event starts use the existing request keys and command queue. No new table is required. Reapply the output of `queuecumber db sql roles` to let `qc_subscription_admin` validate placement.
+
+Run `queuecumber db migrate` from the updated package once per journal database. No migration is needed in the application's outbox database for revisions 9 through 18.
