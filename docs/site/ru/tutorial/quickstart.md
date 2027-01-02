@@ -4,7 +4,7 @@
 
 ```bash
 uv venv --python 3.14
-uv pip install --only-binary=:all: 'queuecumber>=0.9.0'
+uv pip install --only-binary=:all: 'queuecumber>=0.9.1'
 .venv/bin/queuecumber --version
 ```
 

@@ -1,6 +1,6 @@
 # Python SDK
 
-Импортируйте публичные имена из `queuecumber`. Queuecumber 0.9.0 поддерживает Python 3.14 и 3.15. Готовое приложение показано в [первом уроке](../tutorial/first-workflow.md).
+Импортируйте публичные имена из `queuecumber`. Queuecumber 0.9.1 поддерживает Python 3.14 и 3.15. Готовое приложение показано в [первом уроке](../tutorial/first-workflow.md).
 
 [Client](client.md) · [Обработчики и контексты](handlers.md) · [HTTP API](http.md)
 
@@ -35,6 +35,10 @@ client = Client(app, "cloud", "shop", backend=Postgres(engine))
 | --- | --- |
 | `client.start(handler, value, idempotency_key=key)` | Объект `RunHandle` со стабильным `run_id` |
 | `client.get_run(run_id)` | Объект существующего запуска в доступной области |
+| `client.find_runs_by_key(key, workflows=names)` | Все сохранившиеся совпадения по указанным именам workflow |
+| `client.get_run_keys(run_id)` | Сохранившиеся ключи запроса и их сроки действия |
+| `client.get_run_details(run_id)` | Типизированный вход, текущее состояние и сохранённый результат без ожидания |
+| `client.list_workflow_runs(workflow_id)` | Страница открытых и закрытых запусков по указанному адресу |
 | `handle.status()` | Строка текущего состояния |
 | `handle.result(timeout=30)` | Типизированный результат при успехе. При конечной ошибке возникает `WorkflowFailed` |
 | `client.signal(run_id, value, signal_id=key)` | Номер записанного события сигнала |
